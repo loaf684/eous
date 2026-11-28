@@ -37,6 +37,16 @@ A missing or empty `pubkey` means "updates not configured": the plugin is not
 registered, the app never checks and never downloads, and the release workflow
 refuses to build. No placeholder key is committed.
 
+`plugins.updater.requireSignedVersion` is `true` in the same config: a client
+then also rejects a feed whose `version` differs from the version recorded in
+the signature's trusted comment, so a tampered manifest cannot pair a new
+version number with the (validly signed) installer of an older release. The
+Tauri CLI writes that version itself (`tauri build` since 2.12.0); a signature
+made by hand needs `tauri signer sign --app-version`. Releases signed before the
+CLI recorded a version carry none and are rejected, so re-sign and re-publish
+any release users can still update from before relying on this flag — none exist
+yet, because no updater-enabled release has been published.
+
 ## GitHub secrets
 
 Repository → Settings → Secrets and variables → Actions:
@@ -98,8 +108,13 @@ name or locale changes.
 - Never commit the private key, paste it into an issue, or attach it to a
   release. Only the public key belongs in the repository.
 - Never publish a draft whose `.sig` files are missing or whose manifest was
-  generated without the key; `scripts/make-updater-manifest.mjs` refuses in both
-  cases.
+  generated without the key. `scripts/make-updater-manifest.mjs` refuses to write
+  `latest.json` unless every bundle `.sig` is a parseable minisign signature made
+  with the key ID named by `plugins.updater.pubkey`, so a release signed with the
+  wrong key stops before the draft. `pnpm test:scripts` covers that guard,
+  including malformed and empty signatures.
+- Keep `plugins.updater.requireSignedVersion` at `true` (the release workflow
+  checks it) so an update cannot be pinned to a version it was not signed for.
 - Keep previous release tags and assets (v1.0.0–v1.0.4): users on old versions
   still need their own signed manifests to update.
 - Rotating the keypair cannot be pushed by an update: clients verify against

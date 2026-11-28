@@ -8,9 +8,10 @@
  *   windows-x86_64-nsis  NSIS install                   -> NSIS installer
  *   windows-x86_64-msi   MSI install                    -> MSI installer
  *
- * It refuses to run without `plugins.updater.pubkey` and a non-empty `.sig`
- * beside every bundle, so a release can never advertise an unverifiable
- * package.
+ * It refuses to run without `plugins.updater.pubkey`, without a non-empty `.sig`
+ * beside every bundle, or when a `.sig` was made with a different minisign key
+ * ID than that public key names, so a release can never advertise a package no
+ * client can verify. Nothing is written before both signatures are checked.
  *
  * Usage:
  *   node scripts/make-updater-manifest.mjs
@@ -20,6 +21,8 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { publicKeyId, signatureKeyId } from "./lib/minisign.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const args = process.argv.slice(2);
@@ -57,6 +60,14 @@ if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
   fail("--repo must be owner/name");
 }
 
+// `fail` exits, so this is either a usable key ID or no process left to use it.
+let pinnedKey;
+try {
+  pinnedKey = publicKeyId(pubkey);
+} catch (error) {
+  fail(`plugins.updater.pubkey is not a usable minisign public key: ${error.message}`);
+}
+
 function bundleFile(directory, matches) {
   if (!existsSync(directory)) {
     fail(`missing bundle directory: ${directory}`);
@@ -83,6 +94,21 @@ function platform(artifact) {
     fail(`empty signature: ${signaturePath}`);
   }
 
+  // Every client pins `plugins.updater.pubkey`, so a bundle signed by another
+  // key is refused at install time. Stop the release here instead of publishing
+  // a draft whose installer can never be used.
+  let signedKey;
+  try {
+    signedKey = signatureKeyId(signature);
+  } catch (error) {
+    fail(`unusable signature ${signaturePath}: ${error.message}`);
+  }
+  if (!signedKey.bytes.equals(pinnedKey.bytes)) {
+    fail(
+      `signature ${signaturePath} was made with key ${signedKey.hex}, but plugins.updater.pubkey is ${pinnedKey.hex}`,
+    );
+  }
+
   return {
     signature,
     url: `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(basename(artifact))}`,
@@ -94,15 +120,19 @@ const nsis = bundleFile(join(bundleDir, "nsis"), (name) =>
 );
 const msi = bundleFile(join(bundleDir, "msi"), (name) => name.endsWith(".msi"));
 
+// Both signatures are validated first (a bad one exits the process), so
+// `latest.json` only ever exists for a release whose packages verify.
+const platforms = {
+  "windows-x86_64": platform(nsis),
+  "windows-x86_64-nsis": platform(nsis),
+  "windows-x86_64-msi": platform(msi),
+};
+
 const manifest = {
   version,
   notes,
   pub_date: option("pub-date", new Date().toISOString()),
-  platforms: {
-    "windows-x86_64": platform(nsis),
-    "windows-x86_64-nsis": platform(nsis),
-    "windows-x86_64-msi": platform(msi),
-  },
+  platforms,
 };
 
 writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);

@@ -42,6 +42,9 @@ jobs:
           if (-not $config.plugins.updater.pubkey) {
             throw "plugins.updater.pubkey is missing; the updater would be inert and the manifest unverifiable"
           }
+          if ($config.plugins.updater.requireSignedVersion -ne $true) {
+            throw "plugins.updater.requireSignedVersion must be true, or a tampered manifest can pair a new version with the signature of an older release"
+          }
           if ("v$($config.version)" -ne "${{ github.ref_name }}") {
             throw "Tag ${{ github.ref_name }} does not match tauri.conf.json version $($config.version)"
           }

@@ -266,4 +266,18 @@ mod tests {
         assert_eq!(decoded, SUPPLIED);
         minisign_verify::PublicKey::decode(&decoded).expect("valid minisign public key");
     }
+
+    /// Without this flag the plugin accepts a feed whose `version` is not the
+    /// version the artifact was signed for, which lets a tampered manifest pair a
+    /// new version number with the signature of an older release.
+    #[test]
+    fn the_updater_requires_the_signed_version() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+
+        assert_eq!(
+            config["plugins"]["updater"]["requireSignedVersion"],
+            serde_json::json!(true)
+        );
+    }
 }

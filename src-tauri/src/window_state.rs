@@ -84,10 +84,18 @@ fn clamp_to_work_area(window: &Window<Wry>) -> tauri::Result<()> {
 /// Clamp the window's normal (non-maximized) bounds.
 fn clamp_bounds(window: &Window<Wry>) -> tauri::Result<()> {
     let position = window.outer_position()?;
-    let size = window.outer_size()?;
-    if size.width == 0 || size.height == 0 {
+    let outer_size = window.outer_size()?;
+    let inner_size = window.inner_size()?;
+    if outer_size.width == 0 || outer_size.height == 0 {
         return Ok(());
     }
+
+    // The work area bounds the framed window, but `Window::set_size` sets the
+    // client (inner) size, so the clamp has to carry the frame delta between the
+    // two with it; otherwise an oversized window is shrunk by the frame width and
+    // still overlaps the edges of the display.
+    let frame_width = outer_size.width.saturating_sub(inner_size.width);
+    let frame_height = outer_size.height.saturating_sub(inner_size.height);
 
     let monitors = window.available_monitors()?;
     if monitors.is_empty() {
@@ -100,7 +108,7 @@ fn clamp_bounds(window: &Window<Wry>) -> tauri::Result<()> {
     let mut best: Option<&Monitor> = None;
     let mut best_overlap = 0;
     for monitor in &monitors {
-        let overlap = overlap_area(monitor, position, size);
+        let overlap = overlap_area(monitor, position, outer_size);
         if overlap > best_overlap {
             best_overlap = overlap;
             best = Some(monitor);
@@ -120,15 +128,19 @@ fn clamp_bounds(window: &Window<Wry>) -> tauri::Result<()> {
         work_area.size.height,
         position.x,
         position.y,
-        size.width,
-        size.height,
+        inner_size.width,
+        inner_size.height,
+        frame_width,
+        frame_height,
     );
 
-    if width != size.width || height != size.height {
+    if width != inner_size.width || height != inner_size.height {
         log::info!(
-            "Window size {}x{} clamped to {}x{} for the current display",
-            size.width,
-            size.height,
+            "Window client size {}x{} (frame {}x{}) clamped to {}x{} to keep the outer window inside the current display",
+            inner_size.width,
+            inner_size.height,
+            frame_width,
+            frame_height,
             width,
             height
         );
@@ -150,7 +162,11 @@ fn clamp_bounds(window: &Window<Wry>) -> tauri::Result<()> {
 }
 
 /// Pure form of the clamp so the off-screen cases can be tested without a real
-/// display. Returns `(x, y, width, height)` fully inside the work area.
+/// display. `inner_width`/`inner_height` are the client size and `frame_width`/
+/// `frame_height` the delta the OS adds around it (`outer_size - inner_size`,
+/// measured on the live window). Returns the client `(x, y, width, height)` to
+/// apply, where `x`/`y` are the outer position, so that the resulting *outer*
+/// rect lies inside the work area.
 fn clamp_rect(
     work_x: i32,
     work_y: i32,
@@ -158,14 +174,21 @@ fn clamp_rect(
     work_height: u32,
     x: i32,
     y: i32,
-    width: u32,
-    height: u32,
+    inner_width: u32,
+    inner_height: u32,
+    frame_width: u32,
+    frame_height: u32,
 ) -> (i32, i32, u32, u32) {
-    // A zero-sized work area would be a driver bug, but never divide by it.
-    let width = width.min(work_width.max(1));
-    let height = height.min(work_height.max(1));
-    let max_x = work_x + work_width.saturating_sub(width) as i32;
-    let max_y = work_y + work_height.saturating_sub(height) as i32;
+    // The work area bounds the framed window, so the client size may only grow
+    // until the outer rect reaches it. A frame as large as the work area (or a
+    // zero-sized work area from a driver bug) still leaves a positive, if tiny,
+    // client area instead of underflowing to zero.
+    let width = inner_width.min(work_width.saturating_sub(frame_width).max(1));
+    let height = inner_height.min(work_height.saturating_sub(frame_height).max(1));
+    let outer_width = width + frame_width;
+    let outer_height = height + frame_height;
+    let max_x = work_x + work_width.saturating_sub(outer_width) as i32;
+    let max_y = work_y + work_height.saturating_sub(outer_height) as i32;
 
     (
         x.clamp(work_x, max_x.max(work_x)),
@@ -179,10 +202,23 @@ fn clamp_rect(
 mod tests {
     use super::clamp_rect;
 
+    /// The size and position the OS applies around a client rect, so a test can
+    /// assert the bound that actually matters: the outer rect stays inside the
+    /// work area.
+    fn outer_rect(
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        frame: (u32, u32),
+    ) -> (i32, i32, u32, u32) {
+        (x, y, width + frame.0, height + frame.1)
+    }
+
     #[test]
     fn window_inside_work_area_is_unchanged() {
         assert_eq!(
-            clamp_rect(0, 0, 1920, 1040, 100, 80, 1440, 900),
+            clamp_rect(0, 0, 1920, 1040, 100, 80, 1440, 900, 0, 0),
             (100, 80, 1440, 900)
         );
     }
@@ -191,7 +227,7 @@ mod tests {
     fn removed_right_hand_monitor_is_pulled_into_view() {
         // Saved at x=2560 on a display that no longer exists.
         assert_eq!(
-            clamp_rect(0, 0, 1920, 1040, 2560, 300, 1440, 900),
+            clamp_rect(0, 0, 1920, 1040, 2560, 300, 1440, 900, 0, 0),
             (480, 140, 1440, 900)
         );
     }
@@ -199,7 +235,7 @@ mod tests {
     #[test]
     fn monitor_left_of_primary_keeps_negative_coordinates() {
         assert_eq!(
-            clamp_rect(-1920, -200, 1920, 1040, -3000, -900, 1200, 800),
+            clamp_rect(-1920, -200, 1920, 1040, -3000, -900, 1200, 800, 0, 0),
             (-1920, -200, 1200, 800)
         );
     }
@@ -207,15 +243,63 @@ mod tests {
     #[test]
     fn oversized_window_shrinks_into_the_work_area() {
         assert_eq!(
-            clamp_rect(0, 0, 1366, 728, 50, 50, 2560, 1440),
+            clamp_rect(0, 0, 1366, 728, 50, 50, 2560, 1440, 0, 0),
             (0, 0, 1366, 728)
+        );
+    }
+
+    /// A real window is measured through its frame, and only the client size can
+    /// be set, so the frame is what an oversized window is shrunk by.
+    #[test]
+    fn oversized_window_shrinks_by_the_frame_delta() {
+        const FRAME: (u32, u32) = (16, 39);
+
+        let clamped = clamp_rect(0, 0, 1920, 1040, 50, 50, 2560, 1440, FRAME.0, FRAME.1);
+
+        assert_eq!(clamped, (0, 0, 1904, 1001));
+        assert_eq!(
+            outer_rect(clamped.0, clamped.1, clamped.2, clamped.3, FRAME),
+            (0, 0, 1920, 1040)
+        );
+    }
+
+    #[test]
+    fn frame_delta_shifts_the_position_bound() {
+        const FRAME: (u32, u32) = (16, 39);
+
+        let clamped = clamp_rect(0, 0, 1920, 1040, 4000, 4000, 1900, 1000, FRAME.0, FRAME.1);
+
+        // The outer rect is 1916x1039, so it may only start 4x1 pixels into the work area.
+        assert_eq!(clamped, (4, 1, 1900, 1000));
+        assert_eq!(
+            outer_rect(clamped.0, clamped.1, clamped.2, clamped.3, FRAME),
+            (4, 1, 1916, 1039)
+        );
+    }
+
+    #[test]
+    fn fitting_window_keeps_its_client_size_while_the_outer_rect_is_clamped() {
+        const FRAME: (u32, u32) = (16, 39);
+
+        let clamped = clamp_rect(0, 0, 1920, 1040, 10, 10, 1900, 1000, FRAME.0, FRAME.1);
+
+        // 1916x1039 of outer window leaves 4x1 pixels before the work area edge.
+        assert_eq!(clamped, (4, 1, 1900, 1000));
+        assert_eq!(
+            outer_rect(clamped.0, clamped.1, clamped.2, clamped.3, FRAME),
+            (4, 1, 1916, 1039)
         );
     }
 
     #[test]
     fn degenerate_work_area_never_underflows() {
+        assert_eq!(clamp_rect(0, 0, 0, 0, 10, 10, 800, 600, 0, 0), (0, 0, 1, 1));
+    }
+
+    #[test]
+    fn frame_larger_than_the_work_area_keeps_a_positive_client_area() {
         assert_eq!(
-            clamp_rect(0, 0, 0, 0, 10, 10, 800, 600),
+            clamp_rect(0, 0, 100, 100, 10, 10, 500, 500, 200, 200),
             (0, 0, 1, 1)
         );
     }

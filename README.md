@@ -88,6 +88,14 @@ Download a prebuilt release:
 | `ZZMM_1.0.5_x64_en-US.msi` | Windows Installer package |
 | `ZZMM_1.0.5_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
 
+The portable executable installs nothing itself, but its in-app updates do: the
+`windows-x86_64` updater target is an NSIS installer on purpose. **Check for
+updates** run from an unbundled `ZZMM_<version>_x64_portable.exe` therefore
+installs or upgrades the per-user NSIS copy under `%LOCALAPPDATA%\ZZMM` — the
+installer relaunches that copy — and never rewrites the portable file you
+launched, which keeps its version. To stay fully portable, download the new
+portable exe instead of updating in place.
+
 The installers are not Authenticode-signed, so Windows SmartScreen may warn
 about an unknown publisher. In-app updates are separately signed with the
 project's updater key and verified before the installer runs; the updater
@@ -146,7 +154,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 - GameBanana requests and downloads go directly from your machine; there is no ZZMM proxy or central server, and GameBanana sees your IP address.
 - Requests use a stable `ZZMM/<version>` User-Agent, a 300 ms gap, and exponential backoff on HTTP 429. Responses are cached for 30 minutes to 12 hours.
 - No telemetry. Settings, loadouts, cache, and downloads live in `%APPDATA%\app.zzmm.desktop`; logs are in `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`.
-- App updates come from the signed release feed on GitHub. The updater verifies the package against the public key pinned in the build before running the installer; signature verification cannot be disabled, and a build without a configured key reports updates as unavailable.
+- App updates come from the signed release feed on GitHub. The updater verifies the package against the public key pinned in the build before running the installer, and `plugins.updater.requireSignedVersion` additionally rejects a feed that announces a version the package was not signed for; signature verification cannot be disabled, and a build without a configured key reports updates as unavailable.
 - Mods install as new folders; existing folders are never overwritten, updates disable the old folder, and deletes require confirmation (no Recycle Bin).
 - Hotkey saves write a one-time `.ini.bak`; downloaded archives are deleted after installation.
 
@@ -167,11 +175,13 @@ See the [technical reference](docs/TECHNICAL.md) for the full list.
 ```bash
 pnpm typecheck                # tsc --noEmit
 pnpm build                    # type-check + bundle
+pnpm test:scripts             # release-manifest signature-key guard
 cargo test  --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-`package.json` has no JS lint or test script. Regenerate icons with `node scripts/generate-icon.mjs` and `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`.
+`package.json` has no JS lint and no app test script; `test:scripts` covers only
+`scripts/`. Regenerate icons with `node scripts/generate-icon.mjs` and `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`.
 
 Signed release builds need `TAURI_SIGNING_PRIVATE_KEY`; see [docs/RELEASING.md](docs/RELEASING.md) for the keypair, the `plugins.updater.pubkey` field, GitHub secrets, and `scripts/make-updater-manifest.mjs`.
 

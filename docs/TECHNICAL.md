@@ -102,7 +102,8 @@ and never touches `%APPDATA%\app.zzmm.desktop` or the user's Mods folder.
    `createUpdaterArtifacts` is on. A local installer-only build can disable
    signing explicitly:
    `pnpm tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"`.
-5. Assemble `latest.json` with `node scripts/make-updater-manifest.mjs` and
+5. Assemble `latest.json` with `node scripts/make-updater-manifest.mjs` (it
+   checks both `.sig` files against `plugins.updater.pubkey` before writing) and
    upload it beside the installers and their `.sig` files.
 6. Install the NSIS artifact over an existing install and run through: link a
    Mods folder, install an archive, install from GameBanana, edit a hotkey,
@@ -122,6 +123,7 @@ a code-signing certificate wired into `bundle.windows.certificateThumbprint` or
 ```bash
 pnpm typecheck
 pnpm build
+pnpm test:scripts
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
@@ -145,7 +147,9 @@ Both paths are shown in **Settings → Storage & logs**.
 The window-state file stores size, position and the maximized flag per window
 label. Minimized geometry is never written; on launch the saved bounds are
 clamped into the current monitor's work area, so unplugging a display or
-changing its resolution cannot leave the window off-screen.
+changing its resolution cannot leave the window off-screen. The bound applies to
+the outer (framed) window, while only the client size can be set, so the clamp
+shrinks the client rect by the measured frame delta.
 
 Settings are written atomically (temp file + sync + rename). A corrupt settings
 file is moved to `settings.json.corrupt-<unix-seconds>` instead of being
@@ -705,10 +709,19 @@ plugin is not registered at all, the check command returns `configured: false`,
 and the UI never offers a download — a local build therefore stays update-inert
 instead of trusting an unsigned file.
 
+`plugins.updater.requireSignedVersion` adds a second check on that signature: the
+Tauri CLI records the app version in the signature's trusted comment, which the
+signature covers, and the plugin rejects a manifest whose `version` differs — so
+a tampered feed cannot pair a new version number with the (validly signed)
+installer of an older release.
+
 The private key is supplied only through `TAURI_SIGNING_PRIVATE_KEY` while
 building the release bundles; it is never committed. `latest.json` is generated
 by `scripts/make-updater-manifest.mjs`, which refuses to run without a public
-key and a matching `.sig` for each bundle.
+key, without a `.sig` for each bundle, or when a `.sig` carries a different
+minisign key ID than `plugins.updater.pubkey` names, so a release signed with the
+wrong key stops before the manifest exists. `pnpm test:scripts` covers that
+guard.
 
 ## Thumbnail access (asset protocol)
 
