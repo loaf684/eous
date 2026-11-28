@@ -44,8 +44,7 @@ export interface BrowseFilters {
   nsfw: NsfwFilter;
 }
 
-/** One category shelf: the dashboard's own trending feed, grouped by the root
- *  category its cards actually carry, so a shelf label never lies. */
+/** The dashboard's single category shelf: the trending feed's character mods. */
 export interface BrowseShelf {
   /** Root category this shelf holds, and the filter "See all" widens to. */
   categoryId: number;
@@ -54,8 +53,8 @@ export interface BrowseShelf {
   items: ModSummary[];
 }
 
-/** Named category shelves, cards kept per shelf, and feed pages walked. */
-const SHELF_CATEGORIES = 3;
+/** The only category shelved on the dashboard (GameBanana: "Character Skins"). */
+const CHARACTER_CATEGORY = "character";
 const SHELF_LIMIT = 12;
 const SHELF_PAGES = 2;
 /** A row this thin is not worth its heading. */
@@ -94,7 +93,7 @@ interface BrowseStore {
   loadMore: () => void;
   loadCategories: () => Promise<void>;
   loadDetail: (modId: number) => Promise<void>;
-  /** Real `sort=trending` shelves, independent of the result feed. */
+  /** The character `sort=trending` shelf, independent of the result feed. */
   loadRails: (force?: boolean) => Promise<void>;
   /** Featured hero detail (description, gallery, downloads); failures stay quiet. */
   loadSpotlightDetail: (modId: number) => Promise<void>;
@@ -342,10 +341,9 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
         return;
       }
 
-      // Group by each mod's own root category: a "Trending in X" row only ever
-      // holds X's cards, and the feed's engagement order decides the rest. A
-      // group too small for a heading is dropped rather than collected into a
-      // generic catch-all row.
+      // The dashboard renders one shelf: the character category. Other root
+      // categories stay reachable from the catalog filters; there is no second
+      // category row and no generic catch-all row.
       const groups = new Map<string, ModSummary[]>();
 
       for (const mod of feed) {
@@ -358,29 +356,31 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
         else groups.set(key, [mod]);
       }
 
-      const named = [...groups.entries()]
-        .filter(([, items]) => items.length >= SHELF_MIN_ITEMS)
-        .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-        .slice(0, SHELF_CATEGORIES);
+      const character = [...groups.entries()]
+        .filter(
+          ([key, items]) =>
+            key.includes(CHARACTER_CATEGORY) && items.length >= SHELF_MIN_ITEMS,
+        )
+        .sort((a, b) => b[1].length - a[1].length)[0];
 
       const categories = get().categories;
       const shelves: BrowseShelf[] = [];
 
-      for (const [key, items] of named) {
+      if (character) {
+        const [key, items] = character;
         const categoryId = categories.find(
           (entry) => entry.name.toLowerCase() === key,
         )?.id;
 
-        // Every shelf now has a named category and a "See all" target; a group
-        // whose category chip is missing would render a heading that cannot be
-        // widened to, so it is skipped.
-        if (categoryId === undefined) continue;
-
-        shelves.push({
-          categoryId,
-          label: items[0].category?.trim() ?? key,
-          items: items.slice(0, SHELF_LIMIT),
-        });
+        // "See all" must widen to a real category chip; without one the shelf
+        // would advertise a filter that does not exist.
+        if (categoryId !== undefined) {
+          shelves.push({
+            categoryId,
+            label: items[0].category?.trim() ?? key,
+            items: items.slice(0, SHELF_LIMIT),
+          });
+        }
       }
 
       if (seq !== railsSeq) return;
