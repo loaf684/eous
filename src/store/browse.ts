@@ -44,12 +44,12 @@ export interface BrowseFilters {
   nsfw: NsfwFilter;
 }
 
-/** One trending shelf: the dashboard's own trending feed, grouped by the root
+/** One category shelf: the dashboard's own trending feed, grouped by the root
  *  category its cards actually carry, so a shelf label never lies. */
 export interface BrowseShelf {
-  /** Null for the "Trending now" catch-all, which has no category to widen to. */
-  categoryId: number | null;
-  /** Empty renders the generic "Trending now" heading. */
+  /** Root category this shelf holds, and the filter "See all" widens to. */
+  categoryId: number;
+  /** Category name, used as the shelf heading. */
   label: string;
   items: ModSummary[];
 }
@@ -103,7 +103,7 @@ interface BrowseStore {
 /** Guards against out-of-order responses when filters change mid-request. */
 let requestSeq = 0;
 /** Same, for the storefront feed: a content-mode change must not let an older
- *  trending response publish shelves for the wrong mode. */
+ *  response publish shelves for the wrong mode. */
 let railsSeq = 0;
 
 function mergeUnique(existing: ModSummary[], incoming: ModSummary[]): ModSummary[] {
@@ -343,7 +343,9 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
       }
 
       // Group by each mod's own root category: a "Trending in X" row only ever
-      // holds X's cards, and the feed's engagement order decides the rest.
+      // holds X's cards, and the feed's engagement order decides the rest. A
+      // group too small for a heading is dropped rather than collected into a
+      // generic catch-all row.
       const groups = new Map<string, ModSummary[]>();
 
       for (const mod of feed) {
@@ -365,27 +367,19 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
       const shelves: BrowseShelf[] = [];
 
       for (const [key, items] of named) {
+        const categoryId = categories.find(
+          (entry) => entry.name.toLowerCase() === key,
+        )?.id;
+
+        // Every shelf now has a named category and a "See all" target; a group
+        // whose category chip is missing would render a heading that cannot be
+        // widened to, so it is skipped.
+        if (categoryId === undefined) continue;
+
         shelves.push({
-          categoryId:
-            categories.find((entry) => entry.name.toLowerCase() === key)?.id ??
-            null,
+          categoryId,
           label: items[0].category?.trim() ?? key,
           items: items.slice(0, SHELF_LIMIT),
-        });
-      }
-
-      // Whatever has no named row (uncategorized mods, or a group that missed
-      // the cut) still trends: one honest catch-all row, also the fallback when
-      // the feed carries no usable categories at all.
-      const shelved = new Set(named.map(([key]) => key));
-      const rest = feed.filter(
-        (mod) => !mod.category || !shelved.has(mod.category.trim().toLowerCase()),
-      );
-      if (rest.length >= SHELF_MIN_ITEMS) {
-        shelves.push({
-          categoryId: null,
-          label: "",
-          items: rest.slice(0, SHELF_LIMIT),
         });
       }
 

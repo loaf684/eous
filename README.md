@@ -38,6 +38,25 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
       <strong>Browse: GameBanana mod page with one-click install</strong>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-hotkeys.png" alt="ZZMM hotkey editor showing conflicts across enabled mods, inline rebinding controls, and a per-mod notes field" width="100%" />
+      <br />
+      <strong>Hotkeys: conflict warnings, inline rebinding, per-mod notes</strong>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-preview.png" alt="3D model preview of a Belle mod with part visibility and in-game toggle controls" width="100%" />
+      <br />
+      <strong>3D preview: mesh, parts, and in-game toggle states</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <img src="docs/screenshot-fixer.png" alt="Mod Fixer page showing the scan summary, per-mod fix list, and ignore list" width="100%" />
+      <br />
+      <strong>Mod Fixer: scan stale hashes, review fixes, keep an ignore list</strong>
+    </td>
+  </tr>
 </table>
 
 ## Features
@@ -45,10 +64,13 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
 - **Library** — scan the Mods folder, group by character, enable/disable with the `DISABLED_` prefix, and flag hash conflicts between enabled mods.
 - **Loadouts** — snapshot the library's enabled/disabled state and restore it later without touching mods added afterward.
 - **GameBanana** — browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
-- **Updates** — compare stored file IDs against GameBanana; updates install beside the old folder and disable it instead of deleting.
+- **Mod updates** — compare stored file IDs against GameBanana; updates install beside the old folder and disable it instead of deleting.
+- **App updates** — check the signed release feed on launch and install a newer ZZMM without leaving the app. The installer upgrades in place; settings, the fixer database, and downloaded mods are kept.
 - **Archives** — drop `.zip` / `.7z` / `.rar` anywhere; wrapper folders and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
+- **Mod Fixer** — scan every INI in the Mods folder against the community hash database, review the proposed rewrites, apply selected fixes with a per-mod undo snapshot, and keep an ignore list for rows that should stay untouched.
 - **3D preview** — render a mod's mesh and decoded DDS textures from its INI, with per-part visibility, wireframe, and controls for the mod's part/visibility toggles (bind pose).
-- **Hotkeys** — view and rebind hotkeys inline, detect conflicts across enabled mods, and create a one-time `.ini.bak` on first save.
+- **Hotkeys** — view and rebind hotkeys inline, detect conflicts across enabled mods, attach notes to a mod, and create a one-time `.ini.bak` on first save.
+- **Window memory** — restore the last window position, size, and maximized state, clamped to the current display's work area.
 
 ## Requirements
 
@@ -62,11 +84,16 @@ Download a prebuilt release:
 
 | Asset | Notes |
 | --- | --- |
-| `ZZMM_1.0.4_x64-setup.exe` | NSIS installer; per-user, no administrator prompt |
-| `ZZMM_1.0.4_x64_en-US.msi` | Windows Installer package |
-| `ZZMM_1.0.4_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
+| `ZZMM_1.0.5_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
+| `ZZMM_1.0.5_x64_en-US.msi` | Windows Installer package |
+| `ZZMM_1.0.5_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
 
-Builds are unsigned, so Windows SmartScreen may warn about an unknown publisher.
+The installers are not Authenticode-signed, so Windows SmartScreen may warn
+about an unknown publisher. In-app updates are separately signed with the
+project's updater key and verified before the installer runs; the updater
+private key is never shipped. Running an installer over an existing ZZMM keeps
+`%APPDATA%\app.zzmm.desktop` (settings, loadouts, fixer state) and the linked
+Mods folder untouched.
 
 ### Build from source
 
@@ -80,11 +107,16 @@ pnpm tauri build    # build zzmm.exe and the installers
 
 `pnpm dev` serves only the UI; Tauri commands need `pnpm tauri dev`.
 
+`pnpm tauri build` also signs the updater packages, so it requires
+`TAURI_SIGNING_PRIVATE_KEY`. Contributors without the key can build local
+installers with
+`pnpm tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"`.
+
 | Artifact | Path |
 | --- | --- |
 | Portable | `src-tauri/target/release/zzmm.exe` |
-| NSIS | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.4_x64-setup.exe` |
-| MSI | `src-tauri/target/release/bundle/msi/ZZMM_1.0.4_x64_en-US.msi` |
+| NSIS | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.5_x64-setup.exe` |
+| MSI | `src-tauri/target/release/bundle/msi/ZZMM_1.0.5_x64_en-US.msi` |
 
 ## Quick start
 
@@ -114,6 +146,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 - GameBanana requests and downloads go directly from your machine; there is no ZZMM proxy or central server, and GameBanana sees your IP address.
 - Requests use a stable `ZZMM/<version>` User-Agent, a 300 ms gap, and exponential backoff on HTTP 429. Responses are cached for 30 minutes to 12 hours.
 - No telemetry. Settings, loadouts, cache, and downloads live in `%APPDATA%\app.zzmm.desktop`; logs are in `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`.
+- App updates come from the signed release feed on GitHub. The updater verifies the package against the public key pinned in the build before running the installer; signature verification cannot be disabled, and a build without a configured key reports updates as unavailable.
 - Mods install as new folders; existing folders are never overwritten, updates disable the old folder, and deletes require confirmation (no Recycle Bin).
 - Hotkey saves write a one-time `.ini.bak`; downloaded archives are deleted after installation.
 
@@ -139,6 +172,8 @@ cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
 `package.json` has no JS lint or test script. Regenerate icons with `node scripts/generate-icon.mjs` and `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`.
+
+Signed release builds need `TAURI_SIGNING_PRIVATE_KEY`; see [docs/RELEASING.md](docs/RELEASING.md) for the keypair, the `plugins.updater.pubkey` field, GitHub secrets, and `scripts/make-updater-manifest.mjs`.
 
 ## Credits and license
 

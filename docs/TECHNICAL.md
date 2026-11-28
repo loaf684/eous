@@ -67,8 +67,8 @@ Artifacts (release profile: LTO, `opt-level = "s"`, symbols stripped):
 
 | Artifact | Path |
 | -------- | ---- |
-| NSIS installer | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.4_x64-setup.exe` |
-| MSI installer | `src-tauri/target/release/bundle/msi/ZZMM_1.0.4_x64_en-US.msi` |
+| NSIS installer | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.5_x64-setup.exe` |
+| MSI installer | `src-tauri/target/release/bundle/msi/ZZMM_1.0.5_x64_en-US.msi` |
 | Portable exe | `src-tauri/target/release/zzmm.exe` (needs WebView2 on the machine) |
 
 The installers are per-user (`nsis.installMode: currentUser`), so they install
@@ -80,6 +80,13 @@ WebView2 is downloaded during installation when missing
 (`webviewInstallMode: downloadBootstrapper`). Machines without internet access
 need the Evergreen Runtime installed beforehand.
 
+The NSIS installer uses a pinned custom template
+(`src-tauri/windows/installer.nsi`, copied from Tauri v2.12.5) with only the
+`Already Installed / Uninstall before installing` page omitted. Running the
+installer over an existing ZZMM therefore upgrades it in place: it reuses the
+install directory recorded in the registry (`RestorePreviousInstallLocation`)
+and never touches `%APPDATA%\app.zzmm.desktop` or the user's Mods folder.
+
 ### Release checklist
 
 1. `pnpm typecheck && pnpm build` — type and bundle check.
@@ -89,11 +96,22 @@ need the Evergreen Runtime installed beforehand.
    --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`.
 3. Bump `version` in `package.json`, `src-tauri/Cargo.toml` and
    `src-tauri/tauri.conf.json` (all three must agree).
-4. `pnpm tauri build`, then install the NSIS artifact and run through: link a
+4. Export the updater signing key (`TAURI_SIGNING_PRIVATE_KEY`, plus
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if set) and run `pnpm tauri build`.
+   Without the key the build fails at the bundle step because
+   `createUpdaterArtifacts` is on. A local installer-only build can disable
+   signing explicitly:
+   `pnpm tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"`.
+5. Assemble `latest.json` with `node scripts/make-updater-manifest.mjs` and
+   upload it beside the installers and their `.sig` files.
+6. Install the NSIS artifact over an existing install and run through: link a
    Mods folder, install an archive, install from GameBanana, edit a hotkey,
-   preview a model.
-5. Check the log at `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log` for `ERROR`
+   preview a model, close and reopen the window, check Settings → Updates.
+7. Check the log at `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log` for `ERROR`
    or `WARN` lines produced during that pass.
+
+See [RELEASING.md](RELEASING.md) for the keypair, public-key config field,
+GitHub secrets, and the tag workflow.
 
 Unsigned builds trigger Windows SmartScreen ("unknown publisher"). Signing needs
 a code-signing certificate wired into `bundle.windows.certificateThumbprint` or
@@ -122,6 +140,12 @@ Both paths are shown in **Settings → Storage & logs**.
 | Logs     | `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`             |
 | API cache| `%APPDATA%\app.zzmm.desktop\cache\gamebanana\*.json`        |
 | Downloads| `%APPDATA%\app.zzmm.desktop\downloads\` (deleted after install) |
+| Window geometry | `%APPDATA%\app.zzmm.desktop\.window-state.json`      |
+
+The window-state file stores size, position and the maximized flag per window
+label. Minimized geometry is never written; on launch the saved bounds are
+clamped into the current monitor's work area, so unplugging a display or
+changing its resolution cannot leave the window off-screen.
 
 Settings are written atomically (temp file + sync + rename). A corrupt settings
 file is moved to `settings.json.corrupt-<unix-seconds>` instead of being
@@ -620,6 +644,8 @@ src-tauri/src/
   mesh_loader/        resource scanning, buffer decoding, preview command
   texture/            DDS header parsing, BCn decoding, PNG previews
   api/                GameBanana client, TTL cache, browse/detail/updates, download, commands
+  updater/            signed in-app update check/download/install + progress events
+  window_state.rs     post-restore work-area clamp for the main window
   util.rs             dependency-free RFC 3339 timestamps
 ```
 
@@ -665,6 +691,24 @@ IPC commands:
 | `fixer_undo`         | Put one mod back from its single undo snapshot         |
 | `fixer_state`        | The persistent ignore list and restorable snapshots    |
 | `fixer_ignore`       | Ignore/unignore a mod, an INI or one recommendation    |
+| `check_app_update`   | Signed manifest check; `configured: false` without a pubkey |
+| `install_app_update` | Download, verify, and hand the package to the installer |
+
+## Application updates
+
+`tauri-plugin-updater` reads `plugins.updater.endpoints` (the `latest.json`
+asset on the newest GitHub release) and verifies the downloaded package against
+`plugins.updater.pubkey`. The signature check runs before the installer is
+launched and cannot be disabled; `dangerousInsecureTransportProtocol` and the
+invalid-certificate overrides stay off. When `pubkey` is missing or empty the
+plugin is not registered at all, the check command returns `configured: false`,
+and the UI never offers a download — a local build therefore stays update-inert
+instead of trusting an unsigned file.
+
+The private key is supplied only through `TAURI_SIGNING_PRIVATE_KEY` while
+building the release bundles; it is never committed. `latest.json` is generated
+by `scripts/make-updater-manifest.mjs`, which refuses to run without a public
+key and a matching `.sig` for each bundle.
 
 ## Thumbnail access (asset protocol)
 
@@ -794,5 +838,10 @@ The sidebar uses the shipped app icon (`src-tauri/icons/icon.png`, copied to
   allowed (`worker-src 'none'`).
 - `devCsp` is deliberately looser than the shipped policy (Vite HMR needs
   inline scripts and a websocket); treat only release builds as hardened.
-- No code signing is configured; Windows SmartScreen will warn on unsigned
-  builds.
+- No Authenticode code signing is configured; Windows SmartScreen will warn on
+  unsigned installers. Updater packages carry a separate minisign signature
+  that the app verifies before launching the installer.
+- Automatic updates require `plugins.updater.pubkey` to match the key that
+  signed the release; a build without it reports updates as not configured.
+- Updating a portable `zzmm.exe` installs the regular per-user build; the
+  portable file itself is not replaced.

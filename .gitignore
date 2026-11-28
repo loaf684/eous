@@ -18,6 +18,10 @@ src-tauri/gen/schemas/
 # Local diagnostics
 diag-sweep*.txt
 
+# Locally generated updater manifest / staged release asset
+latest.json
+ZZMM_*_x64_portable.exe
+
 # Exported AI chat transcripts
 freebuff-chat-*.md
 

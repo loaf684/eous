@@ -1,6 +1,6 @@
 [package]
 name = "zzmm"
-version = "1.0.4"
+version = "1.0.5"
 description = "ZZMM - a mod manager for Zenless Zone Zero (ZZMI / XXMI)"
 authors = ["ZZMM contributors"]
 edition = "2021"
@@ -54,6 +54,11 @@ base64 = "0.22"
 # back to. Already in the tree through reqwest; used directly for the fixer's
 # own read/write path.
 encoding_rs = "0.8"
+
+# In-app application updates (signed manifest on GitHub Releases) and window
+# geometry persistence. The updater always verifies the package signature.
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-window-state = "2.5.0"
 
 [profile.release]
 codegen-units = 1

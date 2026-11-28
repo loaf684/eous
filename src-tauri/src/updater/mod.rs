@@ -1,0 +1,242 @@
+//! In-app application updates.
+//!
+//! The updater is deliberately thin: [`tauri_plugin_updater`] owns the manifest
+//! fetch, the download and the signature check (which cannot be disabled), while
+//! this module wraps it in app commands and progress events. A build with no
+//! configured public key reports itself as unconfigured instead of attempting a
+//! check, so an unverifiable package can never be offered for install.
+
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_updater::UpdaterExt;
+
+use crate::error::{AppError, AppResult};
+
+/// Progress events consumed by the React update banner.
+pub const UPDATE_PROGRESS_EVENT: &str = "update:progress";
+
+/// A check is a small JSON request; a hung GitHub should not block the UI.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The installer is tens of megabytes, so the download must not be cut short by
+/// the same timeout used for the manifest request.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    /// False when this build has no updater public key baked into its config.
+    pub configured: bool,
+    pub current_version: String,
+    pub available: bool,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    /// `downloading` while bytes arrive, `installing` once the package is
+    /// verified and handed to the NSIS/MSI installer.
+    pub stage: &'static str,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: u8,
+}
+
+/// Read the updater public key from `plugins.updater.pubkey` in the Tauri
+/// config. The same value feeds the plugin, so there is exactly one place to
+/// configure the release key.
+fn pubkey_from_plugins(plugins: &tauri::utils::config::PluginConfig) -> String {
+    plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("pubkey"))
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn config_pubkey(config: &tauri::Config) -> String {
+    pubkey_from_plugins(&config.plugins)
+}
+
+/// A build with no public key cannot verify anything, so the plugin is not
+/// registered and the commands stay inert instead of failing at startup.
+pub fn is_configured(config: &tauri::Config) -> bool {
+    !config_pubkey(config).is_empty()
+}
+
+fn configured_pubkey(app: &AppHandle) -> String {
+    config_pubkey(app.config())
+}
+
+fn updater(app: &AppHandle, timeout: Duration) -> AppResult<tauri_plugin_updater::Updater> {
+    app.updater_builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|error| AppError::Updater(error.to_string()))
+}
+
+/// Ask the release manifest for a newer version.
+///
+/// `configured: false` is a normal result for local builds: it means the owner
+/// has not installed a signing key yet, not that the check failed.
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle) -> AppResult<AppUpdateInfo> {
+    let current_version = app.package_info().version.to_string();
+
+    if configured_pubkey(&app).is_empty() {
+        return Ok(AppUpdateInfo {
+            configured: false,
+            current_version,
+            available: false,
+            version: None,
+            notes: None,
+            published_at: None,
+        });
+    }
+
+    let update = updater(&app, CHECK_TIMEOUT)?
+        .check()
+        .await
+        .map_err(|error| AppError::Updater(error.to_string()))?;
+
+    Ok(match update {
+        Some(update) => AppUpdateInfo {
+            configured: true,
+            current_version,
+            available: true,
+            version: Some(update.version.clone()),
+            notes: update.body.clone(),
+            published_at: update.date.map(|date| date.to_string()),
+        },
+        None => AppUpdateInfo {
+            configured: true,
+            current_version,
+            available: false,
+            version: None,
+            notes: None,
+            published_at: None,
+        },
+    })
+}
+
+/// Download the published update, verify its signature, then hand it to the
+/// Windows installer. The app exits on Windows once the installer starts; the
+/// installer relaunches the new build.
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
+    if configured_pubkey(&app).is_empty() {
+        return Err(AppError::UpdaterNotConfigured);
+    }
+
+    let updater = updater(&app, DOWNLOAD_TIMEOUT)?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|error| AppError::Updater(error.to_string()))?
+        .ok_or(AppError::NoUpdate)?;
+
+    let progress_app = app.clone();
+    let mut downloaded: u64 = 0;
+    let mut last_percent: i16 = -1;
+
+    let on_chunk = move |chunk: usize, total: Option<u64>| {
+        downloaded = downloaded.saturating_add(chunk as u64);
+        let percent = total
+            .filter(|total| *total > 0)
+            .map(|total| (downloaded.saturating_mul(100) / total).min(100) as u8)
+            .unwrap_or(0);
+
+        // One event per percentage point keeps the webview cheap on large files.
+        if percent as i16 != last_percent {
+            last_percent = percent as i16;
+            let _ = progress_app.emit(
+                UPDATE_PROGRESS_EVENT,
+                UpdateProgress {
+                    stage: "downloading",
+                    downloaded,
+                    total,
+                    percent,
+                },
+            );
+        }
+    };
+
+    let installing_app = app.clone();
+    let on_download_finish = move || {
+        let _ = installing_app.emit(
+            UPDATE_PROGRESS_EVENT,
+            UpdateProgress {
+                stage: "installing",
+                downloaded: 0,
+                total: None,
+                percent: 100,
+            },
+        );
+    };
+
+    log::info!(
+        "Installing ZZMM {} over {}",
+        update.version,
+        update.current_version
+    );
+
+    // Verification happens inside `download_and_install` before any installer
+    // runs; it is not optional.
+    update
+        .download_and_install(on_chunk, on_download_finish)
+        .await
+        .map_err(|error| AppError::Updater(error.to_string()))?;
+
+    // Windows exits inside the plugin. This line only runs on platforms that
+    // relaunch after install, which ZZMM does not ship.
+    log::info!("Updater finished; restart the app to load the new version");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use serde_json::{json, Value};
+    use tauri::utils::config::PluginConfig;
+
+    use super::pubkey_from_plugins;
+
+    fn plugins(updater: Option<Value>) -> PluginConfig {
+        let mut root = HashMap::new();
+        if let Some(updater) = updater {
+            root.insert("updater".to_string(), updater);
+        }
+        PluginConfig(root)
+    }
+
+    #[test]
+    fn missing_updater_config_is_unconfigured() {
+        assert!(pubkey_from_plugins(&plugins(None)).is_empty());
+    }
+
+    #[test]
+    fn missing_or_blank_pubkey_is_unconfigured() {
+        assert!(pubkey_from_plugins(&plugins(Some(json!({})))).is_empty());
+        assert!(pubkey_from_plugins(&plugins(Some(json!({ "pubkey": "" })))).is_empty());
+        assert!(pubkey_from_plugins(&plugins(Some(json!({ "pubkey": "   " })))).is_empty());
+        assert!(pubkey_from_plugins(&plugins(Some(json!({ "pubkey": 42 })))).is_empty());
+    }
+
+    #[test]
+    fn a_configured_pubkey_is_passed_through_trimmed() {
+        assert_eq!(
+            pubkey_from_plugins(&plugins(Some(
+                json!({ "pubkey": "  test-public-key-line  " })
+            ))),
+            "test-public-key-line"
+        );
+    }
+}

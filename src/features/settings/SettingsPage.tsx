@@ -12,6 +12,7 @@ import type { DetectedModsDir, ModsDirState } from "@/types/settings";
 import { DetectedInstallations } from "./DetectedInstallations";
 import { ModsFolderSection } from "./ModsFolderSection";
 import { StorageSection } from "./StorageSection";
+import { UpdatesSection } from "./UpdatesSection";
 
 export function SettingsPage() {
   const view = useSettingsStore((state) => state.view);
@@ -170,6 +171,8 @@ export function SettingsPage() {
           />
 
           <StorageSection paths={view.paths} />
+
+          <UpdatesSection currentVersion={view.paths.appVersion} />
         </div>
       ) : null}
     </div>
