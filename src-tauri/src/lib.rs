@@ -8,7 +8,9 @@ mod mods;
 mod settings;
 mod state;
 mod texture;
+mod updater;
 mod util;
+mod window_state;
 
 use std::path::Path;
 
@@ -34,9 +36,25 @@ fn logger() -> tauri::plugin::TauriPlugin<Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let result = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let mut builder = tauri::Builder::default()
         .plugin(logger())
         .plugin(tauri_plugin_dialog::init())
+        // Restores position/size/maximized on launch and saves them on close.
+        // Visibility is deliberately not persisted: the window is created
+        // hidden and shown only after the clamp below.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
+        // Must be registered after window-state so the saved geometry is
+        // restored before it is clamped into the current work area.
+        .plugin(window_state::clamp_plugin())
         .setup(|app| {
             let paths = paths::AppPaths::resolve(app.handle())?;
             store::ensure_config_dir(&paths)?;
@@ -107,8 +125,18 @@ pub fn run() {
             fixer::commands::fixer_undo,
             fixer::commands::fixer_state,
             fixer::commands::fixer_ignore,
-        ])
-        .run(tauri::generate_context!());
+            updater::check_app_update,
+            updater::install_app_update,
+        ]);
+
+    // No public key means nothing can be verified, so the updater plugin is not
+    // registered at all (it would reject a config without one). The commands
+    // read the same config and report `configured: false` before touching it.
+    if updater::is_configured(context.config()) {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+
+    let result = builder.run(context);
 
     // A failed `run` means the event loop never started (usually a missing
     // WebView2 runtime or a broken window config). With `panic = "abort"` an

@@ -11,16 +11,27 @@ import {
   onDownloadProgress,
   onInstallProgress,
   onModScanProgress,
+  onUpdateProgress,
 } from "@/lib/api/events";
 import { useDownloadStore } from "@/store/download";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
+import { useUpdaterStore } from "@/store/updater";
 
 export default function App() {
   // Load persisted settings once; every feature reads from this store.
   useEffect(() => {
     void useSettingsStore.getState().load();
+  }, []);
+
+  // Automatic update check. Delayed so the first paint and the settings read
+  // are not competing with the GitHub request.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void useUpdaterStore.getState().check();
+    }, 3000);
+    return () => clearTimeout(timer);
   }, []);
 
   // Scan progress is global UI state; keep the listener alive for the whole app.
@@ -74,6 +85,28 @@ export default function App() {
 
     void onDownloadProgress((progress) => {
       useDownloadStore.getState().setProgress(progress);
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        // Browser-only preview: the Tauri event bridge is unavailable.
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Update download/install progress drives the sticky update banner.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    void onUpdateProgress((progress) => {
+      useUpdaterStore.getState().setProgress(progress);
     })
       .then((stop) => {
         if (disposed) stop();

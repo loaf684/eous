@@ -25,6 +25,7 @@ import appIcon from "@/assets/app-icon.png";
 import { Button } from "@/components/ui/Button";
 import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
 import { ToastViewport } from "@/components/ui/Toast";
+import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { cn } from "@/lib/cn";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
@@ -450,6 +451,7 @@ export function AppShell() {
       </aside>
 
       <main className="relative flex-1 overflow-y-auto">
+        <UpdateBanner />
         <Outlet />
       </main>
 

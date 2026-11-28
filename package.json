@@ -1,7 +1,7 @@
 {
   "name": "zzmm",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "module",
   "description": "ZZMM - a desktop mod manager for Zenless Zone Zero (ZZMI / XXMI)",
   "scripts": {
@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test:scripts": "node --test scripts",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -1,0 +1,81 @@
+name: Release
+
+# Pushing a version tag builds the installers, signs the updater packages, and
+# opens a DRAFT release. Nothing reaches users' updater until the draft is
+# reviewed and published by the owner.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check release config
+        shell: pwsh
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if (-not $config.plugins.updater.pubkey) {
+            throw "plugins.updater.pubkey is missing; the updater would be inert and the manifest unverifiable"
+          }
+          if ($config.plugins.updater.requireSignedVersion -ne $true) {
+            throw "plugins.updater.requireSignedVersion must be true, or a tampered manifest can pair a new version with the signature of an older release"
+          }
+          if ("v$($config.version)" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match tauri.conf.json version $($config.version)"
+          }
+
+      - name: Build installers and signed updater artifacts
+        env:
+          # The private key never lives in the repository. Without it the Tauri
+          # bundler fails because createUpdaterArtifacts is enabled, which is
+          # the intended guard against publishing an unsigned update.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build
+
+      - name: Stage the portable executable
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          Copy-Item src-tauri/target/release/zzmm.exe "ZZMM_${version}_x64_portable.exe"
+
+      - name: Assemble the updater manifest
+        run: node scripts/make-updater-manifest.mjs
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/msi/*.msi.sig
+            ZZMM_*_x64_portable.exe
+            latest.json
