@@ -104,6 +104,17 @@ pub enum AppError {
 
     #[error("Could not decode texture: {0}")]
     Texture(String),
+
+    #[error("Application update failed: {0}")]
+    Updater(String),
+
+    #[error(
+        "This build has no updater signing key configured, so automatic updates are disabled."
+    )]
+    UpdaterNotConfigured,
+
+    #[error("No newer ZZMM release is available.")]
+    NoUpdate,
 }
 
 impl Serialize for AppError {
@@ -144,6 +155,9 @@ impl Serialize for AppError {
             AppError::UndoNotFound(_) => "undo_not_found",
             AppError::Preview(_) => "preview_error",
             AppError::Texture(_) => "texture_error",
+            AppError::Updater(_) => "updater_error",
+            AppError::UpdaterNotConfigured => "updater_not_configured",
+            AppError::NoUpdate => "no_update",
         };
 
         let mut state = serializer.serialize_struct("AppError", 2)?;

@@ -200,10 +200,10 @@ export function BrowsePage() {
   // the three values (its reader falls back to SFW), so the index always hits.
   const nsfwIndex = NSFW_OPTIONS.findIndex((option) => option.value === filters.nsfw);
 
-  // The unfiltered page opens as a storefront: a trending spotlight, real
-  // trending shelves, then the catalog. The shelves come from their own
-  // `sort=trending` requests, so the feed's sort and Load more cannot relabel
-  // or reshuffle them.
+  // The unfiltered page opens as a storefront: a trending spotlight, the
+  // character trending shelf, then the catalog. The shelf comes from its own
+  // `sort=trending` request, so the feed's sort and Load more cannot relabel
+  // or reshuffle it.
   const unfiltered = !activeFilters;
   const featured = unfiltered
     ? (rails[0]?.items[0] ?? (railsLoading ? null : (items[0] ?? null)))
@@ -323,18 +323,14 @@ export function BrowsePage() {
       {unfiltered
         ? shelves.map((shelf) => (
             <BrowseRail
-              key={shelf.categoryId ?? "trending-now"}
+              key={shelf.categoryId}
               label={shelf.label}
               items={shelf.items}
               onOpen={(modId) => navigate(`/browse/${modId}`)}
-              onSeeAll={
-                shelf.categoryId === null
-                  ? undefined
-                  : () => {
-                      pendingCatalogFocus.current = true;
-                      setCategory(shelf.categoryId);
-                    }
-              }
+              onSeeAll={() => {
+                pendingCatalogFocus.current = true;
+                setCategory(shelf.categoryId);
+              }}
             />
           ))
         : null}
@@ -346,7 +342,7 @@ export function BrowsePage() {
       {unfiltered && railsError ? (
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <p className="font-mono text-[10px] text-zinc-600">
-            Trending is unavailable right now: {railsError}
+            Browse highlights are unavailable right now: {railsError}
           </p>
           <Button size="sm" variant="ghost" onClick={() => void loadRails(true)}>
             Retry

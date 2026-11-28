@@ -97,12 +97,12 @@ function RailCard({ mod, onOpen }: RailCardProps) {
 }
 
 interface BrowseRailProps {
-  /** Category name; empty renders the fallback "Trending now" heading. */
+  /** Category name used in the shelf heading. */
   label: string;
   items: ModSummary[];
   onOpen: (modId: number) => void;
-  /** Omitted when there is no category to widen the shelf to. */
-  onSeeAll?: () => void;
+  /** Widens the catalog to this shelf's category. */
+  onSeeAll: () => void;
 }
 
 /** One horizontal shelf of real trending mods, scoped to a category when the
@@ -114,7 +114,7 @@ export function BrowseRail({ label, items, onOpen, onSeeAll }: BrowseRailProps) 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [edges, setEdges] = useState({ start: true, end: true });
 
-  const heading = label ? `mods in ${label}` : "trending mods";
+  const heading = `mods in ${label}`;
 
   const updateEdges = useCallback(() => {
     const node = scrollerRef.current;
@@ -163,32 +163,22 @@ export function BrowseRail({ label, items, onOpen, onSeeAll }: BrowseRailProps) 
   return (
     <section
       className="mt-8"
-      aria-label={label ? `Trending in ${label}` : "Trending now"}
+      aria-label={`Trending in ${label}`}
     >
       <div className="flex items-end justify-between gap-3">
         <h2 className="flex items-center gap-2 font-display text-[15px] uppercase tracking-[0.16em] text-zinc-300">
           <TrendingUp className="h-3.5 w-3.5 text-acid-400" aria-hidden />
-          {label ? (
-            <>
-              Trending in <span className="text-acid-400">{label}</span>
-            </>
-          ) : (
-            <>
-              Trending <span className="text-acid-400">now</span>
-            </>
-          )}
+          Trending in <span className="text-acid-400">{label}</span>
         </h2>
         <div className="flex items-center gap-2">
-          {onSeeAll ? (
-            <button
-              type="button"
-              onClick={onSeeAll}
-              className="-my-2 inline-flex h-8 items-center gap-1 px-2 font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-500 transition-colors hover:text-acid-300"
-            >
-              See all
-              <ChevronRight className="h-3 w-3" aria-hidden />
-            </button>
-          ) : null}
+          <button
+            type="button"
+            onClick={onSeeAll}
+            className="-my-2 inline-flex h-8 items-center gap-1 px-2 font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-500 transition-colors hover:text-acid-300"
+          >
+            See all
+            <ChevronRight className="h-3 w-3" aria-hidden />
+          </button>
           <div
             role="group"
             aria-label={`Scroll ${heading}`}
@@ -217,7 +207,7 @@ export function BrowseRail({ label, items, onOpen, onSeeAll }: BrowseRailProps) 
         ref={scrollerRef}
         tabIndex={0}
         role="region"
-        aria-label={`${label ? `Trending in ${label}` : "Trending now"} shelf`}
+        aria-label={`Trending in ${label} shelf`}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
