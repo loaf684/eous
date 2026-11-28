@@ -5422,6 +5422,7 @@ dependencies = [
  "base64 0.22.1",
  "encoding_rs",
  "log",
+ "minisign-verify",
  "png 0.17.16",
  "reqwest 0.12.28",
  "serde",

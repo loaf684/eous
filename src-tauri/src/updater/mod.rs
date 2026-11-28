@@ -239,4 +239,31 @@ mod tests {
             "test-public-key-line"
         );
     }
+
+    /// The updater base64-decodes `plugins.updater.pubkey` and parses the result
+    /// as a minisign public key file. This pins the committed value to the
+    /// supplied key (both lines) and checks it with the same crate the plugin
+    /// verifies packages with.
+    #[test]
+    fn configured_pubkey_is_the_supplied_minisign_key() {
+        use base64::Engine;
+
+        const SUPPLIED: &str = "untrusted comment: minisign public key: 10B56915FDCF001D\nRWQdAM/9FWm1EIU6MHk+Rno/F5ERnrLuZM4+8UDVKL3xRiPiHA6XSYpn\n";
+
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let configured = config["plugins"]["updater"]["pubkey"]
+            .as_str()
+            .expect("plugins.updater.pubkey is configured");
+
+        let decoded = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(configured)
+                .expect("pubkey is base64"),
+        )
+        .expect("pubkey decodes to UTF-8");
+
+        assert_eq!(decoded, SUPPLIED);
+        minisign_verify::PublicKey::decode(&decoded).expect("valid minisign public key");
+    }
 }

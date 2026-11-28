@@ -41,6 +41,7 @@
       "endpoints": [
         "https://github.com/loaf684/zzmm/releases/latest/download/latest.json"
       ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEwQjU2OTE1RkRDRjAwMUQKUldRZEFNLzlGV20xRUlVNk1IaytSbm8vRjVFUm5yTHVaTTQrOFVEVktMM3hSaVBpSEE2WFNZcG4K",
       "windows": {
         "installMode": "passive"
       }

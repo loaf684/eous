@@ -60,6 +60,11 @@ encoding_rs = "0.8"
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-window-state = "2.5.0"
 
+[dev-dependencies]
+# Same crate the updater plugin uses to verify packages; the config test proves
+# plugins.updater.pubkey decodes to a parseable minisign public key file.
+minisign-verify = "0.3"
+
 [profile.release]
 codegen-units = 1
 lto = true
