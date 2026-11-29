@@ -67,7 +67,7 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
 - **Mod updates** — compare stored file IDs against GameBanana; updates install beside the old folder and disable it instead of deleting.
 - **App updates** — check the signed release feed on launch and install a newer ZZMM without leaving the app. The installer upgrades in place; settings, the fixer database, and downloaded mods are kept.
 - **Archives** — drop `.zip` / `.7z` / `.rar` anywhere; wrapper folders and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
-- **Mod Fixer** — scan every INI in the Mods folder against the community hash database, review the proposed rewrites, apply selected fixes with a per-mod undo snapshot, and keep an ignore list for rows that should stay untouched.
+- **Mod Fixer** — scan every INI in the Mods folder against the community hash database, review the proposed rewrites, apply selected fixes with a per-mod undo snapshot, and keep an ignore list for rows that should stay untouched. The page also shows the bundled database's upstream revision and checks the community source for newer data; upstream's Python fix modules are never downloaded or run, so a newer revision needs a reviewed port instead of an automatic replace.
 - **3D preview** — render a mod's mesh and decoded DDS textures from its INI, with per-part visibility, wireframe, and controls for the mod's part/visibility toggles (bind pose).
 - **Hotkeys** — view and rebind hotkeys inline, detect conflicts across enabled mods, attach notes to a mod, and create a one-time `.ini.bak` on first save.
 - **Window memory** — restore the last window position, size, and maximized state, clamped to the current display's work area.
@@ -154,6 +154,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 - GameBanana requests and downloads go directly from your machine; there is no ZZMM proxy or central server, and GameBanana sees your IP address.
 - Requests use a stable `ZZMM/<version>` User-Agent, a 300 ms gap, and exponential backoff on HTTP 429. Responses are cached for 30 minutes to 12 hours.
 - No telemetry. Settings, loadouts, cache, and downloads live in `%APPDATA%\app.zzmm.desktop`; logs are in `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`.
+- The Mod Fixer asks the GitHub API for the upstream ZZZ-Mod-Fixer branch revision at most once every six hours (and when you press **Check now**). It sends no mod data, downloads no upstream code, and keeps using the bundled database when GitHub is unreachable.
 - App updates come from the signed release feed on GitHub. The updater verifies the package against the public key pinned in the build before running the installer, and `plugins.updater.requireSignedVersion` additionally rejects a feed that announces a version the package was not signed for; signature verification cannot be disabled, and a build without a configured key reports updates as unavailable.
 - Mods install as new folders; existing folders are never overwritten, updates disable the old folder, and deletes require confirmation (no Recycle Bin).
 - Hotkey saves write a one-time `.ini.bak`; downloaded archives are deleted after installation.

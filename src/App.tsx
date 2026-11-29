@@ -14,6 +14,7 @@ import {
   onUpdateProgress,
 } from "@/lib/api/events";
 import { useDownloadStore } from "@/store/download";
+import { useFixerStore } from "@/store/fixer";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
@@ -31,6 +32,16 @@ export default function App() {
     const timer = setTimeout(() => {
       void useUpdaterStore.getState().check();
     }, 3000);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Upstream fixer-data revision check. The backend throttles this to one
+  // attempt every six hours and never downloads upstream code or data; a
+  // failure leaves the bundled database and offline fixing untouched.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void useFixerStore.getState().checkUpstream(false);
+    }, 4000);
     return () => clearTimeout(timer);
   }, []);
 

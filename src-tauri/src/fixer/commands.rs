@@ -16,6 +16,7 @@ use crate::fixer::model::{
     FixerApplyResult, FixerIgnoredEntry, FixerScanResult, FixerStateView, FixerUndoResult,
 };
 use crate::fixer::store::{self, IgnoreSet};
+use crate::fixer::upstream::{self, FixerUpstreamStatus};
 use crate::fixer::ops;
 use crate::state::AppState;
 use crate::util::unix_now;
@@ -131,6 +132,44 @@ pub async fn fixer_ignore(
         log::info!("Fixer ignore list updated ({ignored})");
 
         Ok(store::view(&config_dir, &persisted))
+    })
+    .await
+}
+
+/// The last known upstream fixer-data revision and the bundled database's
+/// provenance. Reads the small state file only; no network request.
+#[tauri::command]
+pub async fn fixer_upstream_status(state: State<'_, AppState>) -> AppResult<FixerUpstreamStatus> {
+    let config_dir = state.paths.config_dir.clone();
+    blocking(move || Ok(upstream::view(&upstream::load(&upstream::path_in(&config_dir))))).await
+}
+
+/// Best-effort upstream revision check. `manual` bypasses the automatic launch
+/// throttle. A network failure is reported in the returned status instead of
+/// failing the command: fixing keeps using the bundled database either way.
+///
+/// Only GitHub metadata is fetched and validated. Upstream's fix data is
+/// executable Python, so this never downloads or runs it and never touches the
+/// compiled database.
+#[tauri::command]
+pub async fn fixer_upstream_check(
+    state: State<'_, AppState>,
+    manual: bool,
+) -> AppResult<FixerUpstreamStatus> {
+    let config_dir = state.paths.config_dir.clone();
+    let stored = blocking(move || Ok(upstream::load(&upstream::path_in(&config_dir)))).await?;
+
+    if !manual && !upstream::is_stale(&stored) {
+        log::debug!("Fixer upstream check skipped; the last attempt is recent");
+        return Ok(upstream::view(&stored));
+    }
+
+    let remote = upstream::fetch().await;
+
+    let config_dir = state.paths.config_dir.clone();
+    blocking(move || {
+        let next = upstream::record(&upstream::path_in(&config_dir), stored, remote);
+        Ok(upstream::view(&next))
     })
     .await
 }
