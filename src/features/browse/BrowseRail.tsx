@@ -222,7 +222,7 @@ export function BrowseRail({ label, items, onOpen, onSeeAll }: BrowseRailProps) 
             });
           }
         }}
-        className="-mx-1 mt-3 flex snap-x gap-3 overflow-x-auto overscroll-x-contain px-1 pb-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+        className="-mx-1 mt-3 flex snap-x scroll-px-1 gap-3 overflow-x-auto overscroll-x-contain px-1 pb-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
       >
         {items.map((mod) => (
           <RailCard key={mod.id} mod={mod} onOpen={() => onOpen(mod.id)} />

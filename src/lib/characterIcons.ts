@@ -47,6 +47,7 @@ const ALIASES: Record<string, string> = {
   jufufu: "ju-fufu",
   alice: "alice-thymefield",
   pulchra: "pulchra-fellini",
+  "orphie-magnusson": "orphie-magus",
   "orphie-magnusson-magus": "orphie-magus",
   "lucia-elowen": "lucia",
   "yidhari-murphy": "yidhari",
@@ -67,6 +68,12 @@ const ALIASES: Record<string, string> = {
   "sigrid-de-lazur": "sigrid",
   "velina-airgid": "velina",
   yeshunguang: "ye-shunguang",
+  panyinhu: "pan-yinhu",
+  // Canonical display names whose bundled file keeps the character's short
+  // name; the roster now always produces the full name.
+  "starlight-billy": "billy-kid",
+  "yanagi-tsukishiro": "tsukishiro-yanagi",
+  "yuzuha-ukinami": "yuzuha",
 };
 
 function normalize(value: string): string {
