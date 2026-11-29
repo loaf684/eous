@@ -2,9 +2,9 @@ import { call } from "@/lib/api/client";
 import type {
   FixerApplyResult,
   FixerScanResult,
+  FixerDatabaseStatus,
   FixerStateView,
   FixerUndoResult,
-  FixerUpstreamStatus,
 } from "@/types/fixer";
 
 /** One entry to add to or remove from the persisted ignore list. */
@@ -68,20 +68,25 @@ export const fixerApi = {
     return call<FixerUndoResult>("fixer_undo", { modsDir, folder });
   },
 
-  /**
-   * The last persisted upstream check and the bundled database's provenance.
-   * No network request.
-   */
-  upstreamStatus(): Promise<FixerUpstreamStatus> {
-    return call<FixerUpstreamStatus>("fixer_upstream_status");
+  /** The active database's version/provenance and the last check state. */
+  databaseStatus(): Promise<FixerDatabaseStatus> {
+    return call<FixerDatabaseStatus>("fixer_database_status");
   },
 
   /**
-   * Ask GitHub for the tracked upstream revision. `manual` bypasses the launch
-   * throttle. A network failure comes back in the status; the bundled fixer
-   * database is never replaced or written by this.
+   * Check the signed feed. Automatic checks are throttled and skipped when the
+   * setting is off; `manual` bypasses both. A newer database is auto-installed
+   * only for an automatic check.
    */
-  checkUpstream(manual: boolean): Promise<FixerUpstreamStatus> {
-    return call<FixerUpstreamStatus>("fixer_upstream_check", { manual });
+  checkDatabase(manual: boolean): Promise<FixerDatabaseStatus> {
+    return call<FixerDatabaseStatus>("fixer_database_check", { manual });
+  },
+
+  /**
+   * Download, verify and activate the published database. Never installs an
+   * equal or older version; a failure keeps the previous database.
+   */
+  updateDatabase(): Promise<FixerDatabaseStatus> {
+    return call<FixerDatabaseStatus>("fixer_database_update");
   },
 };

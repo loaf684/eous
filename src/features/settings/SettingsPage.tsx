@@ -116,7 +116,11 @@ export function SettingsPage() {
     }
 
     const saved = await save({
-      ...(view?.settings ?? { schemaVersion: 1, modsDir: null }),
+      ...(view?.settings ?? {
+        schemaVersion: 1,
+        modsDir: null,
+        fixerAutoUpdate: true,
+      }),
       modsDir: value,
     });
     if (saved) {

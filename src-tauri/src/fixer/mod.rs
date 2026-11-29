@@ -23,9 +23,11 @@
 
 pub mod commands;
 pub mod database;
+pub mod db_update;
 pub mod engine;
 pub mod model;
 pub mod ops;
+pub mod schema;
 pub mod store;
 pub mod undo;
-pub mod upstream;
+pub mod verify;

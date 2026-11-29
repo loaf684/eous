@@ -35,12 +35,13 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
 
-  // Upstream fixer-data revision check. The backend throttles this to one
-  // attempt every six hours and never downloads upstream code or data; a
-  // failure leaves the bundled database and offline fixing untouched.
+  // Signed fixer-database check. The backend throttles this to one attempt
+  // every six hours, does nothing when automatic updates are disabled, and
+  // installs only a newer verified database. Any failure leaves the current
+  // database and offline fixing untouched.
   useEffect(() => {
     const timer = setTimeout(() => {
-      void useFixerStore.getState().checkUpstream(false);
+      void useFixerStore.getState().checkDatabase(false);
     }, 4000);
     return () => clearTimeout(timer);
   }, []);
