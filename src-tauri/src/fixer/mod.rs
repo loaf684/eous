@@ -28,3 +28,4 @@ pub mod model;
 pub mod ops;
 pub mod store;
 pub mod undo;
+pub mod upstream;

@@ -137,6 +137,7 @@ Both paths are shown in **Settings → Storage & logs**.
 | Settings | `%APPDATA%\app.zzmm.desktop\settings.json`                  |
 | Loadouts | `%APPDATA%\app.zzmm.desktop\loadouts.json`                  |
 | Fixer ignore list | `%APPDATA%\app.zzmm.desktop\fixer.json`                    |
+| Fixer upstream check | `%APPDATA%\app.zzmm.desktop\fixer-upstream.json`      |
 | Fixer undo snapshots | `%APPDATA%\app.zzmm.desktop\fixer-undo\<mod>\`        |
 | State backups | `%APPDATA%\app.zzmm.desktop\backups\mod-state-*.json`  |
 | Logs     | `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`             |
@@ -501,6 +502,8 @@ text. The engine itself is independent Rust (`src-tauri/src/fixer/`).
 | `fixer_undo`      | `modsDir`, `folder`                 | `{ restored: [iniPath], failed: [{iniPath,error}] }` |
 | `fixer_state`     | -                                   | `{ ignored: [{folder, iniPath, key, label, ignoredAt}], snapshots: [{folder, capturedAt, files, iniPaths}] }` |
 | `fixer_ignore`    | `folder`, `iniPath?`, `key?`, `label`, `ignored` | The new `fixer_state` view |
+| `fixer_upstream_status` | -                            | Bundled provenance + the last persisted upstream check |
+| `fixer_upstream_check` | `manual`                     | The same view after a throttled (or manual) GitHub revision check |
 
 - `fixer_scan` is read-only: no file, folder or snapshot is created.
 - `apply`/`undo` refuse paths outside `modsDir` (canonicalised, so `..` and
@@ -515,6 +518,39 @@ text. The engine itself is independent Rust (`src-tauri/src/fixer/`).
   `needsBufferPass`, not in `applied`/`restored`: v1 does not touch `.buf` files,
   and the per-file `unsupported` list names the commands, so the UI can say the
   mod is *partly* fixed instead of claiming success.
+
+### Upstream data sync boundary
+
+The bundled `database.json` is compiled into the binary. A newer game version
+needs an upstream data port, so the app shows where the snapshot came from and
+whether the community source has moved:
+
+- `fixer_upstream_status` reads `fixer-upstream.json` only. It reports the
+  bundled commit (`source.ref`), its game version and date, the tracked upstream
+  branch (`gui-version` - upstream now updates source there), the last validated
+  remote revision and catalog version, the last attempt/success times, and the
+  last error.
+- `fixer_upstream_check` asks the GitHub API for the branch head and the newest
+  `ZZZHashIDCharactersDatabase/2048p/Database_<version>` directory. Launch
+  checks run at most every six hours; **Check now** bypasses that. Responses are
+  size-capped, the branch name, 40-hex commit SHA, commit date and catalog shape
+  are validated, and a malformed or oversized response is rejected before it
+  reaches state. The state write uses the same temp-file + rename as the rest of
+  the app. A failed check records the error and keeps the previous revision; the
+  compiled database is never replaced, partially or otherwise.
+- `update-available` means the bundled commit differs from the tracked branch
+  head. It is **not** an install button: upstream's fix data lives in
+  `Assets/PlayerCharacterPYData/*.py`, which the upstream generator loads with
+  `importlib`. The versioned JSON catalogs are raw per-component hash lists
+  (`draw_vb`, `ib`, `texture_hashes`, ...) and contain none of the
+  `update_hash`, section, `CommandList` or buffer commands the Rust engine
+  consumes; upstream's own tools do not read them. Auto-applying either form
+  would mean executing remote code or inventing transitions, so a port stays a
+  reviewed change. `docs/fixer-upstream.md` records the evidence and the steps
+  (compare revision, review modules, regenerate offline, update provenance,
+  test, ship a release).
+- Offline fixing is unaffected: no network call is required for scan, apply or
+  undo, and GitHub failures only change the status panel.
 
 ### Undo snapshots
 
@@ -644,7 +680,7 @@ src-tauri/src/
   mods/               scanner, metadata, characters, actions, asset scope, commands
   installer/          archive detection/extraction, root detection, install, commands
   ini_parser/         lossless INI parser, encodings, bindings, conflicts, commands
-  fixer/              ZZZ-Mod-Fixer port: hash database, rewrite engine, undo snapshots, ignore list, commands
+  fixer/              ZZZ-Mod-Fixer port: hash database, rewrite engine, undo snapshots, ignore list, upstream revision check, commands
   mesh_loader/        resource scanning, buffer decoding, preview command
   texture/            DDS header parsing, BCn decoding, PNG previews
   api/                GameBanana client, TTL cache, browse/detail/updates, download, commands
@@ -826,7 +862,10 @@ The sidebar uses the shipped app icon (`src-tauri/icons/icon.png`, copied to
   still partly fixed (its hashes and sections are rewritten).
 - The fixer's hash database is a snapshot of upstream's data at a pinned commit
   (`src-tauri/assets/zzz-mod-fixer/NOTICE.md`). A game update that adds hashes
-  needs a regeneration, not a code change.
+  needs a reviewed regeneration, not a code change. The app reports when
+  upstream moved but never downloads or executes upstream Python, and the
+  versioned JSON hash catalogs are not a substitute for the fix commands - see
+  `docs/fixer-upstream.md`.
 - The fixer scans every line, so a hash on an INI's first line is found and
   rewritten (upstream's `\n`-prefixed pattern misses it). It never follows
   symlinked folders while scanning, and a fix that adds or multiplies a section

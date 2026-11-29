@@ -20,6 +20,12 @@ Only *data* was copied. The engine in `src-tauri/src/fixer/` is an independent
 Rust implementation written for ZZMM; no Python source is shipped or executed at
 runtime.
 
+Upstream now says source updates happen only on its `gui-version` branch; `main`
+carries the informational README. This asset predates that move, so its commit
+above is a `main` snapshot at game version 3.0. The app's status panel tracks
+`gui-version` and reports when it differs; it never downloads or runs upstream
+modules. See `docs/fixer-upstream.md` for the evidence and the port workflow.
+
 ## Regenerating
 
 ```bash
@@ -36,7 +42,9 @@ explicitly classified as buffer-pass work) first. `cargo test` separately assert
 that every command the asset declares is handled by the Rust engine.
 
 Bump `REF` in the script deliberately when pulling in a newer upstream revision,
-and mention the new commit here.
+and mention the new commit here. The app never runs this script, downloads the
+modules, or replaces the asset at runtime: a new revision is a reviewed port
+shipped in a ZZMM release.
 
 ## Licence
 
