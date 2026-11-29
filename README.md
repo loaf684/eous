@@ -84,9 +84,9 @@ Download a prebuilt release:
 
 | Asset | Notes |
 | --- | --- |
-| `ZZMM_1.0.5_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
-| `ZZMM_1.0.5_x64_en-US.msi` | Windows Installer package |
-| `ZZMM_1.0.5_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
+| `ZZMM_1.0.6_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
+| `ZZMM_1.0.6_x64_en-US.msi` | Windows Installer package |
+| `ZZMM_1.0.6_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
 
 The portable executable installs nothing itself, but its in-app updates do: the
 `windows-x86_64` updater target is an NSIS installer on purpose. **Check for
@@ -123,8 +123,8 @@ installers with
 | Artifact | Path |
 | --- | --- |
 | Portable | `src-tauri/target/release/zzmm.exe` |
-| NSIS | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.5_x64-setup.exe` |
-| MSI | `src-tauri/target/release/bundle/msi/ZZMM_1.0.5_x64_en-US.msi` |
+| NSIS | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.6_x64-setup.exe` |
+| MSI | `src-tauri/target/release/bundle/msi/ZZMM_1.0.6_x64_en-US.msi` |
 
 ## Quick start
 
