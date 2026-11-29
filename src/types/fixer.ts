@@ -91,6 +91,41 @@ export interface FixerUndoResult {
   failed: { iniPath: string; error: string }[];
 }
 
+/** Outcome of the upstream fixer-data revision check. */
+export type FixerUpstreamState =
+  | "unchecked"
+  | "current"
+  | "update-available"
+  | "error";
+
+/**
+ * The bundled database's provenance plus the last validated upstream check.
+ * Upstream publishes fix data as Python modules; `portRequired` means a
+ * maintainer port is needed, never that the app can download it automatically.
+ */
+export interface FixerUpstreamStatus {
+  repo: string;
+  trackedBranch: string;
+  /** Commit the bundled database was generated from. */
+  bundledRef: string;
+  bundledRefDate: string;
+  bundledGameVersion: string;
+  bundledLicense: string;
+  remoteRevision: string | null;
+  remoteCommitDate: string | null;
+  /** Newest upstream `Database_<game version>` directory seen (catalog only). */
+  remoteGameVersion: string | null;
+  /** Unix seconds of the last check attempt, successful or not. */
+  lastAttemptAt: number | null;
+  /** Unix seconds of the last check that returned a validated revision. */
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  status: FixerUpstreamState;
+  portRequired: boolean;
+  /** Backend throttle for automatic launch checks. */
+  autoCheckIntervalSecs: number;
+}
+
 /** One entry of the persisted ignore list. */
 export interface FixerIgnoredEntry {
   folder: string;
