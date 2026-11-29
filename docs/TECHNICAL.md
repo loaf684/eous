@@ -549,6 +549,14 @@ whether the community source has moved:
   reviewed change. `docs/fixer-upstream.md` records the evidence and the steps
   (compare revision, review modules, regenerate offline, update provenance,
   test, ship a release).
+- Repo-side, `.github/workflows/fixer-upstream-watch.yml` runs the same
+  metadata-only check daily and on demand, then opens one report PR
+  (`docs/upstream-watch/<date>-<revision>.md`) when `gui-version` moves. It
+  classifies changed paths as fix data, hash catalog or fixer code and states
+  whether a reviewed Rust port is required. It never edits the bundled database,
+  never merges, and requests only `contents: write` and `pull-requests: write`.
+  `scripts/upstream-watch.test.mjs` covers the classification, tree diff,
+  report rendering and de-duplication rules.
 - Offline fixing is unaffected: no network call is required for scan, apply or
   undo, and GitHub failures only change the status panel.
 

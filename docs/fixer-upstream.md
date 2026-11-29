@@ -77,12 +77,65 @@ either.
 upstream revision differs from the bundled commit and a maintainer needs to port
 it.
 
+## Automated upstream watch
+
+`.github/workflows/fixer-upstream-watch.yml` runs once a day and on demand
+(`workflow_dispatch`, with `dry_run`, `base_revision` and `head_revision`
+inputs) so nobody has to poll upstream by hand. It does not replace the reviewed
+port below and it cannot change what the app does.
+
+1. It reads the `gui-version` branch head and the recursive `git/trees` listing
+   for that revision and for `.github/fixer-upstream-watch.json`'s
+   `lastSeenRevision`. Only GitHub metadata is fetched: no file, blob, archive
+   or raw URL, and nothing is executed. `scripts/lib/upstream-watch.mjs` refuses
+   those URLs at runtime.
+2. It classifies every changed path as fix data (`Assets/PlayerCharacterPYData`),
+   hash catalog (`ZZZHashIDCharactersDatabase`), fixer code (the Python tools,
+   remappers, `.spec`/`.bat`, `Config`) or other (docs, icons), and lists the
+   `Database_X.Y` catalog versions that appeared or disappeared.
+3. It renders `docs/upstream-watch/<date>-<revision>.md`: the upstream revision
+   and date, the previously reported revision, the bundled revision from
+   `NOTICE.md`, the changed paths, the catalog versions, and the verdict. Fixer
+   code changed means a reviewed Rust port is required; fix data changed means a
+   reviewed regeneration; a catalog-only change is inventory and never fix
+   behavior.
+4. It pushes one branch (`chore/fixer-upstream-watch-<revision>`) with that
+   report and the updated state file, and opens one pull request. It never
+   pushes to `main`, never merges, and never touches `database.json`, the Rust
+   engine or anything a scan/apply reads.
+
+The job asks for `contents: write` and `pull-requests: write` and nothing else.
+Pull requests opened with the repository `GITHUB_TOKEN` do not trigger other
+workflows; add a fine-grained `UPSTREAM_WATCH_TOKEN` secret (contents and pull
+requests: write) if the generated PR should run CI on its own.
+
+Safety behavior:
+
+- A revision is reported once. The state file records it, an existing branch or
+  PR for that revision blocks a duplicate, and while any watch PR is open the
+  next revision waits instead of stacking a second PR.
+- A GitHub API error fails the run with an annotation and changes nothing. If a
+  previously recorded revision is no longer served upstream, the report still
+  opens and says the diff is unavailable instead of inventing one.
+- The report itself states that it does not change fixer behavior. Merging it
+  only records the revision; the port is a separate, human-authored change.
+- GitHub can start scheduled runs late and disables the schedule after 60 days
+  without repository activity; `workflow_dispatch` is the fallback.
+
+Run the logic locally (writes no branch and no pull request):
+
+```bash
+node --test scripts/upstream-watch.test.mjs
+node scripts/fixer-upstream-watch.mjs --dry-run                   # real API, local files only
+node scripts/fixer-upstream-watch.mjs --fixture recorded.json    # offline replay
+```
+
 ## Reviewed port workflow
 
 This is a maintainer change, not something the running app does.
 
-1. Note the tracked revision and catalog version shown by **Check now**, or
-   query them directly:
+1. Note the tracked revision and catalog version shown by **Check now**, the
+   watch PR above, or query them directly:
 
    ```bash
    git ls-remote https://github.com/Vonksdesu/ZZZ-Mod-Fixer refs/heads/gui-version
