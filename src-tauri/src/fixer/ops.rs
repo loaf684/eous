@@ -96,7 +96,7 @@ fn parser_encoding(encoding: FileEncoding) -> Option<Encoding> {
 /// all: the user asked to stop seeing them. They are counted in
 /// `FixerScanResult::ignored` instead, and the ignore list panel is where they
 /// come back from.
-pub fn scan(mods_dir: &Path, ignored: &IgnoreSet) -> AppResult<FixerScanResult> {
+pub fn scan(mods_dir: &Path, ignored: &IgnoreSet, database: &Database) -> AppResult<FixerScanResult> {
     if !mods_dir.is_dir() {
         return Err(AppError::ModsDirMissing(mods_dir.display().to_string()));
     }
@@ -106,6 +106,7 @@ pub fn scan(mods_dir: &Path, ignored: &IgnoreSet) -> AppResult<FixerScanResult> 
     let mut state = Walk {
         root: mods_dir.to_path_buf(),
         ignored,
+        database,
         scanned: 0,
         skipped: 0,
         hidden: 0,
@@ -124,6 +125,7 @@ pub fn scan(mods_dir: &Path, ignored: &IgnoreSet) -> AppResult<FixerScanResult> 
 struct Walk<'a> {
     root: PathBuf,
     ignored: &'a IgnoreSet,
+    database: &'a Database,
     scanned: u32,
     skipped: u32,
     /// INIs the ignore list covers whole, and therefore never reports.
@@ -180,7 +182,7 @@ impl Walk<'_> {
                         continue;
                     }
                     self.scanned += 1;
-                    if let Some(report) = inspect(&path, &self.root, self.ignored) {
+                    if let Some(report) = inspect(&path, &self.root, self.ignored, self.database) {
                         self.files.push(report);
                     }
                 }
@@ -216,7 +218,7 @@ fn folder_of(root: &Path, ini: &Path) -> String {
 ///
 /// Only per-recommendation ignores reach this point: a whole-file or whole-mod
 /// ignore was filtered out by the walker, before the file was opened.
-fn inspect(ini: &Path, root: &Path, ignored: &IgnoreSet) -> Option<FixerFileReport> {
+fn inspect(ini: &Path, root: &Path, ignored: &IgnoreSet, database: &Database) -> Option<FixerFileReport> {
     let folder = folder_of(root, ini);
     let ini_path = ini.display().to_string();
 
@@ -240,7 +242,7 @@ fn inspect(ini: &Path, root: &Path, ignored: &IgnoreSet) -> Option<FixerFileRepo
     // ignored rewrite without performing it - and without the fixes that keyed
     // off it, exactly as a later apply with the same list behaves.
     let keys = ignored.keys_for(ini);
-    let outcome = engine::run_with_ignore(&content, Database::bundled(), &keys);
+    let outcome = engine::run_with_ignore(&content, database, &keys);
     let report = outcome.report;
 
     if let Some(error) = report.error {
@@ -310,6 +312,7 @@ pub fn apply(
     ini_paths: &[String],
     snapshot: bool,
     ignored: &IgnoreSet,
+    database: &Database,
 ) -> AppResult<FixerApplyResult> {
     let root = canonical_dir(mods_dir)?;
     let mut result = FixerApplyResult {
@@ -359,7 +362,7 @@ pub fn apply(
 
         let (content, encoding) = decode(&bytes);
         let keys = ignored.keys_for(&ini);
-        let outcome = engine::run_with_ignore(&content, Database::bundled(), &keys);
+        let outcome = engine::run_with_ignore(&content, database, &keys);
         let report = outcome.report;
 
         if let Some(error) = report.error {
@@ -607,7 +610,7 @@ mod tests {
     }
 
     /// A Soldier11 head-diffuse section still keyed to the 1.0 hash.
-    const BROKEN: &str = "[TextureOverrideSoldier11Head]\r\nhash = 3c8697e8\r\nmatch_priority = 0\r\n\r\n[TextureOverrideOther]\r\nhash = ffffffff\r\nib = data.buf\r\n";
+    const BROKEN: &str = "[TextureOverrideSoldier11Head]\r\nhash = baa3c836\r\nmatch_priority = 0\r\n\r\n[TextureOverrideOther]\r\nhash = ffffffff\r\nib = data.buf\r\n";
 
     fn broken_mod(root: &Path) -> PathBuf {
         let dir = root.join("S11Mod");
@@ -617,12 +620,82 @@ mod tests {
         ini
     }
 
+    /// A minimal installed database whose only mapping the bundled asset does
+    /// not know, so a passing scan proves the active file was used.
+    const ACTIVE_DB: &str = r#"{
+      "schemaVersion": 2,
+      "databaseVersion": 9,
+      "source": {
+        "repo": "https://github.com/Vonksdesu/ZZZ-Mod-Fixer",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "refDate": "2026-11-21",
+        "gameVersion": "3.3",
+        "dataDir": "Source Codes/Assets/PlayerCharacterPYData",
+        "license": "MIT (test)"
+      },
+      "characters": 1,
+      "hashCount": 1,
+      "commands": { "used": ["update_hash"], "bufferPass": [] },
+      "hashCommands": {
+        "0123abcd": {
+          "character": "Test",
+          "label": "Test active database mapping",
+          "commands": [
+            { "cmd": "update_hash", "args": { "new_hash": "deadbeef" } }
+          ]
+        }
+      }
+    }"#;
+
+    #[test]
+    fn scan_and_apply_use_the_installed_database() {
+        let root = scratch("active-db");
+        let config = scratch("active-db-config");
+        let mod_dir = root.join("ActiveMod");
+        fs::create_dir_all(&mod_dir).expect("mod dir");
+        let ini = mod_dir.join("Active.ini");
+        fs::write(&ini, "[TextureOverrideActive]\r\nhash = 0123abcd\r\n").expect("ini");
+        let ini_path = ini.display().to_string();
+
+        let bundled = scan(&root, &IgnoreSet::default(), Database::bundled()).expect("scan");
+        assert!(
+            bundled.files.is_empty(),
+            "the bundled database must not know the synthetic hash"
+        );
+
+        fs::write(config.join("fixer-db.json"), ACTIVE_DB).expect("installed db");
+        let database = Database::load_active(&config);
+        assert!(database.is_installed());
+        assert_eq!(database.version(), 9);
+
+        let scanned = scan(&root, &IgnoreSet::default(), &database).expect("scan");
+        assert_eq!(scanned.files.len(), 1);
+        assert_eq!(scanned.files[0].updated.len(), 1);
+        assert_eq!(scanned.files[0].updated[0].to, "deadbeef");
+
+        let applied = apply(
+            &root,
+            &config,
+            &[ini_path],
+            true,
+            &IgnoreSet::default(),
+            &database,
+        )
+        .expect("apply");
+        assert_eq!(applied.applied.len(), 1);
+        let rewritten = fs::read_to_string(&ini).expect("read");
+        assert!(rewritten.contains("hash = deadbeef"), "{rewritten}");
+
+        fs::remove_dir_all(&root).ok();
+        fs::remove_dir_all(&config).ok();
+    }
+
     #[test]
     fn gb2312_files_round_trip_untouched_bytes() {
         // Chinese comments, as shipped by CN mod authors; `gb2312` is not valid
         // UTF-8, so this exercises the fallback both ways.
         let (bytes, _, _) = encoding_rs::GBK
-            .encode("[TextureOverrideX]\r\n; 中文注释 hash = 3c8697e8\r\nhash = 3c8697e8\r\n");
+            .encode("[TextureOverrideX]\r\n; 中文注释 hash = baa3c836\r\nhash = baa3c836\r\n");
 
         let (content, encoding) = decode(&bytes);
         assert_eq!(encoding, FileEncoding::Gb2312);
@@ -635,8 +708,8 @@ mod tests {
         let rewritten = encode(&outcome.text, encoding);
         let (reread, encoding) = decode(&rewritten);
         assert_eq!(encoding, FileEncoding::Gb2312);
-        assert!(reread.contains("中文注释 hash = 3c8697e8"));
-        assert!(reread.contains("hash = 67821d9d"));
+        assert!(reread.contains("中文注释 hash = baa3c836"));
+        assert!(reread.contains("hash = 17e75c76"));
     }
 
     #[test]
@@ -671,7 +744,7 @@ mod tests {
         // to create a file with exactly that name, so the fixture spells it out.
         fs::write(root.join("DESKTOP_mods.ini"), BROKEN).expect("desktop-named ini");
 
-        let result = scan(&root, &IgnoreSet::default()).expect("scan");
+        let result = scan(&root, &IgnoreSet::default(), Database::bundled()).expect("scan");
 
         assert_eq!(result.scanned, 1);
         assert_eq!(result.skipped, 2, "DISABLED_*.ini and the DESKTOP-named ini");
@@ -687,17 +760,17 @@ mod tests {
         let ini = broken_mod(&root);
         let before = fs::read(&ini).expect("read");
 
-        let result = scan(&root, &IgnoreSet::default()).expect("scan");
+        let result = scan(&root, &IgnoreSet::default(), Database::bundled()).expect("scan");
 
         assert_eq!(result.scanned, 1);
         assert_eq!(result.skipped, 0);
         let file = &result.files[0];
         assert_eq!(file.character, "Soldier11");
         assert_eq!(file.updated.len(), 1);
-        assert_eq!(file.updated[0].from, "3c8697e8");
-        assert_eq!(file.updated[0].to, "67821d9d");
+        assert_eq!(file.updated[0].from, "baa3c836");
+        assert_eq!(file.updated[0].to, "17e75c76");
         assert!(
-            file.additions.iter().any(|added| added.section == "[TextureOverrideSoldier11.Head.IB]"),
+            file.additions.iter().any(|added| added.section == "[TextureOverrideSoldier11.Hair.IB]"),
             "the missing IB section is reported: {:?}",
             file.additions
         );
@@ -716,7 +789,7 @@ mod tests {
         let before = fs::read(&ini).expect("read");
         let ini_path = ini.display().to_string();
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default())
+        let applied = apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled())
             .expect("apply");
 
         assert!(applied.failed.is_empty(), "{:?}", applied.failed);
@@ -725,9 +798,9 @@ mod tests {
         assert!(undo::load(&config, "S11Mod").is_some());
 
         let after = fs::read_to_string(&ini).expect("read");
-        assert!(after.contains("hash = 67821d9d"));
-        assert!(after.contains("; hash = 3c8697e8"), "the old value is kept as a comment");
-        assert!(after.contains("[TextureOverrideSoldier11.Head.IB]"));
+        assert!(after.contains("hash = 17e75c76"));
+        assert!(after.contains("; hash = baa3c836"), "the old value is kept as a comment");
+        assert!(after.contains("[TextureOverrideSoldier11.Hair.IB]"));
         assert!(after.contains("run = CommandListSkinTexture"));
         assert_all_crlf(&after);
 
@@ -740,7 +813,7 @@ mod tests {
 
         // A second apply finds nothing to do, so the snapshot it would have
         // replaced stays the first fix's pre-fix state.
-        let again = apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default())
+        let again = apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled())
             .expect("apply again");
         assert!(again.applied.is_empty());
         assert_eq!(again.unchanged, vec![ini_path.clone()]);
@@ -768,10 +841,10 @@ mod tests {
         let pristine = fs::read(&ini).expect("read");
         let ini_path = ini.display().to_string();
 
-        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default()).expect("first apply");
+        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("first apply");
         // Something re-staled the ini: a fresh download, another tool.
         fs::write(&ini, BROKEN).expect("re-break");
-        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default()).expect("second apply");
+        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("second apply");
 
         let found = fs::read_dir(undo::dir_in(&config))
             .expect("snapshot folder")
@@ -805,11 +878,11 @@ mod tests {
         let ini = broken_mod(&root);
         let ini_path = ini.display().to_string();
 
-        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default()).expect("first apply");
+        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("first apply");
         assert!(undo::load(&config, "S11Mod").is_some());
 
         fs::write(&ini, BROKEN).expect("re-break");
-        let applied = apply(&root, &config, &[ini_path], false, &IgnoreSet::default())
+        let applied = apply(&root, &config, &[ini_path], false, &IgnoreSet::default(), Database::bundled())
             .expect("second apply");
 
         assert_eq!(applied.applied.len(), 1);
@@ -839,6 +912,7 @@ mod tests {
             &[ini_path.clone(), nested_path.clone()],
             true,
             &IgnoreSet::default(),
+            Database::bundled(),
         )
         .expect("apply");
         assert_eq!(applied.applied.len(), 2);
@@ -887,6 +961,7 @@ mod tests {
             &[outside.display().to_string()],
             true,
             &IgnoreSet::default(),
+            Database::bundled(),
         )
         .expect("apply");
 
@@ -932,18 +1007,18 @@ mod tests {
             label: "S11Noisy".to_string(),
             ignored_at: 1,
         };
-        let ignore_state = |key: Option<&str>| {
-            let mut state = store::FixerState::default();
-            store::set_ignored(&mut state, entry(key), true);
-            IgnoreSet::from_state(&state)
-        };
-
         // One recommendation ignored: the row stays (so the single fix can be
         // seen and unignored), but the update is skipped.
-        let update_key = engine::hash_key("3c8697e8", "67821d9d");
-        let keys = ignore_state(Some(&update_key));
+        let update_key = engine::hash_key("baa3c836", "17e75c76");
+        let plain = scan(&root, &IgnoreSet::default(), Database::bundled()).expect("scan");
+        let mut state = store::FixerState::default();
+        store::set_ignored(&mut state, entry(Some(&update_key)), true);
+        for addition in &plain.files[0].additions {
+            store::set_ignored(&mut state, entry(Some(&addition.key)), true);
+        }
+        let keys = IgnoreSet::from_state(&state);
 
-        let reported = scan(&root, &keys).expect("scan");
+        let reported = scan(&root, &keys, Database::bundled()).expect("scan");
         let file = &reported.files[0];
         assert!(file.ignored);
         assert_eq!(file.ignored_scope.as_deref(), Some(IGNORE_SCOPE_FIX));
@@ -951,9 +1026,11 @@ mod tests {
         assert_eq!(file.updated.len(), 1);
         assert!(file.updated[0].ignored);
         assert_eq!(file.updated[0].key, update_key);
+        assert!(!file.additions.is_empty());
+        assert!(file.additions.iter().all(|addition| addition.ignored));
         assert_eq!(fs::read(&ini).expect("read"), before, "a scan writes nothing");
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &keys).expect("apply");
+        let applied = apply(&root, &config, &[ini_path.clone()], true, &keys, Database::bundled()).expect("apply");
         assert!(applied.applied.is_empty());
         assert_eq!(applied.ignored, vec![ini_path.clone()]);
         assert_eq!(applied.unchanged, Vec::<String>::new());
@@ -979,12 +1056,12 @@ mod tests {
         );
         let mod_keys = IgnoreSet::from_state(&mod_state);
 
-        let reported = scan(&root, &mod_keys).expect("scan");
+        let reported = scan(&root, &mod_keys, Database::bundled()).expect("scan");
         assert!(reported.files.is_empty(), "an ignored mod has no rows");
         assert_eq!(reported.ignored, 1);
         assert_eq!(reported.scanned, 0, "it is not even read");
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &mod_keys).expect("apply");
+        let applied = apply(&root, &config, &[ini_path.clone()], true, &mod_keys, Database::bundled()).expect("apply");
         assert!(applied.applied.is_empty());
         assert_eq!(applied.ignored, vec![ini_path.clone()]);
         assert_eq!(fs::read(&ini).expect("read"), before);
@@ -1009,7 +1086,7 @@ mod tests {
         );
         let file_keys = IgnoreSet::from_state(&file_state);
 
-        let reported = scan(&root, &file_keys).expect("scan");
+        let reported = scan(&root, &file_keys, Database::bundled()).expect("scan");
         assert_eq!(reported.ignored, 1);
         assert_eq!(reported.scanned, 1);
         assert_eq!(reported.files.len(), 1);
@@ -1018,27 +1095,32 @@ mod tests {
 
         fs::remove_file(&extra).expect("drop the extra ini");
 
-        // Ignoring only the added section leaves the hash fix working.
-        let addition = scan(&root, &IgnoreSet::default()).expect("scan").files[0]
+        // Ignoring the added sections leaves the hash fix working.
+        let additions = scan(&root, &IgnoreSet::default(), Database::bundled()).expect("scan").files[0]
             .additions
-            .first()
-            .cloned()
-            .expect("the fixture adds a section");
-        let keys = ignore_state(Some(&addition.key));
+            .clone();
+        assert!(!additions.is_empty(), "the fixture adds a section");
+        let mut add_state = store::FixerState::default();
+        for addition in &additions {
+            store::set_ignored(&mut add_state, entry(Some(&addition.key)), true);
+        }
+        let keys = IgnoreSet::from_state(&add_state);
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &keys).expect("apply");
+        let applied = apply(&root, &config, &[ini_path.clone()], true, &keys, Database::bundled()).expect("apply");
         assert_eq!(applied.applied.len(), 1);
         let entry = &applied.applied[0];
         assert_eq!(entry.updated.len(), 1);
-        assert!(entry.additions.is_empty(), "the ignored addition is not claimed");
+        assert!(entry.additions.is_empty(), "ignored additions are not claimed");
         assert_eq!(entry.folder, "S11Mod");
         assert_eq!(entry.character, "Soldier11");
         assert!(entry.fixed_at > 0);
         assert!(entry.snapshot);
 
         let after = fs::read_to_string(&ini).expect("read");
-        assert!(after.contains("hash = 67821d9d"));
-        assert!(!after.contains(&addition.section));
+        assert!(after.contains("hash = 17e75c76"));
+        for addition in &additions {
+            assert!(!after.contains(&addition.section));
+        }
 
         fs::remove_dir_all(&root).ok();
         fs::remove_dir_all(&config).ok();

@@ -91,38 +91,44 @@ export interface FixerUndoResult {
   failed: { iniPath: string; error: string }[];
 }
 
-/** Outcome of the upstream fixer-data revision check. */
-export type FixerUpstreamState =
+/** Outcome of the last signed fixer-database check. */
+export type FixerDatabaseState =
   | "unchecked"
   | "current"
-  | "update-available"
+  | "available"
   | "error";
 
 /**
- * The bundled database's provenance plus the last validated upstream check.
- * Upstream publishes fix data as Python modules; `portRequired` means a
- * maintainer port is needed, never that the app can download it automatically.
+ * The active database (bundled or installed), the published version seen by the
+ * last check, and the persisted check/install timestamps.
+ *
+ * `activeOrigin` is `installed` only after a signed, validated database was
+ * staged and atomically activated; `bundled` means the offline fallback is in
+ * use. `latestVersion` never downgrades: the installer refuses equal or older
+ * versions.
  */
-export interface FixerUpstreamStatus {
+export interface FixerDatabaseStatus {
   repo: string;
-  trackedBranch: string;
-  /** Commit the bundled database was generated from. */
-  bundledRef: string;
-  bundledRefDate: string;
-  bundledGameVersion: string;
-  bundledLicense: string;
-  remoteRevision: string | null;
-  remoteCommitDate: string | null;
-  /** Newest upstream `Database_<game version>` directory seen (catalog only). */
-  remoteGameVersion: string | null;
-  /** Unix seconds of the last check attempt, successful or not. */
+  activeVersion: number;
+  activeSchemaVersion: number;
+  activeOrigin: "bundled" | "installed";
+  activeRef: string;
+  activeRefDate: string;
+  activeGameVersion: string;
+  characters: number;
+  hashCount: number;
+  latestVersion: number | null;
+  latestGameVersion: string | null;
+  latestRef: string | null;
+  latestRefDate: string | null;
   lastAttemptAt: number | null;
-  /** Unix seconds of the last check that returned a validated revision. */
   lastSuccessAt: number | null;
   lastError: string | null;
-  status: FixerUpstreamState;
-  portRequired: boolean;
-  /** Backend throttle for automatic launch checks. */
+  installedVersion: number | null;
+  lastInstalledAt: number | null;
+  /** Automatic checks (and automatic installs) are enabled. */
+  autoUpdate: boolean;
+  status: FixerDatabaseState;
   autoCheckIntervalSecs: number;
 }
 

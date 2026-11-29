@@ -100,6 +100,55 @@ gh release create "v$version" --draft --generate-notes `
 The artifact names come from the Tauri bundler; verify them if the product
 name or locale changes.
 
+## Fixer database feed
+
+The Mod Fixer database has its own signed feed, independent of the app release.
+It is produced by `.github/workflows/fixer-database.yml` and published on the
+dedicated `fixer-db` release with `--latest=false`, so it never takes over
+`releases/latest/download/latest.json` (the app updater's endpoint).
+
+The workflow:
+
+1. checks out only the upstream data directory as text;
+2. runs `src-tauri/assets/zzz-mod-fixer/translate_database.py`, which parses the
+   Python modules with `ast` and never imports or executes them;
+3. increments `databaseVersion` beyond both the published feed and the bundled
+   asset;
+4. signs **domain-separated envelopes**, not the bare files:
+
+   | File | Signed bytes |
+   | --- | --- |
+   | `database.json` | `ZZMM-FIXER-DB-V1\n` + file |
+   | `fixer-db.json` | `ZZMM-FIXER-DB-MANIFEST-V1\n` + file |
+
+5. verifies both signatures with `minisign` against `plugins.updater.pubkey`;
+6. uploads `database.json`, `database.json.sig`, `fixer-db.json` and
+   `fixer-db.json.sig`.
+
+There is no separate database key secret yet. The workflow reuses the
+repository-held release key (`TAURI_SIGNING_PRIVATE_KEY`); the app pins the
+matching public key in `src-tauri/src/fixer/verify.rs` and uses prehashed
+Ed25519 verification only (`allow_legacy = false`). Signing is confined to the
+workflow and the canonical envelope bytes, and signatures are never logged. The
+shared key means a compromise affects both app updates and the data feed; see
+`docs/fixer-upstream.md` for the migration steps to a dedicated key.
+
+Trigger it from the Actions tab (`Fixer database` → Run workflow) with
+`dry_run` to translate and sign without publishing, or `force` to publish even
+when the upstream `gui-version` revision has not moved. A normal run is a no-op
+when the published manifest's `ref` already matches.
+
+Verify a published feed manually:
+
+```bash
+gh release download fixer-db -p database.json -p database.json.sig -p fixer-db.json -p fixer-db.json.sig
+jq -r '.plugins.updater.pubkey' src-tauri/tauri.conf.json | base64 -d > zzmm.pub
+printf 'ZZMM-FIXER-DB-V1\n' > database.envelope && cat database.json >> database.envelope
+# Tauri and minisign write signatures as base64 of the armored text.
+base64 -d database.json.sig > database.sig
+minisign -Vm database.envelope -x database.sig -p zzmm.pub
+```
+
 ## Rules
 
 - Never disable signature verification (`dangerousInsecureTransportProtocol`,

@@ -4,10 +4,10 @@ import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import { toast } from "@/store/toasts";
 import type {
+  FixerDatabaseStatus,
   FixerIgnoredEntry,
   FixerSnapshotEntry,
   FixerStateView,
-  FixerUpstreamStatus,
 } from "@/types/fixer";
 import type { FixerIgnoreTarget } from "@/lib/api/fixer";
 
@@ -20,27 +20,30 @@ interface FixerStore {
   isBusy: boolean;
   /** Set when the state file could not be read, so the lists are incomplete. */
   loadError: string | null;
-  /** Last upstream check and the bundled database's provenance. */
-  upstream: FixerUpstreamStatus | null;
-  upstreamLoading: boolean;
-  /** Set when the status command itself failed (not a network check failure). */
-  upstreamError: string | null;
+  /** Active database + last check/install state. */
+  database: FixerDatabaseStatus | null;
+  databaseLoading: boolean;
+  databaseUpdating: boolean;
+  /** Set when the status/check command itself failed (not a feed failure). */
+  databaseError: string | null;
 
   load: () => Promise<void>;
   setIgnored: (
     target: FixerIgnoreTarget,
     ignored: boolean,
   ) => Promise<FixerStateView | null>;
-  /** Read the cached status without touching the network. */
-  loadUpstream: () => Promise<void>;
-  /** Check upstream; `manual` bypasses the backend's six-hour throttle. */
-  checkUpstream: (manual?: boolean) => Promise<void>;
+  /** Read the cached database status without touching the network. */
+  loadDatabase: () => Promise<void>;
+  /** Check the feed; `manual` bypasses throttle and the auto-update switch. */
+  checkDatabase: (manual?: boolean) => Promise<void>;
+  /** Download, verify and activate the published database. */
+  updateDatabase: () => Promise<void>;
 }
 
 /**
- * The ignore list and the restorable snapshots, backed by `fixer_state`. The
- * page reads this on mount, so both survive navigating to another tab and back
- * (and an app restart: the backend keeps them in the config folder).
+ * The ignore list, restorable snapshots and the signed database status. The
+ * page reads this on mount, so all of it survives navigating away and back (and
+ * an app restart: the backend keeps the files in the config folder).
  */
 export const useFixerStore = create<FixerStore>((set, get) => ({
   ignored: [],
@@ -48,9 +51,10 @@ export const useFixerStore = create<FixerStore>((set, get) => ({
   isLoading: false,
   isBusy: false,
   loadError: null,
-  upstream: null,
-  upstreamLoading: false,
-  upstreamError: null,
+  database: null,
+  databaseLoading: false,
+  databaseUpdating: false,
+  databaseError: null,
 
   load: async () => {
     set({ isLoading: true });
@@ -89,51 +93,88 @@ export const useFixerStore = create<FixerStore>((set, get) => ({
     }
   },
 
-  loadUpstream: async () => {
+  loadDatabase: async () => {
     try {
-      const upstream = await api.fixer.upstreamStatus();
-      set({ upstream, upstreamError: null });
+      const database = await api.fixer.databaseStatus();
+      set({ database, databaseError: null });
     } catch (error) {
-      // Browser preview and a broken bridge both land here. The fixer itself
-      // still works; the panel just cannot show provenance.
-      set({ upstreamError: toUserMessage(error) });
+      // Browser preview and a broken bridge both land here. Fixing still works
+      // with the bundled database; the panel just cannot show the status.
+      set({ databaseError: toUserMessage(error) });
     }
   },
 
-  checkUpstream: async (manual = false) => {
+  checkDatabase: async (manual = false) => {
     // A launch check and the page mount can race; one request is enough.
-    if (get().upstreamLoading) return;
+    if (get().databaseLoading || get().databaseUpdating) return;
 
-    set({ upstreamLoading: true, upstreamError: null });
+    const previous = get().database;
+    set({ databaseLoading: true, databaseError: null });
     try {
-      const upstream = await api.fixer.checkUpstream(manual);
-      set({ upstream, upstreamLoading: false });
+      const database = await api.fixer.checkDatabase(manual);
+      set({ database, databaseLoading: false });
 
       if (manual) {
-        if (upstream.status === "update-available") {
+        if (database.status === "available") {
           toast.info(
-            "Upstream has a newer fixer revision",
-            "Upstream's fix data is Python-only, so a reviewed port is required. The bundled database stays active offline.",
+            `Fixer database v${database.latestVersion ?? "?"} is available`,
+            "Press Update fixer database to download and verify it.",
           );
-        } else if (upstream.status === "current") {
+        } else if (database.status === "current") {
           toast.success(
-            "Fixer data is current",
-            `The bundled database matches ${upstream.trackedBranch}@${upstream.remoteRevision?.slice(0, 8) ?? ""}.`,
+            "Fixer database is current",
+            `v${database.activeVersion} is the newest published version.`,
           );
-        } else if (upstream.status === "error") {
+        } else if (database.status === "error") {
           toast.error(
-            "Fixer data check failed",
-            upstream.lastError ??
-              "GitHub could not be reached. Offline fixing still uses the bundled database.",
+            "Fixer database check failed",
+            database.lastError ??
+              "The feed could not be reached. The current database stays active.",
           );
         }
+      } else if (
+        previous &&
+        database.activeVersion > previous.activeVersion
+      ) {
+        toast.success(
+          `Fixer database updated to v${database.activeVersion}`,
+          "The signed database was verified and activated. Scanning uses it now.",
+        );
       }
     } catch (error) {
-      // A command-level failure is not a network outcome; surface it only when
-      // the user asked, and keep the cached status on screen.
       const message = toUserMessage(error);
-      set({ upstreamLoading: false, upstreamError: message });
-      if (manual) toast.error("Fixer data check failed", message);
+      set({ databaseLoading: false, databaseError: message });
+      if (manual) toast.error("Fixer database check failed", message);
+    }
+  },
+
+  updateDatabase: async () => {
+    if (get().databaseLoading || get().databaseUpdating) return;
+
+    const previous = get().database;
+    set({ databaseUpdating: true, databaseError: null });
+    try {
+      const database = await api.fixer.updateDatabase();
+      set({ database, databaseUpdating: false });
+
+      const installed =
+        !previous || database.activeVersion > previous.activeVersion;
+      if (installed) {
+        toast.success(
+          `Fixer database updated to v${database.activeVersion}`,
+          "Signature, schema and version were verified before activation.",
+        );
+      } else {
+        toast.error(
+          "Fixer database was not updated",
+          database.lastError ??
+            "The published version is not newer than the active database.",
+        );
+      }
+    } catch (error) {
+      const message = toUserMessage(error);
+      set({ databaseUpdating: false, databaseError: message });
+      toast.error("Fixer database update failed", message);
     }
   },
 }));

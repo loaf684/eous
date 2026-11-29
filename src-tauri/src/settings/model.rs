@@ -12,6 +12,16 @@ pub struct Settings {
     /// Absolute path to the ZZMI `Mods` folder. `None` until the user links one.
     #[serde(default)]
     pub mods_dir: Option<String>,
+
+    /// Check for and install signed fixer-database updates on launch. Off only
+    /// suppresses the automatic check; the manual Check now / Update buttons
+    /// still work.
+    #[serde(default = "default_true")]
+    pub fixer_auto_update: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_schema_version() -> u32 {
@@ -23,6 +33,7 @@ impl Default for Settings {
         Self {
             schema_version: SCHEMA_VERSION,
             mods_dir: None,
+            fixer_auto_update: true,
         }
     }
 }
@@ -68,4 +79,14 @@ pub struct DetectedModsDir {
     pub source: String,
     pub mod_count: u32,
     pub disabled_count: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_fixer_database_updates_default_on() {
+        assert!(Settings::default().fixer_auto_update);
+    }
 }

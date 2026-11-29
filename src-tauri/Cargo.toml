@@ -1,6 +1,6 @@
 [package]
 name = "zzmm"
-version = "1.0.7"
+version = "1.0.8"
 description = "ZZMM - a mod manager for Zenless Zone Zero (ZZMI / XXMI)"
 authors = ["ZZMM contributors"]
 edition = "2021"
@@ -58,12 +58,11 @@ encoding_rs = "0.8"
 # In-app application updates (signed manifest on GitHub Releases) and window
 # geometry persistence. The updater always verifies the package signature.
 tauri-plugin-updater = "2.14.1"
-tauri-plugin-window-state = "2.5.0"
-
-[dev-dependencies]
-# Same crate the updater plugin uses to verify packages; the config test proves
-# plugins.updater.pubkey decodes to a parseable minisign public key file.
+# Fixer database feed: minisign Ed25519 verification (same crate the updater
+# plugin uses) and SHA-256 cross-checks of the published manifest.
 minisign-verify = "0.3"
+sha2 = "0.10"
+tauri-plugin-window-state = "2.5.0"
 
 [profile.release]
 codegen-units = 1

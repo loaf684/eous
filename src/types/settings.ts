@@ -6,6 +6,8 @@
 export interface Settings {
   schemaVersion: number;
   modsDir: string | null;
+  /** Check/install signed fixer-database updates on launch. Menu actions still work when off. */
+  fixerAutoUpdate: boolean;
 }
 
 export interface ModsDirState {

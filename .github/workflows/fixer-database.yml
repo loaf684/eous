@@ -1,0 +1,239 @@
+name: Fixer database
+
+# Translate upstream *data* into a versioned JSON database, sign it, and publish
+# it on the dedicated `fixer-db` release.
+#
+# Safety model:
+# - Upstream source is checked out as text only. `translate_database.py` reads it
+#   with Python's `ast` module; it never imports, compiles, evals or executes it.
+# - The workflow only writes `database.json`, its manifest and signatures. It
+#   never touches the app release or `releases/latest`.
+# - Signing uses the repository-held release key (the same minisign key pinned in
+#   `plugins.updater.pubkey`) but signs a *domain-separated envelope*
+#   (`ZZMM-FIXER-DB-V1\n` + payload). A database signature cannot be replayed as
+#   an installer signature.
+# - The private key is only exposed to the `tauri signer sign` step through the
+#   environment. It is never printed. If the secret is missing the run fails
+#   before publishing anything.
+# - Nothing is published until the translator output, the signature and the
+#   manifest are verified.
+
+on:
+  schedule:
+    # Every six hours; GitHub may start scheduled runs late.
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Translate and sign locally, but do not publish"
+        type: boolean
+        default: false
+      force:
+        description: "Publish even when the upstream revision has not changed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fixer-database
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/Vonksdesu/ZZZ-Mod-Fixer
+  UPSTREAM_BRANCH: gui-version
+  DATA_DIR: Source Codes/Assets/PlayerCharacterPYData
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test the static translator (never executes upstream)
+        working-directory: src-tauri/assets/zzz-mod-fixer
+        run: python -m unittest test_translate_database -v
+
+      - name: Check out upstream data as text
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --filter=blob:none --sparse \
+            --branch "$UPSTREAM_BRANCH" "$UPSTREAM_REPO" upstream
+          git -C upstream sparse-checkout set "$DATA_DIR"
+          REF="$(git -C upstream rev-parse HEAD)"
+          REF_DATE="$(git -C upstream show -s --format=%cs HEAD)"
+          echo "REF=$REF" >> "$GITHUB_ENV"
+          echo "REF_DATE=$REF_DATE" >> "$GITHUB_ENV"
+          echo "Upstream $UPSTREAM_BRANCH@$REF ($REF_DATE)"
+
+      - name: Compare with the published feed
+        id: previous
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=0
+          previous_ref=""
+          if gh release download fixer-db --pattern fixer-db.json --dir previous --clobber 2>/dev/null; then
+            previous="$(jq -r '.databaseVersion' previous/fixer-db.json)"
+            previous_ref="$(jq -r '.ref' previous/fixer-db.json)"
+          fi
+          bundled="$(jq -r '.databaseVersion' src-tauri/assets/zzz-mod-fixer/database.json)"
+          version=$(( (previous > bundled ? previous : bundled) + 1 ))
+          {
+            echo "version=$version"
+            echo "published_ref=$previous_ref"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$previous_ref" = "$REF" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Upstream revision $REF is already published; nothing to do."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Publishing database v$version for $REF"
+          fi
+
+      - name: Translate and validate the data
+        if: steps.previous.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python src-tauri/assets/zzz-mod-fixer/translate_database.py \
+            --source upstream \
+            --out dist/database.json \
+            --ref "$REF" \
+            --ref-date "$REF_DATE" \
+            --version "${{ steps.previous.outputs.version }}"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          document = json.loads(Path("dist/database.json").read_text(encoding="utf-8"))
+          assert document["schemaVersion"] == 2
+          assert document["databaseVersion"] == int("${{ steps.previous.outputs.version }}")
+          assert document["source"]["ref"] == "${{ env.REF }}"
+          assert document["hashCount"] == len(document["hashCommands"])
+          assert document["characters"] >= 80
+          print("database:", document["databaseVersion"], "hashes:", document["hashCount"],
+                "game:", document["source"]["gameVersion"])
+          PY
+
+      - name: Build the signed manifest
+        if: steps.previous.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          database = Path("dist/database.json").read_bytes()
+          source = json.loads(database)["source"]
+          manifest = {
+              "schemaVersion": 1,
+              "databaseVersion": int("${{ steps.previous.outputs.version }}"),
+              "gameVersion": source["gameVersion"],
+              "ref": "${{ env.REF }}",
+              "refDate": "${{ env.REF_DATE }}",
+              "size": len(database),
+              "sha256": hashlib.sha256(database).hexdigest(),
+          }
+          Path("dist/fixer-db.json").write_text(
+              json.dumps(manifest, indent=1) + "\n", encoding="utf-8"
+          )
+          print("manifest:", manifest["databaseVersion"], manifest["size"], "bytes")
+          PY
+
+      - name: Sign domain-separated envelopes
+        if: steps.previous.outputs.changed == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not configured; refusing to publish an unsigned database."
+            exit 1
+          fi
+
+          # Sign only the exact canonical envelope bytes, never a whole working
+          # tree or a different payload.
+          python - <<'PY'
+          from pathlib import Path
+          envelopes = {
+              "database": b"ZZMM-FIXER-DB-V1\n",
+              "fixer-db": b"ZZMM-FIXER-DB-MANIFEST-V1\n",
+          }
+          for name, prefix in envelopes.items():
+              payload = Path(f"dist/{name}.json").read_bytes()
+              Path(f"dist/{name}.envelope").write_bytes(prefix + payload)
+          PY
+
+          pnpm exec tauri signer sign dist/database.envelope
+          mv dist/database.envelope.sig dist/database.json.sig
+          pnpm exec tauri signer sign dist/fixer-db.envelope
+          mv dist/fixer-db.envelope.sig dist/fixer-db.json.sig
+
+          # Never print the signature or the key. Only sizes are useful here.
+          ls -l dist/database.json dist/database.json.sig dist/fixer-db.json dist/fixer-db.json.sig
+
+      - name: Verify the signatures independently
+        if: steps.previous.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          jq -r '.plugins.updater.pubkey' src-tauri/tauri.conf.json | base64 -d > zzmm.pub
+          # The Tauri CLI writes the minisign armor base64-wrapped (as the app's
+          # updater signature files are). minisign itself expects the armored text.
+          base64 -d dist/database.json.sig > dist/database.sig.txt
+          base64 -d dist/fixer-db.json.sig > dist/fixer-db.sig.txt
+          minisign -Vm dist/database.envelope -x dist/database.sig.txt -p zzmm.pub
+          minisign -Vm dist/fixer-db.envelope -x dist/fixer-db.sig.txt -p zzmm.pub
+          echo "Both signatures verify against the pinned release key."
+
+      - name: Publish the dedicated fixer-db release
+        if: steps.previous.outputs.changed == 'true' && inputs.dry_run != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view fixer-db >/dev/null 2>&1; then
+            gh release create fixer-db \
+              --title "Fixer database" \
+              --latest=false \
+              --notes "Signed fixer database for ZZMM. Data only: no upstream code is shipped or executed."
+          fi
+          gh release upload fixer-db \
+            dist/database.json \
+            dist/database.json.sig \
+            dist/fixer-db.json \
+            dist/fixer-db.json.sig \
+            --clobber
+          # Keep the data release out of `releases/latest`, which the app
+          # updater uses for latest.json.
+          gh release edit fixer-db --draft=false --latest=false
+          echo "Published database v${{ steps.previous.outputs.version }} for $REF"
+
+      - name: Explain why nothing was published
+        if: steps.previous.outputs.changed != 'true'
+        run: echo "No upstream data change; the published feed is current."

@@ -8,6 +8,10 @@ dist/
 src-tauri/target/
 src-tauri/gen/schemas/
 
+# Python bytecode from the translator tests
+__pycache__/
+*.pyc
+
 # Local env + editor
 .env
 .env.local
