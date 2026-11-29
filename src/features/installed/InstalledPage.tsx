@@ -29,6 +29,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Notice } from "@/components/ui/Notice";
 import { Panel } from "@/components/ui/Panel";
 import { cn } from "@/lib/cn";
+import { compareModCategories } from "@/lib/modCategoryOrder";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
 import type { InstalledMod, ModScanProgress } from "@/types/mods";
@@ -105,11 +106,7 @@ function groupMods(mods: InstalledMod[]): CharacterGroup[] {
         a.displayName.localeCompare(b.displayName),
       ),
     }))
-    .sort((a, b) => {
-      if (a.character === "Uncategorized") return 1;
-      if (b.character === "Uncategorized") return -1;
-      return a.character.localeCompare(b.character);
-    });
+    .sort((a, b) => compareModCategories(a.character, b.character));
 }
 
 function samePath(a: string | null, b: string | null): boolean {
@@ -397,11 +394,7 @@ export function InstalledPage() {
       seen.add(mod.character.trim() || "Uncategorized");
     }
 
-    return [...seen].sort((a, b) => {
-      if (a === "Uncategorized") return 1;
-      if (b === "Uncategorized") return -1;
-      return a.localeCompare(b);
-    });
+    return [...seen].sort(compareModCategories);
   }, [allMods]);
 
   const hotkeyMods = useMemo(
@@ -430,9 +423,7 @@ export function InstalledPage() {
         const aCharacter = a.character.trim() || "Uncategorized";
         const bCharacter = b.character.trim() || "Uncategorized";
         if (aCharacter !== bCharacter) {
-          if (aCharacter === "Uncategorized") return 1;
-          if (bCharacter === "Uncategorized") return -1;
-          return aCharacter.localeCompare(bCharacter);
+          return compareModCategories(aCharacter, bCharacter);
         }
         return a.displayName.localeCompare(b.displayName);
       }),
