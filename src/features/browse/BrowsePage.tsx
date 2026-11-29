@@ -54,17 +54,15 @@ const SORT_GROUPS: { label: string; options: { value: BrowseSort; label: string 
   },
 ];
 
-/** Content filter. The three labels are deliberately distinct: All keeps every
- *  mod, including ones GameBanana did not classify. */
+/** All keeps every mod, including ones GameBanana did not classify. */
 const NSFW_OPTIONS: { value: NsfwFilter; label: string }[] = [
-  { value: "all", label: "All content" },
-  { value: "sfw", label: "SFW only" },
-  { value: "nsfw", label: "NSFW only" },
+  { value: "all", label: "All" },
+  { value: "sfw", label: "SFW" },
+  { value: "nsfw", label: "NSFW" },
 ];
 
-/** One segment's width. The sliding thumb and every segment share the literal
- *  `w-[116px]` class, so the thumb's offset is exactly the index times this. */
-const NSFW_SEGMENT_PX = 116;
+/** One segment's width; the thumb and buttons share `w-[60px]`. */
+const NSFW_SEGMENT_PX = 60;
 
 /** Suggestions for the character field. GameBanana's subcategory names are
  *  matched by substring, so partial names like "Ellen" work too. */
@@ -277,13 +275,13 @@ export function BrowsePage() {
 
           <div
             role="group"
-            aria-label="Content filter"
+            aria-label="Filter mods by content rating"
             title="Filter by GameBanana's mature-content setting"
             className="relative inline-flex items-center rounded-full border border-ink-700 bg-ink-900/70 p-0.5"
           >
             <span
               aria-hidden
-              className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[116px] rounded-full bg-zinc-100 transition-transform duration-200 ease-out motion-reduce:transition-none"
+              className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[60px] rounded-full bg-zinc-100 transition-transform duration-200 ease-out motion-reduce:transition-none"
               style={{ transform: `translateX(${nsfwIndex * NSFW_SEGMENT_PX}px)` }}
             />
             {NSFW_OPTIONS.map((option) => (
@@ -293,7 +291,7 @@ export function BrowsePage() {
                 onClick={() => setNsfw(option.value)}
                 aria-pressed={filters.nsfw === option.value}
                 className={cn(
-                  "relative z-10 inline-flex w-[116px] items-center justify-center rounded-full py-1.5 font-display text-[10px] uppercase tracking-[0.16em] transition-colors",
+                  "relative z-10 inline-flex w-[60px] items-center justify-center rounded-full py-1.5 font-display text-[10px] uppercase tracking-[0.16em] transition-colors",
                   filters.nsfw === option.value
                     ? "text-ink-950"
                     : "text-zinc-500 hover:text-zinc-200",
