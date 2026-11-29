@@ -1,12 +1,29 @@
-const CATEGORY_PRIORITY = new Map([
-  ["Bangboo", 0],
-  ["UI", 1],
-  ["Uncategorized", 3],
-]);
+/**
+ * Categories that are targets rather than characters. They belong below every
+ * character entry in the sidebar, with Uncategorized absolute last. Anything
+ * not listed here is a character and sorts alphabetically first.
+ *
+ * GameBanana's root category for Bangboo is "Bangboo Skins"; the bare "Bangboo"
+ * spelling is kept for character labels typed as an override.
+ */
+const TRAILING_CATEGORY_RANK: Record<string, number> = {
+  "Bangboo Skins": 1,
+  Bangboo: 1,
+  UI: 2,
+  Uncategorized: 3,
+};
+
+const CHARACTER_RANK = 0;
+
+function rankOf(category: string): number {
+  return Object.prototype.hasOwnProperty.call(
+    TRAILING_CATEGORY_RANK,
+    category,
+  )
+    ? TRAILING_CATEGORY_RANK[category]
+    : CHARACTER_RANK;
+}
 
 export function compareModCategories(a: string, b: string): number {
-  const priorityDifference =
-    (CATEGORY_PRIORITY.get(a) ?? 2) - (CATEGORY_PRIORITY.get(b) ?? 2);
-
-  return priorityDifference || a.localeCompare(b);
+  return rankOf(a) - rankOf(b) || a.localeCompare(b);
 }
