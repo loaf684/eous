@@ -108,7 +108,7 @@ export function BrowseHero({
   const description = teaserText(detail?.description);
 
   return (
-    <div className="mt-7 overflow-hidden border border-ink-700 bg-ink-900">
+    <div className="group/card relative mt-7 overflow-hidden border border-ink-700 bg-ink-900">
       <section
         aria-labelledby={`featured-${mod.id}`}
         className="group relative isolate flex min-h-[360px] flex-col justify-end overflow-hidden sm:min-h-[440px] lg:min-h-[480px]"
@@ -224,6 +224,15 @@ export function BrowseHero({
           <ArrowRight className="h-3.5 w-3.5" aria-hidden />
         </button>
       </div>
+
+      {/* Hover/focus ring for the whole card. It is an inset overlay so the
+          card's own `overflow-hidden` cannot clip it and the ring never spills
+          past the border; drawn above the artwork so it reads on all four
+          edges instead of as a partial line. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-30 rounded-[inherit] opacity-0 ring-1 ring-inset ring-acid-400/60 transition-opacity duration-200 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
+      />
     </div>
   );
 }

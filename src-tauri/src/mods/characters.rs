@@ -1,9 +1,69 @@
 use crate::mods::metadata::ModMetadata;
 
-/// Best-effort roster used only when metadata does not name a character. Mod
-/// folders are hand-named, so aliases cover both full names and the short forms
-/// commonly used by creators (`EllenMod`, `Zhuyuanmod`, `S11Mod`, ...).
+/// The authoritative ZZZ roster: the exact display name the app shows, followed
+/// by every spelling that turns up in mod folders, INI file names, sidecar
+/// metadata and GameBanana categories. Matching is case-insensitive and the
+/// longest alias wins, so a full name always beats a shorter prefix
+/// (`Starlight Billy` over `Billy Kid`, `Soldier 0 Anby` over `Anby Demara`).
+/// Nothing outside this list becomes a character; an unrecognised mod stays
+/// `Uncategorized`, so a free-text folder tag can never invent a category.
 const ROSTER: &[(&str, &[&str])] = &[
+    (
+        "Alexandrina Sebastiane",
+        &["alexandrina sebastiane", "alexandrina", "rina"],
+    ),
+    ("Alice Thymefield", &["alice thymefield", "alice"]),
+    ("Anby Demara", &["anby demara", "anby"]),
+    ("Anton Ivanov", &["anton ivanov", "anton"]),
+    ("Aria", &["aria"]),
+    ("Asaba Harumasa", &["asaba harumasa", "harumasa"]),
+    ("Astra Yao", &["astra yao", "astra"]),
+    ("Banyue", &["banyue"]),
+    ("Belle", &["belle"]),
+    ("Ben Bigger", &["ben bigger", "ben"]),
+    ("Billy Kid", &["billy kid", "billy"]),
+    ("Burnice White", &["burnice white", "burnice"]),
+    ("Caesar King", &["caesar king", "caesar"]),
+    ("Cissia", &["cissia"]),
+    ("Claret Flint", &["claret flint", "claret"]),
+    ("Corin Wickes", &["corin wickes", "corin"]),
+    ("Dialyn", &["dialyn"]),
+    ("Ellen Joe", &["ellen joe", "ellen"]),
+    ("Evelyn Chevalier", &["evelyn chevalier", "evelyn"]),
+    ("Grace Howard", &["grace howard", "grace"]),
+    ("Hoshimi Miyabi", &["hoshimi miyabi", "miyabi"]),
+    ("Hugo Vlad", &["hugo vlad", "hugo"]),
+    ("Jane Doe", &["jane doe", "jane"]),
+    ("Ju Fufu", &["ju fufu", "jufufu"]),
+    ("Koleda Belobog", &["koleda belobog", "koleda"]),
+    ("Komano Manato", &["komano manato", "komano", "manato"]),
+    ("Lighter", &["lighter"]),
+    ("Lucia Elowen", &["lucia elowen", "lucia"]),
+    (
+        "Luciana de Montefio",
+        &["luciana de montefio", "luciana", "lucy"],
+    ),
+    ("Nangong Yu", &["nangong yu", "nangong"]),
+    ("Nekomiya Mana", &["nekomiya mana", "nekomiya", "nekomata"]),
+    ("Nicole Demara", &["nicole demara", "nicole"]),
+    ("Norma Hollowell", &["norma hollowell", "norma"]),
+    (
+        "Orphie Magnusson",
+        &["orphie magnusson", "orphie magus", "orphie"],
+    ),
+    ("Pan Yinhu", &["pan yinhu", "panyinhu"]),
+    ("Phoenix Reffaella", &["phoenix reffaella", "phoenix"]),
+    ("Piper Wheel", &["piper wheel", "piper"]),
+    ("Promeia", &["promeia"]),
+    ("Pulchra Fellini", &["pulchra fellini", "pulchra"]),
+    ("Pyrois", &["pyrois"]),
+    ("Qingyi", &["qingyi", "qing yi"]),
+    ("Remielle Dan", &["remielle dan", "remielle"]),
+    ("Roxy Ifrita Pryce", &["roxy ifrita pryce", "roxy", "roxi"]),
+    ("Seed", &["seed"]),
+    ("Seth Lowell", &["seth lowell", "seth"]),
+    ("Severian Lowell", &["severian lowell", "severian"]),
+    ("Sigrid de L'Azur", &["sigrid de l'azur", "sigrid"]),
     (
         "Soldier 0 Anby",
         &[
@@ -12,69 +72,28 @@ const ROSTER: &[(&str, &[&str])] = &[
             "s0 anby",
             "anby s0",
             "anbys0",
+            "soldier0anby",
         ],
     ),
     ("Soldier 11", &["soldier 11", "s11"]),
-    ("Ellen Joe", &["ellen joe", "ellen"]),
-    ("Zhu Yuan", &["zhu yuan", "zhuyuan"]),
-    ("Nicole Demara", &["nicole demara", "nicole"]),
-    ("Anby Demara", &["anby demara", "anby"]),
-    ("Billy Kid", &["billy kid", "billy"]),
-    ("Corin Wickes", &["corin wickes", "corin"]),
-    ("Caesar King", &["caesar king", "caesar"]),
-    ("Burnice White", &["burnice white", "burnice"]),
-    ("Jane Doe", &["jane doe", "jane"]),
-    ("Qingyi", &["qingyi", "qing yi"]),
-    ("Seth Lowell", &["seth lowell", "seth"]),
-    ("Grace Howard", &["grace howard", "grace"]),
-    ("Rina", &["rina"]),
-    ("Von Lycaon", &["von lycaon", "lycaon"]),
-    ("Koleda Belobog", &["koleda belobog", "koleda"]),
-    ("Ben Bigger", &["ben bigger", "ben"]),
-    ("Anton Ivanov", &["anton ivanov", "anton"]),
     ("Soukaku", &["soukaku"]),
-    ("Astra Yao", &["astra yao", "astra"]),
-    ("Evelyn Chevalier", &["evelyn chevalier", "evelyn"]),
-    ("Hoshimi Miyabi", &["hoshimi miyabi", "miyabi"]),
-    ("Asaba Harumasa", &["asaba harumasa", "harumasa"]),
-    ("Tsukishiro Yanagi", &["tsukishiro yanagi", "yanagi"]),
-    ("Lighter", &["lighter"]),
-    ("Trigger", &["trigger"]),
-    ("Vivian Banshee", &["vivian banshee", "vivian"]),
-    ("Hugo Vlad", &["hugo vlad", "hugo"]),
-    ("Yixuan", &["yixuan", "yi xuan"]),
-    ("Ju Fufu", &["ju fufu", "jufufu"]),
-    ("Alice Thymefield", &["alice thymefield", "alice"]),
-    ("Pulchra Fellini", &["pulchra fellini", "pulchra"]),
-    ("Orphie Magus", &["orphie magus", "orphie"]),
-    ("Lucia", &["lucia"]),
-    ("Yidhari", &["yidhari"]),
-    ("Banyue", &["banyue"]),
-    ("Manato", &["manato"]),
-    ("Komano", &["komano"]),
-    ("Seed", &["seed"]),
-    ("Pan Yinhu", &["pan yinhu"]),
-    ("Piper Wheel", &["piper wheel", "piper"]),
-    ("Lucy", &["lucy"]),
-    ("Nekomata", &["nekomata", "nekomiya mana", "nekomiya"]),
-    ("Yuzuha", &["yuzuha"]),
-    ("Belle", &["belle"]),
-    ("Wise", &["wise"]),
-    ("Aria", &["aria"]),
-    ("Cissia", &["cissia"]),
-    ("Claret", &["claret"]),
-    ("Dialyn", &["dialyn"]),
-    ("Nangong", &["nangong"]),
-    ("Norma", &["norma"]),
-    ("Phoenix", &["phoenix"]),
-    ("Promeia", &["promeia"]),
-    ("Remielle", &["remielle"]),
-    ("Roxi", &["roxi", "roxy"]),
-    ("Sigrid", &["sigrid"]),
+    ("Starlight Billy", &["starlight billy", "starlightbilly"]),
     ("Sunna", &["sunna"]),
-    ("Velina", &["velina"]),
+    ("Trigger", &["trigger"]),
+    ("Velina Airgid", &["velina airgid", "velina"]),
+    ("Vivian Banshee", &["vivian banshee", "vivian"]),
+    ("Von Lycaon", &["von lycaon", "lycaon"]),
+    ("Wise", &["wise"]),
+    (
+        "Yanagi Tsukishiro",
+        &["yanagi tsukishiro", "tsukishiro yanagi", "yanagi"],
+    ),
     ("Ye Shunguang", &["ye shunguang", "yeshunguang"]),
+    ("Yidhari Murphy", &["yidhari murphy", "yidhari"]),
+    ("Yixuan", &["yixuan", "yi xuan"]),
+    ("Yuzuha Ukinami", &["yuzuha ukinami", "yuzuha"]),
     ("Zhao", &["zhao"]),
+    ("Zhu Yuan", &["zhu yuan", "zhuyuan"]),
 ];
 
 const GENERIC_TAGS: &[&str] = &[
@@ -115,6 +134,9 @@ const TOKEN_SUFFIXES: &[&str] = &[
 pub const UI_CATEGORY: &str = "UI";
 pub const BANGBOO_CATEGORY: &str = "Bangboo Skins";
 
+/// The single category an unrecognised mod falls back to.
+const UNCATEGORIZED: &str = "Uncategorized";
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn guess(metadata: Option<&ModMetadata>, base_name: &str) -> String {
     guess_with_context(metadata, base_name, base_name, &[])
@@ -129,16 +151,18 @@ pub fn guess_with_context(
     display_name: &str,
     hints: &[String],
 ) -> String {
-    if let Some(name) = metadata.and_then(|meta| meta.character.as_deref()) {
-        let name = name.trim();
-        if !name.is_empty() && !is_generic(name) {
-            return name.to_string();
-        }
+    // A sidecar label is a shortcut to a real character, not a category of its
+    // own: it is passed through the same roster so `Velina` and `Velina Airgid`
+    // collapse into one entry, and a stray tag like `Anim.` cannot survive.
+    if let Some(label) = metadata
+        .and_then(|meta| meta.character.as_deref())
+        .and_then(canonical_label)
+    {
+        return label.to_string();
     }
 
-    // Roster matching runs before the bracket prefix because tags such as
-    // `[NSFW] Ellen Joe` or `[4K] Zhu Yuan` would otherwise be mistaken for a
-    // character name and hide the real one.
+    // Roster matching runs before any tag prefix so `[NSFW] Ellen Joe` or
+    // `[4K] Zhu Yuan` resolve to the character, not the bracketed tag.
     let roster = best_roster_match(base_name, display_name, hints);
 
     // UI and Bangboo mods are not character skins. Only the folder and display
@@ -152,9 +176,24 @@ pub fn guess_with_context(
         return character.to_string();
     }
 
-    from_bracket_prefix(base_name)
-        .or_else(|| from_bracket_prefix(display_name))
-        .unwrap_or_else(|| "Uncategorized".to_string())
+    // Nothing authoritative matched. Never invent a category from a free-text
+    // folder name — an unrecognised mod is `Uncategorized`.
+    UNCATEGORIZED.to_string()
+}
+
+/// Map one free-text label (a sidecar character, an INI name) onto the
+/// authoritative vocabulary, or `None` when it is not one of them.
+fn canonical_label(value: &str) -> Option<&'static str> {
+    let value = value.trim();
+    if value.is_empty() || is_generic(value) {
+        return None;
+    }
+
+    if let Some(category) = single_target(value) {
+        return Some(category);
+    }
+
+    roster_match(value).map(|(character, _)| character)
 }
 
 /// Recognize the two non-character targets GameBanana exposes as root
@@ -167,24 +206,15 @@ fn category_target(
     display_name: &str,
     has_character: bool,
 ) -> Option<&'static str> {
-    let mut ui = false;
     let mut bangboo = false;
 
     for name in [base_name, display_name] {
-        for token in tokenize(name) {
-            if token_matches_alias(&token, "ui")
-                || token_matches_alias(&token, "hud")
-                || token == "interface"
-            {
-                ui = true;
-            } else if token == "bangboos" || token_matches_alias(&token, "bangboo") {
-                bangboo = true;
+        if let Some(target) = single_target(name) {
+            if target == UI_CATEGORY {
+                return Some(UI_CATEGORY);
             }
+            bangboo = true;
         }
-    }
-
-    if ui {
-        return Some(UI_CATEGORY);
     }
 
     if bangboo && !has_character {
@@ -192,6 +222,40 @@ fn category_target(
     }
 
     None
+}
+
+/// The non-character target a single label names, if any. UI always beats
+/// Bangboo, and animation/interface tags count as UI so an `Anim.` folder is a
+/// UI mod rather than its own category.
+fn single_target(value: &str) -> Option<&'static str> {
+    let mut bangboo = false;
+
+    for token in tokenize(value) {
+        if is_ui_token(&token) {
+            return Some(UI_CATEGORY);
+        }
+        if token == "bangboos" || token_matches_alias(&token, "bangboo") {
+            bangboo = true;
+        }
+    }
+
+    if bangboo {
+        Some(BANGBOO_CATEGORY)
+    } else {
+        None
+    }
+}
+
+/// A token that marks a mod as interface work rather than a character skin.
+/// `anim` covers the `[Anim.]` / `animations` folder tags creators use for
+/// animation and UI-drawer mods.
+fn is_ui_token(token: &str) -> bool {
+    token_matches_alias(token, "ui")
+        || token_matches_alias(token, "hud")
+        || token == "interface"
+        || token_matches_alias(token, "anim")
+        || token_matches_alias(token, "animation")
+        || token_matches_alias(token, "animations")
 }
 
 /// The character the app is *sure* about, for deciding whether a freshly
@@ -259,25 +323,6 @@ fn best_roster_match(
     }
 
     best
-}
-
-fn from_bracket_prefix(name: &str) -> Option<String> {
-    for (open, close) in [('[', ']'), ('【', '】')] {
-        let Some(open_at) = name.find(open) else {
-            continue;
-        };
-        let start = open_at + open.len_utf8();
-        let Some(close_at) = name[start..].find(close) else {
-            continue;
-        };
-        let inner = clean(name[start..start + close_at].trim());
-
-        if !inner.is_empty() && !is_generic(&inner) {
-            return Some(inner);
-        }
-    }
-
-    None
 }
 
 fn is_generic(value: &str) -> bool {
@@ -372,14 +417,6 @@ fn token_matches_alias(token: &str, alias: &str) -> bool {
     !rest.is_empty() && rest.chars().all(|character| character.is_ascii_digit())
 }
 
-fn clean(value: &str) -> String {
-    value
-        .replace(['_', '-'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Splits camel-case and separator-delimited names into lowercase tokens, so
 /// `AliceMod_merged` -> `["alice", "mod", "merged"]` and `AnbyS0` ->
 /// `["anby", "s0"]`.
@@ -424,8 +461,8 @@ fn push_token(tokens: &mut Vec<String>, current: &mut String) {
     }
 }
 
-/// Lowercase, strip punctuation, and collapse separators. Used for the bracket
-/// prefix and generic-tag checks.
+/// Lowercase, strip punctuation, and collapse separators. Used for the
+/// generic-tag check.
 fn normalize(value: &str) -> String {
     value
         .chars()
@@ -446,17 +483,57 @@ fn normalize(value: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn prefers_metadata_character() {
-        let metadata = ModMetadata {
-            character: Some("Custom Name".into()),
+    fn metadata_character(character: &str) -> ModMetadata {
+        ModMetadata {
+            character: Some(character.into()),
             ..ModMetadata::default()
-        };
-        assert_eq!(guess(Some(&metadata), "[Ellen Joe] Skin"), "Custom Name");
+        }
     }
 
     #[test]
-    fn uses_bracket_prefix_before_roster() {
+    fn maps_short_names_to_the_full_roster_name() {
+        assert_eq!(guess(None, "VelinaMod"), "Velina Airgid");
+        assert_eq!(guess(None, "LuciaBoomDeYada"), "Lucia Elowen");
+        assert_eq!(guess(None, "Roxymod"), "Roxy Ifrita Pryce");
+        assert_eq!(guess(None, "SigridNakhimov"), "Sigrid de L'Azur");
+        assert_eq!(guess(None, "Nekomata"), "Nekomiya Mana");
+        assert_eq!(guess(None, "Rina Outfit"), "Alexandrina Sebastiane");
+        assert_eq!(guess(None, "Lucy Skirt"), "Luciana de Montefio");
+    }
+
+    #[test]
+    fn maps_sidecar_labels_onto_the_same_roster() {
+        // The GameBanana subcategory carries the full name; a hand-named folder
+        // carries the short one. Both must collapse into one category.
+        assert_eq!(
+            guess(Some(&metadata_character("Velina Airgid")), "VelinaMod"),
+            "Velina Airgid"
+        );
+        assert_eq!(
+            guess(Some(&metadata_character("Velina")), "Some Folder"),
+            "Velina Airgid"
+        );
+        assert_eq!(
+            guess(Some(&metadata_character("Rina")), "Some Folder"),
+            "Alexandrina Sebastiane"
+        );
+    }
+
+    #[test]
+    fn ignores_sidecar_labels_that_are_not_roster_names() {
+        // A stray label is not a category; fall through to the folder name.
+        assert_eq!(
+            guess(Some(&metadata_character("Custom Name")), "[Ellen Joe] Skin"),
+            "Ellen Joe"
+        );
+        assert_eq!(
+            guess(Some(&metadata_character("My Custom Label")), "Some Random Outfit"),
+            UNCATEGORIZED
+        );
+    }
+
+    #[test]
+    fn matches_characters_inside_tag_prefixes() {
         assert_eq!(guess(None, "[Yixuan] Red Dress"), "Yixuan");
         assert_eq!(guess(None, "[ZZZ] Ellen Joe Streetwear"), "Ellen Joe");
         assert_eq!(guess(None, "【Yixuan】Red Dress"), "Yixuan");
@@ -467,7 +544,6 @@ mod tests {
         assert_eq!(guess(None, "EllenMod_merge"), "Ellen Joe");
         assert_eq!(guess(None, "Nicolemod"), "Nicole Demara");
         assert_eq!(guess(None, "Zhuyuanmod"), "Zhu Yuan");
-        assert_eq!(guess(None, "Roxymod"), "Roxi");
         assert_eq!(guess(None, "JuFufu-Bache v1.0"), "Ju Fufu");
         assert_eq!(guess(None, "AstraYaoMod"), "Astra Yao");
         assert_eq!(guess(None, "YiXuanMod"), "Yixuan");
@@ -480,6 +556,18 @@ mod tests {
             "Soldier 0 Anby"
         );
         assert_eq!(guess(None, "S11Mod"), "Soldier 11");
+    }
+
+    #[test]
+    fn colliding_families_resolve_to_one_longer_name() {
+        // "Starlight Billy" must beat the "Billy Kid" prefix and "Severian
+        // Lowell" the "Seth Lowell"-style short form.
+        assert_eq!(guess(None, "StarlightBillyMod"), "Starlight Billy");
+        assert_eq!(guess(None, "BillyKidMod"), "Billy Kid");
+        assert_eq!(guess(None, "SeverianLowellMod"), "Severian Lowell");
+        assert_eq!(guess(None, "SethLowellMod"), "Seth Lowell");
+        assert_eq!(guess(None, "AnbyDemaraMod"), "Anby Demara");
+        assert_eq!(guess(None, "Soldier0AnbyMod"), "Soldier 0 Anby");
     }
 
     #[test]
@@ -514,6 +602,25 @@ mod tests {
     }
 
     #[test]
+    fn unrecognised_bracket_tags_do_not_become_categories() {
+        // `[Anim.]`-style folder tags used to be read as a character.
+        assert_eq!(guess(None, "[Anim.] Pose Pack"), UI_CATEGORY);
+        assert_eq!(guess(None, "[Random] Something"), UNCATEGORIZED);
+    }
+
+    #[test]
+    fn animation_and_interface_mods_land_in_ui() {
+        assert_eq!(guess(None, "[Anim.] Pose Pack"), UI_CATEGORY);
+        assert_eq!(guess(None, "Animation Toggles"), UI_CATEGORY);
+        assert_eq!(guess(None, "UI Anim Edit"), UI_CATEGORY);
+        assert_eq!(guess(None, "animationsmod"), UI_CATEGORY);
+        assert_eq!(
+            guess(Some(&metadata_character("Anim.")), "Some Folder"),
+            UI_CATEGORY
+        );
+    }
+
+    #[test]
     fn recognizes_ui_and_bangboo_targets() {
         // UI wins beside a character name: the mod edits the interface, not
         // the character it depicts.
@@ -531,11 +638,10 @@ mod tests {
 
     #[test]
     fn explicit_categories_and_ambiguous_names_are_not_overridden() {
-        let metadata = ModMetadata {
-            character: Some("Bangboo Skins".into()),
-            ..ModMetadata::default()
-        };
-        assert_eq!(guess(Some(&metadata), "UI Pack"), "Bangboo Skins");
+        assert_eq!(
+            guess(Some(&metadata_character("Bangboo Skins")), "UI Pack"),
+            "Bangboo Skins"
+        );
 
         // A character plus a Bangboo reference is ambiguous; keep the character.
         assert_eq!(guess(None, "Ellen Bangboo Hoodie"), "Ellen Joe");
@@ -569,12 +675,17 @@ mod tests {
             confident_character(None, "Bangboo Reskin", "Bangboo Reskin", &[]),
             None
         );
-        let ui = ModMetadata {
-            character: Some("UI".into()),
-            ..ModMetadata::default()
-        };
         assert_eq!(
-            confident_character(Some(&ui), "Phoenix", "Phoenix", &[]),
+            confident_character(Some(&metadata_character("UI")), "Phoenix", "Phoenix", &[]),
+            None
+        );
+        assert_eq!(
+            confident_character(
+                Some(&metadata_character("Anim.")),
+                "Some Folder",
+                "Some Folder",
+                &[]
+            ),
             None
         );
         // A `[Tag]` prefix that is not a known character is ambiguous, so it must
@@ -590,24 +701,30 @@ mod tests {
     }
 
     #[test]
-    fn confident_character_only_trusts_a_roster_name_from_metadata() {
-        let known = ModMetadata {
-            character: Some("Ellen".into()),
-            ..ModMetadata::default()
-        };
+    fn confident_character_maps_short_metadata_names() {
         assert_eq!(
-            confident_character(Some(&known), "Outfit 01", "Outfit 01", &[]),
+            confident_character(Some(&metadata_character("Ellen")), "Outfit 01", "Outfit 01", &[]),
             Some("Ellen Joe")
+        );
+        assert_eq!(
+            confident_character(
+                Some(&metadata_character("Velina Airgid")),
+                "Some Folder",
+                "Some Folder",
+                &[]
+            ),
+            Some("Velina Airgid")
         );
 
         // A custom user label is not a ZZZ character, so two mods carrying it
         // must not disable each other.
-        let custom = ModMetadata {
-            character: Some("My Custom Label".into()),
-            ..ModMetadata::default()
-        };
         assert_eq!(
-            confident_character(Some(&custom), "Outfit 01", "Outfit 01", &[]),
+            confident_character(
+                Some(&metadata_character("My Custom Label")),
+                "Outfit 01",
+                "Outfit 01",
+                &[]
+            ),
             None
         );
     }

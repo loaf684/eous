@@ -1,15 +1,16 @@
 /**
  * Categories that are targets rather than characters. They belong below every
- * character entry in the sidebar, with Uncategorized absolute last. Anything
- * not listed here is a character and sorts alphabetically first.
+ * character entry in the sidebar, in the fixed order `UI`, `Bangboo`, then
+ * `Uncategorized` absolute last. Anything not listed here is a character and
+ * sorts alphabetically first.
  *
  * GameBanana's root category for Bangboo is "Bangboo Skins"; the bare "Bangboo"
  * spelling is kept for character labels typed as an override.
  */
 const TRAILING_CATEGORY_RANK: Record<string, number> = {
-  "Bangboo Skins": 1,
-  Bangboo: 1,
-  UI: 2,
+  UI: 1,
+  "Bangboo Skins": 2,
+  Bangboo: 2,
   Uncategorized: 3,
 };
 
