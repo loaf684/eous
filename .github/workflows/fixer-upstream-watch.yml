@@ -1,0 +1,83 @@
+name: Fixer upstream watch
+
+# Notices when Vonksdesu/ZZZ-Mod-Fixer (tracked branch `gui-version`) moves and
+# opens one reviewable pull request that records the revision. It never edits
+# database.json or the Rust engine and never merges anything: a hash-catalog or
+# data change does not change fixer behavior until a maintainer ports it in a
+# separate, reviewed PR (docs/fixer-upstream.md).
+#
+# The watcher reads GitHub metadata only (branch head + git tree listings); it
+# never downloads or executes upstream code. See scripts/lib/upstream-watch.mjs.
+
+on:
+  schedule:
+    # Daily. GitHub may start scheduled runs late, and disables them after 60
+    # days without repository activity; workflow_dispatch is the manual path.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Write the report only; do not create a branch or pull request"
+        type: boolean
+        default: false
+      base_revision:
+        description: "Previous upstream revision to diff from (40-char hex, optional)"
+        type: string
+        required: false
+      head_revision:
+        description: "Upstream revision to report (40-char hex, optional)"
+        type: string
+        required: false
+
+# Minimal: one branch commit and one pull request. No issues, packages, actions
+# or deployments are touched.
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: fixer-upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # A dedicated fine-grained token is optional. GITHUB_TOKEN is enough to
+      # push the branch and open the PR, but pull requests it creates do not
+      # trigger other workflows. Set UPSTREAM_WATCH_TOKEN (contents + pull
+      # requests: write) if the generated PR should run CI on its own.
+      GITHUB_TOKEN: ${{ secrets.UPSTREAM_WATCH_TOKEN || secrets.GITHUB_TOKEN }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      BASE_REVISION: ${{ inputs.base_revision }}
+      HEAD_REVISION: ${{ inputs.head_revision }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Test the report and diff logic
+        run: node --test scripts/upstream-watch.test.mjs
+
+      - name: Check upstream for a new revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "${DRY_RUN}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ -n "${BASE_REVISION}" ]; then
+            args+=(--base "${BASE_REVISION}")
+          fi
+          if [ -n "${HEAD_REVISION}" ]; then
+            args+=(--head "${HEAD_REVISION}")
+          fi
+          node scripts/fixer-upstream-watch.mjs "${args[@]}"
+
+      - name: Show the generated state
+        if: always()
+        run: cat .github/fixer-upstream-watch.json || true

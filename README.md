@@ -155,6 +155,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 - Requests use a stable `ZZMM/<version>` User-Agent, a 300 ms gap, and exponential backoff on HTTP 429. Responses are cached for 30 minutes to 12 hours.
 - No telemetry. Settings, loadouts, cache, and downloads live in `%APPDATA%\app.zzmm.desktop`; logs are in `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`.
 - The Mod Fixer asks the GitHub API for the upstream ZZZ-Mod-Fixer branch revision at most once every six hours (and when you press **Check now**). It sends no mod data, downloads no upstream code, and keeps using the bundled database when GitHub is unreachable.
+- A scheduled GitHub Action watches the upstream fixer repository for new revisions (metadata only; no code is downloaded or run) and opens one report PR per revision. It never changes the bundled database, and merging the report does not change fixer behavior.
 - App updates come from the signed release feed on GitHub. The updater verifies the package against the public key pinned in the build before running the installer, and `plugins.updater.requireSignedVersion` additionally rejects a feed that announces a version the package was not signed for; signature verification cannot be disabled, and a build without a configured key reports updates as unavailable.
 - Mods install as new folders; existing folders are never overwritten, updates disable the old folder, and deletes require confirmation (no Recycle Bin).
 - Hotkey saves write a one-time `.ini.bak`; downloaded archives are deleted after installation.
