@@ -115,7 +115,7 @@ name or locale changes.
   including malformed and empty signatures.
 - Keep `plugins.updater.requireSignedVersion` at `true` (the release workflow
   checks it) so an update cannot be pinned to a version it was not signed for.
-- Keep previous release tags and assets (v1.0.0–v1.0.4): users on old versions
+- Keep previous release tags and assets (v1.0.0–v1.0.6): users on old versions
   still need their own signed manifests to update.
 - Rotating the keypair cannot be pushed by an update: clients verify against
   the key baked into their running build. Ship a transitional release signed
