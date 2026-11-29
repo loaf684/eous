@@ -22,7 +22,7 @@ import { formatDate } from "@/lib/format";
 import { useFixerStore } from "@/store/fixer";
 import { useSettingsStore } from "@/store/settings";
 import { toast } from "@/store/toasts";
-import { UpstreamPanel } from "@/features/fixer/UpstreamPanel";
+import { DatabasePanel } from "@/features/fixer/DatabasePanel";
 import type {
   FixerApplyResult,
   FixerFile,
@@ -91,7 +91,7 @@ export function FixerPage() {
   const snapshots = useFixerStore((state) => state.snapshots);
   const fixerStateError = useFixerStore((state) => state.loadError);
   const loadFixerState = useFixerStore((state) => state.load);
-  const loadUpstream = useFixerStore((state) => state.loadUpstream);
+  const loadDatabase = useFixerStore((state) => state.loadDatabase);
   const setIgnored = useFixerStore((state) => state.setIgnored);
 
   const [scan, setScan] = useState<FixerScanResult | null>(null);
@@ -111,8 +111,8 @@ export function FixerPage() {
   // is what makes both survive leaving the Fixer route and coming back.
   useEffect(() => {
     void loadFixerState();
-    void loadUpstream();
-  }, [loadFixerState, loadUpstream]);
+    void loadDatabase();
+  }, [loadFixerState, loadDatabase]);
 
   const rowLabel = (file: FixerFile) =>
     `${file.folder} · ${shortPath(file.iniPath, modsDir)}`;
@@ -369,7 +369,7 @@ export function FixerPage() {
         </Button>
       </header>
 
-      <UpstreamPanel />
+      <DatabasePanel />
 
       {error ? (
         <Notice

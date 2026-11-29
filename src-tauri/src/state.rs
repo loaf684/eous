@@ -25,6 +25,9 @@ pub struct AppState {
     /// parallel, but extracting and moving folders into one Mods directory must
     /// not race on destination names or per-character enable decisions.
     pub install_lock: Arc<AsyncMutex<()>>,
+    /// Serializes fixer-database checks and activations. Two overlapping
+    /// downloads must not race on the staging file or the backup.
+    pub database_lock: Arc<AsyncMutex<()>>,
 }
 
 impl AppState {
@@ -36,6 +39,7 @@ impl AppState {
             install_cancel: Arc::new(AtomicBool::new(false)),
             gamebanana_cancels: Mutex::new(HashMap::new()),
             install_lock: Arc::new(AsyncMutex::new(())),
+            database_lock: Arc::new(AsyncMutex::new(())),
         }
     }
 }

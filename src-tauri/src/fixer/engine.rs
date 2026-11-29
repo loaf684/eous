@@ -54,11 +54,12 @@ const HANDLED: [&str; 8] = [
 /// Known upstream commands this port does not run. They are reported, never
 /// skipped: upstream's `transfer_indexed_sections` reads a field its own
 /// constructor cannot accept, and the data never calls the rest.
-const UNPORTED: [&str; 4] = [
+const UNPORTED: [&str; 5] = [
     "transfer_indexed_sections",
     "comment_sections",
     "comment_commandlists",
     "remove_section",
+    "skip_unfixable_update",
 ];
 
 #[cfg(test)]
@@ -123,6 +124,7 @@ pub fn section_key(hash: &str, section: &str) -> String {
 
 /// Scan one INI file's text and apply the fixes for the hashes it contains.
 /// Pure: nothing is written, and the input is left alone.
+#[cfg(test)]
 pub fn run(text: &str, db: &Database) -> RunOutcome {
     run_with_ignore(text, db, &HashSet::new())
 }
@@ -933,13 +935,24 @@ mod tests {
     use super::*;
 
     fn database_from(entries: &str) -> Database {
-        Database::from_json(&format!(
-            r#"{{"source":{{"repo":"","ref":"","refDate":"","gameVersion":"","license":""}},
+        let mut document: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"schemaVersion":2,
+                "databaseVersion":1,
+                "source":{{"repo":"https://github.com/Vonksdesu/ZZZ-Mod-Fixer",
+                           "ref":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                           "refDate":"2026-11-21","gameVersion":"3.3",
+                           "dataDir":"Source Codes/Assets/PlayerCharacterPYData",
+                           "license":"MIT (test)"}},
                 "characters":1,"hashCount":0,
-                "commands":{{"used":["log"],"bufferPass":[]}},
+                "commands":{{"used":[],
+                             "bufferPass":["zzz_13_remap_texcoord","zzz_12_shrink_texcoord_color","update_buffer_blend_indices"]}},
                 "hashCommands":{{{entries}}}}}"#
         ))
-        .expect("test database")
+        .expect("test json");
+        let count = document["hashCommands"].as_object().expect("entries").len();
+        document["hashCount"] = serde_json::json!(count);
+        document["commands"]["used"] = serde_json::json!(crate::fixer::schema::KNOWN_COMMANDS);
+        Database::from_json(&document.to_string()).expect("test database")
     }
 
     fn scan_hashes_of(text: &str) -> Vec<String> {
@@ -984,22 +997,24 @@ mod tests {
     }
 
     #[test]
-    fn unknown_commands_are_reported_not_swallowed() {
-        let db = database_from(r#""aaaabbbb":{"character":"T","label":"L","commands":[{"cmd":"future_command","args":{}}]}"#);
+    fn unported_commands_are_reported_not_swallowed() {
+        let db = database_from(
+            r#""aaaabbbb":{"character":"T","label":"L","commands":[{"cmd":"transfer_indexed_sections","args":{"src_indices":["0"],"trg_indices":["1"]}}]}"#,
+        );
         let outcome = run("[TextureOverrideX]\nhash = aaaabbbb\n", &db);
 
         assert!(!outcome.report.touched);
         let unsupported = &outcome.report.unsupported;
         assert_eq!(unsupported.len(), 1);
-        assert_eq!(unsupported[0].command, "future_command");
-        assert_eq!(unsupported[0].reason, REASON_UNKNOWN);
+        assert_eq!(unsupported[0].command, "transfer_indexed_sections");
+        assert_eq!(unsupported[0].reason, REASON_UNPORTED);
         assert_eq!(unsupported[0].hash, "aaaabbbb");
     }
 
     #[test]
     fn buffer_commands_are_reported_and_never_applied() {
         let db = database_from(
-            r#""aaaabbbb":{"character":"T","label":"Texcoord","commands":[{"cmd":"zzz_13_remap_texcoord","args":{"id":"1"}}]}"#,
+            r#""aaaabbbb":{"character":"T","label":"Texcoord","commands":[{"cmd":"zzz_13_remap_texcoord","args":{"id":"1","old_format":["2f"],"new_format":["2f"],"blend_hash":null}}]}"#,
         );
         let text = "[TextureOverrideX]\nhash = aaaabbbb\nstride = 40\n";
         let outcome = run(text, &db);
@@ -1014,7 +1029,7 @@ mod tests {
     fn an_update_cycle_is_reported_and_not_written() {
         // Grace's 1.2 and 1.1 texcoord hashes point at each other upstream.
         let db = database_from(
-            r#""aaaabbbb":{"character":"T","label":"A","commands":[{"cmd":"log","args":{}},{"cmd":"update_hash","args":{"new_hash":"ccccdddd"}}]},
+            r#""aaaabbbb":{"character":"T","label":"A","commands":[{"cmd":"log","args":{"text":["A"]}},{"cmd":"update_hash","args":{"new_hash":"ccccdddd"}}]},
                "ccccdddd":{"character":"T","label":"B","commands":[{"cmd":"update_hash","args":{"new_hash":"aaaabbbb"}}]}"#,
         );
         let text = "[TextureOverrideX]\r\nhash = aaaabbbb\r\nib = a.buf\r\n";
@@ -1031,21 +1046,21 @@ mod tests {
     /// and the section below it gives the other fixes their content.
     #[test]
     fn a_hash_on_the_first_line_is_found_and_rewritten() {
-        let text = "hash = 3c8697e8\r\n\r\n[TextureOverrideSoldier11Head]\r\nhash = 3c8697e8\r\nmatch_priority = 0\r\n";
+        let text = "hash = baa3c836\r\n\r\n[TextureOverrideSoldier11Hair]\r\nhash = baa3c836\r\nmatch_priority = 0\r\n";
 
         let outcome = run(text, Database::bundled());
 
         assert!(outcome.report.error.is_none(), "{:?}", outcome.report.error);
         assert!(outcome.report.touched);
         assert!(
-            outcome.text.starts_with("hash = 67821d9d\r\n; hash = 3c8697e8\r\n"),
+            outcome.text.starts_with("hash = 17e75c76\r\n; hash = baa3c836\r\n"),
             "first line not rewritten:\n{}",
             outcome.text
         );
-        assert_eq!(outcome.text.matches("hash = 67821d9d").count(), 2);
+        assert_eq!(outcome.text.matches("hash = 17e75c76").count(), 2);
         assert_eq!(outcome.report.updated.len(), 1);
-        assert_eq!(outcome.report.updated[0].from, "3c8697e8");
-        assert_eq!(outcome.report.updated[0].to, "67821d9d");
+        assert_eq!(outcome.report.updated[0].from, "baa3c836");
+        assert_eq!(outcome.report.updated[0].to, "17e75c76");
     }
 
     #[test]
@@ -1064,8 +1079,10 @@ mod tests {
     /// promises a rewrite that an apply with the same ignore list will not do.
     #[test]
     fn ignored_recommendations_are_reported_but_never_applied() {
-        let update = "[TextureOverrideX]\r\nhash = 3c8697e8\r\n";
-        let update_key = hash_key("3C8697E8", "67821D9D");
+        // Lucy's body texcoord hash has a single update_hash command, so the
+        // whole recommendation is one row.
+        let update = "[TextureOverrideX]\r\nhash = 00f11ea6\r\n";
+        let update_key = hash_key("00F11EA6", "F60DBB9E");
 
         let ignored: HashSet<String> = [update_key.clone()].into();
         let outcome = run_with_ignore(update, Database::bundled(), &ignored);
@@ -1074,43 +1091,43 @@ mod tests {
         assert!(!outcome.report.touched);
         assert_eq!(outcome.report.updated.len(), 1);
         assert!(outcome.report.updated[0].ignored);
-        assert_eq!(outcome.report.updated[0].to, "67821d9d");
+        assert_eq!(outcome.report.updated[0].to, "f60dbb9e");
         assert_eq!(outcome.report.updated[0].key, update_key, "keys are lowercased");
-        // The section insert bundled with that hash is reported too - visible in
-        // the list, and not written either.
-        assert_eq!(outcome.report.additions.len(), 1);
-        assert!(outcome.report.additions[0].ignored);
+        assert!(outcome.report.additions.is_empty());
         assert!(outcome.report.error.is_none(), "{:?}", outcome.report.error);
 
-        // The same file without the ignore still rewrites and adds the section.
+        // The same file without the ignore still rewrites.
         let plain = run(update, Database::bundled());
         assert!(plain.report.touched);
         assert!(!plain.report.updated[0].ignored);
         assert_eq!(plain.report.updated[0].key, update_key);
-        assert_eq!(plain.report.additions.len(), 1);
-        assert!(!plain.report.additions[0].ignored);
-        assert!(plain.text.contains(&plain.report.additions[0].section));
+        assert!(plain.text.contains("hash = f60dbb9e"));
     }
 
     #[test]
     fn an_ignored_section_addition_leaves_the_hash_fix_alone() {
-        let text = "[TextureOverrideSoldier11Head]\r\nhash = 3c8697e8\r\nmatch_priority = 0\r\n\r\n[TextureOverrideOther]\r\nhash = ffffffff\r\nib = data.buf\r\n";
+        let text = "[TextureOverrideSoldier11Hair]\r\nhash = baa3c836\r\nmatch_priority = 0\r\n\r\n[TextureOverrideOther]\r\nhash = ffffffff\r\nib = data.buf\r\n";
 
         let plain = run(text, Database::bundled());
-        assert_eq!(plain.report.additions.len(), 1, "{:?}", plain.report.additions);
-        let addition = plain.report.additions[0].clone();
-        assert!(!addition.ignored);
-        assert!(addition.key.starts_with("section:"), "key: {}", addition.key);
+        assert_eq!(plain.report.additions.len(), 2, "{:?}", plain.report.additions);
+        let additions = plain.report.additions.clone();
+        for addition in &additions {
+            assert!(!addition.ignored);
+            assert!(addition.key.starts_with("section:"), "key: {}", addition.key);
+        }
 
-        let ignored: HashSet<String> = [addition.key.clone()].into();
+        let ignored: HashSet<String> =
+            additions.iter().map(|addition| addition.key.clone()).collect();
         let outcome = run_with_ignore(text, Database::bundled(), &ignored);
 
         assert!(outcome.report.touched, "the hash update still applies");
-        assert!(outcome.text.contains("hash = 67821d9d"));
-        assert!(!outcome.text.contains(&addition.section));
+        assert!(outcome.text.contains("hash = 17e75c76"));
+        for addition in &additions {
+            assert!(!outcome.text.contains(&addition.section));
+        }
         assert!(outcome.report.updated.iter().all(|change| !change.ignored));
-        assert_eq!(outcome.report.additions.len(), 1, "{:?}", outcome.report.additions);
-        assert!(outcome.report.additions[0].ignored);
+        assert_eq!(outcome.report.additions.len(), 2, "{:?}", outcome.report.additions);
+        assert!(outcome.report.additions.iter().all(|addition| addition.ignored));
         assert!(outcome.report.error.is_none(), "{:?}", outcome.report.error);
     }
 
@@ -1120,8 +1137,8 @@ mod tests {
     fn ignoring_one_recommendation_leaves_the_others_in_the_file_working() {
         // Soldier11 (1.0 head diffuse) and Lucy (1.2 body texcoord) live in
         // different database entries, so neither depends on the other.
-        let text = "[TextureOverrideSoldier11Head]\r\nhash = 3c8697e8\r\n\r\n[TextureOverrideLucyBody]\r\nhash = 00f11ea6\r\n";
-        let ignored: HashSet<String> = [hash_key("3c8697e8", "67821d9d")].into();
+        let text = "[TextureOverrideSoldier11Hair]\r\nhash = baa3c836\r\n\r\n[TextureOverrideLucyBody]\r\nhash = 00f11ea6\r\n";
+        let ignored: HashSet<String> = [hash_key("baa3c836", "17e75c76")].into();
 
         let outcome = run_with_ignore(text, Database::bundled(), &ignored);
 
@@ -1132,7 +1149,7 @@ mod tests {
             .report
             .updated
             .iter()
-            .find(|change| change.from == "3c8697e8")
+            .find(|change| change.from == "baa3c836")
             .expect("the ignored row is still reported");
         assert!(soldier.ignored);
 
@@ -1145,8 +1162,8 @@ mod tests {
         assert!(!lucy.ignored);
         assert_eq!(lucy.to, "f60dbb9e");
 
-        assert!(outcome.text.contains("hash = 3c8697e8"), "the ignored hash stays");
-        assert!(!outcome.text.contains("67821d9d"));
+        assert!(outcome.text.contains("hash = baa3c836"), "the ignored hash stays");
+        assert!(!outcome.text.contains("17e75c76"));
         assert!(outcome.text.contains("hash = f60dbb9e"), "the other hash is rewritten");
         assert!(outcome.text.contains("; hash = 00f11ea6"), "the old value is kept");
     }

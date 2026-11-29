@@ -6,18 +6,23 @@
 //! (`fixer::undo`). Commands read them before a scan/apply and write them after
 //! an apply, an ignore toggle or an undo; nothing outside those folders is
 //! touched by ignoring a mod.
+//!
+//! Scan and apply use [`Database::load_active`]: the signed, verified database
+//! installed in the config folder when one exists, otherwise the bundled asset.
 
 use std::path::Path;
 
 use tauri::State;
 
 use crate::error::{AppError, AppResult};
+use crate::fixer::database::Database;
+use crate::fixer::db_update::{self, FixerDatabaseStatus};
 use crate::fixer::model::{
     FixerApplyResult, FixerIgnoredEntry, FixerScanResult, FixerStateView, FixerUndoResult,
 };
-use crate::fixer::store::{self, IgnoreSet};
-use crate::fixer::upstream::{self, FixerUpstreamStatus};
 use crate::fixer::ops;
+use crate::fixer::store::{self, IgnoreSet};
+use crate::settings::model::Settings;
 use crate::state::AppState;
 use crate::util::unix_now;
 
@@ -31,7 +36,8 @@ pub async fn fixer_scan(
     let config_dir = state.paths.config_dir.clone();
     blocking(move || {
         let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir)));
-        ops::scan(Path::new(&mods_dir), &ignored)
+        let database = Database::load_active(&config_dir);
+        ops::scan(Path::new(&mods_dir), &ignored, &database)
     })
     .await
 }
@@ -50,12 +56,14 @@ pub async fn fixer_apply(
     let config_dir = state.paths.config_dir.clone();
     blocking(move || {
         let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir)));
+        let database = Database::load_active(&config_dir);
         ops::apply(
             Path::new(&mods_dir),
             &config_dir,
             &ini_paths,
             snapshot,
             &ignored,
+            &database,
         )
     })
     .await
@@ -136,42 +144,189 @@ pub async fn fixer_ignore(
     .await
 }
 
-/// The last known upstream fixer-data revision and the bundled database's
-/// provenance. Reads the small state file only; no network request.
+/// The active database's version/provenance plus the last check/install state.
+/// Reads disk only; no network request.
 #[tauri::command]
-pub async fn fixer_upstream_status(state: State<'_, AppState>) -> AppResult<FixerUpstreamStatus> {
+pub async fn fixer_database_status(state: State<'_, AppState>) -> AppResult<FixerDatabaseStatus> {
     let config_dir = state.paths.config_dir.clone();
-    blocking(move || Ok(upstream::view(&upstream::load(&upstream::path_in(&config_dir))))).await
+    let settings = settings_snapshot(&state)?;
+    blocking(move || status_now(&config_dir, &settings)).await
 }
 
-/// Best-effort upstream revision check. `manual` bypasses the automatic launch
-/// throttle. A network failure is reported in the returned status instead of
-/// failing the command: fixing keeps using the bundled database either way.
+/// Check the signed fixer-database feed.
 ///
-/// Only GitHub metadata is fetched and validated. Upstream's fix data is
-/// executable Python, so this never downloads or runs it and never touches the
-/// compiled database.
+/// `manual` bypasses both the six-hour throttle and the auto-update switch. An
+/// automatic check (launch) does nothing when the switch is off, and installs a
+/// verified newer database when it is on. A network, signature, schema or
+/// version failure is reported in the returned status; the previous database
+/// stays active either way.
 #[tauri::command]
-pub async fn fixer_upstream_check(
+pub async fn fixer_database_check(
     state: State<'_, AppState>,
     manual: bool,
-) -> AppResult<FixerUpstreamStatus> {
+) -> AppResult<FixerDatabaseStatus> {
     let config_dir = state.paths.config_dir.clone();
-    let stored = blocking(move || Ok(upstream::load(&upstream::path_in(&config_dir)))).await?;
+    let settings = settings_snapshot(&state)?;
+    let _guard = state.database_lock.lock().await;
 
-    if !manual && !upstream::is_stale(&stored) {
-        log::debug!("Fixer upstream check skipped; the last attempt is recent");
-        return Ok(upstream::view(&stored));
+    let stored_path = db_update::state_path_in(&config_dir);
+    let stored = blocking({
+        let path = stored_path.clone();
+        move || Ok(db_update::load_state(&path))
+    })
+    .await?;
+
+    if !db_update::auto_check_due(manual, settings.fixer_auto_update, &stored) {
+        log::debug!("Fixer database automatic check skipped (disabled or recent)");
+        return blocking(move || status_now(&config_dir, &settings)).await;
     }
 
-    let remote = upstream::fetch().await;
-
-    let config_dir = state.paths.config_dir.clone();
-    blocking(move || {
-        let next = upstream::record(&upstream::path_in(&config_dir), stored, remote);
-        Ok(upstream::view(&next))
+    let (active_version, active_game) = blocking({
+        let config = config_dir.clone();
+        move || {
+            let database = Database::load_active(&config);
+            Ok((database.version(), database.source().game_version.clone()))
+        }
     })
-    .await
+    .await?;
+
+    match db_update::fetch_manifest().await {
+        Ok(manifest) => {
+            blocking({
+                let path = stored_path.clone();
+                let manifest = manifest.clone();
+                move || Ok(db_update::record_check(&path, stored, Ok(manifest)))
+            })
+            .await?;
+
+            if !manual
+                && settings.fixer_auto_update
+                && db_update::is_upgrade(&manifest, active_version, &active_game)
+            {
+                install_verified(&config_dir, manifest).await?;
+            }
+        }
+        Err(error) => {
+            blocking(move || Ok(db_update::record_check(&stored_path, stored, Err(error)))).await?;
+        }
+    }
+
+    blocking(move || status_now(&config_dir, &settings)).await
+}
+
+/// Download, verify, stage and activate the published database.
+///
+/// This is the **Update fixer database** button: always available, even when
+/// automatic checks are disabled. It never installs an older or equal version.
+#[tauri::command]
+pub async fn fixer_database_update(state: State<'_, AppState>) -> AppResult<FixerDatabaseStatus> {
+    let config_dir = state.paths.config_dir.clone();
+    let settings = settings_snapshot(&state)?;
+    let _guard = state.database_lock.lock().await;
+
+    let stored_path = db_update::state_path_in(&config_dir);
+    let (active_version, active_game) = blocking({
+        let config = config_dir.clone();
+        move || {
+            let database = Database::load_active(&config);
+            Ok((database.version(), database.source().game_version.clone()))
+        }
+    })
+    .await?;
+
+    let manifest = match db_update::fetch_manifest().await {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            let stored = blocking({
+                let path = stored_path.clone();
+                move || Ok(db_update::load_state(&path))
+            })
+            .await?;
+            blocking(move || Ok(db_update::record_check(&stored_path, stored, Err(error)))).await?;
+            return blocking(move || status_now(&config_dir, &settings)).await;
+        }
+    };
+
+    let stored = blocking({
+        let path = stored_path.clone();
+        let manifest = manifest.clone();
+        move || Ok(db_update::record_check(&path, db_update::load_state(&path), Ok(manifest)))
+    })
+    .await?;
+    let _ = stored;
+
+    if !db_update::is_upgrade(&manifest, active_version, &active_game) {
+        log::info!(
+            "Fixer database v{} is not newer than the active v{active_version}; nothing to install",
+            manifest.database_version
+        );
+        return blocking(move || status_now(&config_dir, &settings)).await;
+    }
+
+    install_verified(&config_dir, manifest).await?;
+    blocking(move || status_now(&config_dir, &settings)).await
+}
+
+/// Download, verify, stage, back up and activate one manifest. Records both
+/// success and failure in the state file; never returns a DB error just because
+/// an update failed.
+async fn install_verified(
+    config_dir: &Path,
+    manifest: db_update::Manifest,
+) -> AppResult<()> {
+    let config = config_dir.to_path_buf();
+    let version = manifest.database_version;
+
+    match db_update::download_verified(&manifest).await {
+        Ok(bytes) => {
+            let activated = blocking({
+                let config = config.clone();
+                move || Ok(db_update::activate(&config, &bytes, version))
+            })
+            .await?;
+
+            let state_path = db_update::state_path_in(&config);
+            blocking(move || {
+                match activated {
+                    Ok(()) => {
+                        let state = db_update::load_state(&state_path);
+                        db_update::record_installed(&state_path, state, version);
+                    }
+                    Err(error) => {
+                        let state = db_update::load_state(&state_path);
+                        db_update::record_install_error(&state_path, state, error);
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        Err(error) => {
+            let state_path = db_update::state_path_in(&config);
+            blocking(move || {
+                let state = db_update::load_state(&state_path);
+                db_update::record_install_error(&state_path, state, error);
+                Ok(())
+            })
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+fn settings_snapshot(state: &State<'_, AppState>) -> AppResult<Settings> {
+    state
+        .settings
+        .read()
+        .map_err(|_| AppError::StateLock)
+        .map(|settings| settings.clone())
+}
+
+fn status_now(config_dir: &Path, settings: &Settings) -> AppResult<FixerDatabaseStatus> {
+    let database = Database::load_active(config_dir);
+    let state = db_update::load_state(&db_update::state_path_in(config_dir));
+    Ok(db_update::view(&database, &state, settings))
 }
 
 async fn blocking<T, F>(work: F) -> AppResult<T>

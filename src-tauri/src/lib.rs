@@ -125,8 +125,9 @@ pub fn run() {
             fixer::commands::fixer_undo,
             fixer::commands::fixer_state,
             fixer::commands::fixer_ignore,
-            fixer::commands::fixer_upstream_status,
-            fixer::commands::fixer_upstream_check,
+            fixer::commands::fixer_database_status,
+            fixer::commands::fixer_database_check,
+            fixer::commands::fixer_database_update,
             updater::check_app_update,
             updater::install_app_update,
         ]);
