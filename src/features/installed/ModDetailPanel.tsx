@@ -35,6 +35,7 @@ import { KeyCapture } from "@/features/hotkeys/KeyCapture";
 import { ModelViewer } from "@/features/preview/ModelViewer";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { compareModCategories } from "@/lib/modCategoryOrder";
 import { toUserMessage } from "@/lib/errors";
 import { formatBytes, formatIsoDate } from "@/lib/format";
 import { useHotkeysStore } from "@/store/hotkeys";
@@ -191,7 +192,7 @@ export function ModDetailPanel({
       const value = item.character.trim();
       if (value && value !== "Uncategorized") seen.add(value);
     }
-    return [...seen].sort((a, b) => a.localeCompare(b));
+    return [...seen].sort(compareModCategories);
   }, [allMods]);
 
   const gameBananaId = mod.metadata?.gameBananaModId ?? null;

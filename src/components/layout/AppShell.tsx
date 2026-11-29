@@ -27,6 +27,7 @@ import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
 import { ToastViewport } from "@/components/ui/Toast";
 import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { cn } from "@/lib/cn";
+import { compareModCategories } from "@/lib/modCategoryOrder";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
@@ -103,11 +104,7 @@ export function AppShell() {
 
     return [...counts.entries()]
       .map(([character, count]) => ({ character, count }))
-      .sort((a, b) => {
-        if (a.character === "Uncategorized") return 1;
-        if (b.character === "Uncategorized") return -1;
-        return a.character.localeCompare(b.character);
-      });
+      .sort((a, b) => compareModCategories(a.character, b.character));
   }, [mods]);
 
   const [characterFilter, setCharacterFilter] = useState("");
