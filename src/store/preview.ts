@@ -104,6 +104,14 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     setToggle: async (name, value) => {
       const folder = get().modFolder;
       if (!folder) return;
+
+      // The active value is not a change. Compare against the effective value
+      // (an override, else the preview's in-game value) so a stale control
+      // cannot dirty the store or trigger a rebuild/save for a non-change.
+      const toggle = get().preview?.toggles.find((entry) => entry.name === name);
+      const current = get().toggleValues[name] ?? toggle?.value;
+      if (current === value) return;
+
       await build(folder, { ...get().toggleValues, [name]: value }, true);
     },
 

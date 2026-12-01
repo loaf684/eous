@@ -68,7 +68,7 @@ function hotkeyKey(hotkey: ModHotkey): string {
  * The option buttons for one preview toggle. Kept apart from the label so the
  * compact strip and the many-toggle grid can lay them out differently.
  */
-function ToggleOptions({
+export function ToggleOptions({
   toggle,
   selected,
   busy,
@@ -87,24 +87,31 @@ function ToggleOptions({
 
   return (
     <div className="inline-flex shrink-0 rounded-full border border-ink-700 bg-ink-950/40 p-0.5">
-      {toggle.options.map((option) => (
-        <button
-          key={option}
-          type="button"
-          disabled={busy}
-          onClick={() => onSelect(option)}
-          aria-pressed={selected === option}
-          aria-label={`${toggle.label}: ${option}`}
-          className={cn(
-            "rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-40",
-            selected === option
-              ? "bg-acid-400/15 text-acid-300"
-              : "text-zinc-500 hover:text-zinc-200",
-          )}
-        >
-          {binary ? (option === "1" ? "On" : "Off") : option}
-        </button>
-      ))}
+      {toggle.options.map((option) => {
+        const active = selected === option;
+
+        return (
+          <button
+            key={option}
+            type="button"
+            disabled={busy}
+            // Choosing the value already in effect is not a change: no state
+            // update, no preview rebuild, no dirty flag, no save attempt.
+            onClick={active ? undefined : () => onSelect(option)}
+            aria-pressed={active}
+            aria-label={`${toggle.label}: ${option}`}
+            title={active ? "Already selected" : undefined}
+            className={cn(
+              "rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-40",
+              active
+                ? "cursor-default bg-acid-400/15 text-acid-300"
+                : "text-zinc-500 hover:text-zinc-200",
+            )}
+          >
+            {binary ? (option === "1" ? "On" : "Off") : option}
+          </button>
+        );
+      })}
     </div>
   );
 }
