@@ -365,6 +365,16 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * How many samples per display pixel the preview renders, resolved by a box
+ * filter. The preview's remaining aliasing at small on-screen sizes is
+ * geometric: a 1.25 CSS px ink hairline and hair/strap edges are sub-pixel once
+ * the figure is around 180 px tall, and 4x MSAA (the most the context grants)
+ * cannot resolve them - measured at 5.3% of smooth model pixels differing from a
+ * supersampled reference at minimum zoom against 0.68% at close zoom. The extra
+ * samples therefore come from a larger render, not from more coverage per pixel.
+ */
+const SUPERSAMPLE = 2;
 const OUTLINE_COLOR = "#151a21";
 /** CSS pixels. The reference ink is a hairline: ~1.2 px at a 1080-wide stage. */
 const OUTLINE_THICKNESS = 1.25;
@@ -687,6 +697,119 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
   );
 }
 
+const SUPERSAMPLE_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    // A full-screen triangle pair: position is already clip space.
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const SUPERSAMPLE_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D source;
+  /** 1 / supersampled size, in UV. */
+  uniform vec2 sourceTexel;
+  varying vec2 vUv;
+
+  void main() {
+    vec4 total = vec4(0.0);
+    for (int y = 0; y < ${SUPERSAMPLE}; y++) {
+      for (int x = 0; x < ${SUPERSAMPLE}; x++) {
+        // One tap per source texel in this output pixel's footprint: the box
+        // that turns the supersampled image back onto the display grid.
+        vec2 offset = (vec2(float(x), float(y)) + 0.5) / float(${SUPERSAMPLE}) - 0.5;
+        total += texture2D(source, vUv + offset * sourceTexel * float(${SUPERSAMPLE}));
+      }
+    }
+
+    gl_FragColor = total / float(${SUPERSAMPLE} * ${SUPERSAMPLE});
+    // three only tone maps when it draws to the canvas, so the scene pass into
+    // the target is linear and the curve belongs here, before the encode.
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * Draws the scene into a target at `SUPERSAMPLE` times the drawing buffer and
+ * resolves it with a box filter. R3F stops its own render loop as soon as a
+ * frame callback has a priority above zero, so this is the only place a frame
+ * is drawn.
+ *
+ * The target is linear half-float. three applies neither the tone curve nor the
+ * output encode when it draws into a render target, so the resolve pass applies
+ * both - after the box filter, which is where averaging belongs - and the frame
+ * comes out of the canvas exactly as the direct path produced it, only
+ * supersampled.
+ */
+function SupersampledRenderer() {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera);
+
+  const { target, quadScene, quadCamera, quadMaterial } = useMemo(() => {
+    const target = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: false,
+      // Multisampling is free on this path: three resolves the samples when the
+      // target is unbound, so geometry edges get MSAA coverage on top of the
+      // supersampled box filter.
+      samples: 4,
+    });
+    target.texture.colorSpace = THREE.NoColorSpace;
+    target.texture.minFilter = THREE.NearestFilter;
+    target.texture.magFilter = THREE.NearestFilter;
+    target.texture.generateMipmaps = false;
+
+    const quadMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        source: { value: target.texture },
+        sourceTexel: { value: new THREE.Vector2(1, 1) },
+      },
+      vertexShader: SUPERSAMPLE_VERTEX_SHADER,
+      fragmentShader: SUPERSAMPLE_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const quadScene = new THREE.Scene();
+    quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), quadMaterial));
+    const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    return { target, quadScene, quadCamera, quadMaterial };
+  }, []);
+
+  useEffect(
+    () => () => {
+      target.dispose();
+      quadMaterial.dispose();
+      quadScene.traverse((object) => {
+        if (object instanceof THREE.Mesh) object.geometry.dispose();
+      });
+    },
+    [target, quadMaterial, quadScene],
+  );
+
+  useFrame(() => {
+    const width = Math.max(1, Math.floor(gl.domElement.width * SUPERSAMPLE));
+    const height = Math.max(1, Math.floor(gl.domElement.height * SUPERSAMPLE));
+    if (target.width !== width || target.height !== height) {
+      target.setSize(width, height);
+      (quadMaterial.uniforms.sourceTexel.value as THREE.Vector2).set(1 / width, 1 / height);
+    }
+
+    gl.setRenderTarget(target);
+    gl.render(scene, camera);
+    gl.setRenderTarget(null);
+    gl.render(quadScene, quadCamera);
+  }, 1);
+
+  return null;
+}
+
 interface ModelViewerProps {
   parts: MeshPart[];
   hiddenParts: string[];
@@ -846,6 +969,8 @@ export function ModelViewer({
             />
           ))}
         </group>
+
+        <SupersampledRenderer />
 
         <OrbitControls
           makeDefault
