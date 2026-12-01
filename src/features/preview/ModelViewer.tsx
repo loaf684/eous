@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
@@ -375,6 +375,18 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
  * samples therefore come from a larger render, not from more coverage per pixel.
  */
 const SUPERSAMPLE = 2;
+/** Vertical field of view of the preview camera, in degrees. */
+const CAMERA_FOV = 38;
+/**
+ * The smallest the character may get on screen. Below this the model's own
+ * features are sub-pixel - at ~200 px tall the ink hairline and the hair strands
+ * are one to two pixels wide and no sampler resolves them - which is the noise
+ * the owner reported when zooming out. The limit is whichever is larger: an
+ * absolute height, or a share of the stage, so a tall window still frames a
+ * character large enough to read.
+ */
+const MIN_ZOOM_MODEL_PX = 320;
+const MIN_ZOOM_STAGE_SHARE = 0.4;
 const OUTLINE_COLOR = "#151a21";
 /** CSS pixels. The reference ink is a hairline: ~1.2 px at a 1080-wide stage. */
 const OUTLINE_THICKNESS = 1.25;
@@ -757,7 +769,7 @@ function SupersampledRenderer() {
       // Multisampling is free on this path: three resolves the samples when the
       // target is unbound, so geometry edges get MSAA coverage on top of the
       // supersampled box filter.
-      samples: 4,
+      samples: 2,
     });
     target.texture.colorSpace = THREE.NoColorSpace;
     target.texture.minFilter = THREE.NearestFilter;
@@ -885,6 +897,43 @@ export function ModelViewer({
 
   const { center, radius } = bounds;
 
+  // The stage's height in CSS pixels, tracked so the zoom limit follows a
+  // window resize and the docked/expanded switch instead of being frozen at the
+  // size the preview happened to mount with.
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [stageHeight, setStageHeight] = useState(0);
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+
+    setStageHeight(node.clientHeight);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) setStageHeight(entry.contentRect.height);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // Distance at which the character would shrink to the smallest allowed
+  // on-screen height: a perspective camera projects a world height h to
+  // h * stageHeight / (2 * d * tan(fov / 2)) pixels, so solving for the target
+  // height gives the cap. The world height is the extent on the up axis, after
+  // the orientation group has put that axis on world Y.
+  const modelHeight = upAxis === "y" ? bounds.size.y : bounds.size.z;
+  const framedDistance = radius * Math.hypot(1, 0.12);
+  const zoomOutLimit = useMemo(() => {
+    if (stageHeight <= 0 || modelHeight <= 0) return radius * 12;
+    const smallest = Math.max(MIN_ZOOM_MODEL_PX, stageHeight * MIN_ZOOM_STAGE_SHARE);
+    const distance =
+      (modelHeight * stageHeight) /
+      (2 * Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)) * smallest);
+    // Never limit inside the distance the preview frames at: a model whose
+    // bounding sphere is much larger than its height would otherwise be pushed
+    // closer than the camera starts, which would snap on the first update.
+    return Math.max(framedDistance, distance);
+  }, [framedDistance, modelHeight, radius, stageHeight]);
+
   // One rig for the whole canvas. The three world-space aims are shared by
   // every part's material and rewritten in place each frame, so following the
   // camera costs three quaternion rotations rather than a per-material walk.
@@ -919,6 +968,7 @@ export function ModelViewer({
 
   return (
     <div
+      ref={containerRef}
       className={cn(
         // Studio backdrop, matched to the reference renders: neutral slate
         // pool behind the character, falling to near-black with a soft vignette.
@@ -936,7 +986,7 @@ export function ModelViewer({
         gl={{ antialias: true, alpha: true }}
         camera={{
           position: [0, radius * 0.12, radius * 3.0],
-          fov: 38,
+          fov: CAMERA_FOV,
           near: Math.max(radius / 1000, 0.001),
           far: Math.max(radius * 60, 10),
         }}
@@ -978,7 +1028,7 @@ export function ModelViewer({
           dampingFactor={0.08}
           target={[0, 0, 0]}
           minDistance={radius * 0.35}
-          maxDistance={radius * 12}
+          maxDistance={zoomOutLimit}
         />
       </Canvas>
     </div>
