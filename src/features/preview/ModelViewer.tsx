@@ -100,19 +100,142 @@ function sanitizeIndices(indices: Uint32Array, vertexCount: number): Uint32Array
 }
 
 /**
- * Ink contour. A back-face shell pushed out along the vertex normals: the model
- * gains the game's thin outline without a second post-processing pass, and the
- * mesh itself is untouched.
- *
- * The push happens in clip space, so `thickness` is a hairline of CSS pixels
- * rather than a world-space shell that would swamp a small prop and vanish on a
- * large one.
+ * How the preview should read. `ingame` is the reference-matched cel look;
+ * `diffuse` is the unlit base colour (for checking a texture), `outline` is
+ * that same flat pass with ink around it, and `wire` is the part topology.
  */
-const OUTLINE_COLOR = "#2a3346";
-const OUTLINE_OPACITY = 0.85;
-const OUTLINE_THICKNESS = 1.6;
-/** Matches the surface's `alphaTest` for cutout parts (hair, lace). */
+export type PreviewMode = "ingame" | "diffuse" | "outline" | "wire";
+
+/**
+ * One light rig for the preview, evaluated in the fragment shader instead of
+ * three's light loop: the game's cel boundary is a hard terminator with a thin
+ * soft edge, which a PBR light sum cannot express. Directions are world-space
+ * and stay fixed while the camera orbits, like studio lights.
+ */
+const LIGHTING = {
+  key: {
+    // Upper left and fairly grazing. A light straight down the camera axis
+    // lights every visible face equally and is what reads as "flat"; the
+    // reference renders keep the left half of the body a step brighter.
+    direction: new THREE.Vector3(-0.72, 0.6, 0.55).normalize(),
+    color: new THREE.Color("#f6f1ea"),
+    strength: 0.98,
+  },
+  fill: {
+    // Cool, low, from the right: lifts the shadow side without flattening it.
+    direction: new THREE.Vector3(0.78, -0.08, 0.5).normalize(),
+    color: new THREE.Color("#93aacd"),
+    strength: 0.22,
+  },
+  rim: {
+    // Behind and above the right shoulder: the reference's cool silhouette
+    // edge on hair and dark cloth.
+    direction: new THREE.Vector3(0.62, 0.5, -0.68).normalize(),
+    color: new THREE.Color("#cfe2ff"),
+    strength: 1.0,
+  },
+} as const;
+
+/**
+ * Cel ramp. A crisp terminator a hair either side of zero, plus a second,
+ * much softer band higher up so metal and skin do not read as two flat copies
+ * of the same colour. Shadow floor keeps black cloth from turning into a hole.
+ */
+const TOON_RAMP = /* glsl */ `
+  float toonRamp(float ndl) {
+    float shadow = smoothstep(-0.07, 0.07, ndl);
+    float light = smoothstep(0.42, 0.58, ndl);
+    return 0.42 + 0.32 * shadow + 0.22 * light;
+  }
+`;
+
+const TOON_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vViewOffset;
+
+  void main() {
+    vUv = uv;
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    // The preview group only rotates and translates, so the model matrix is
+    // safe to use for normals; no non-uniform scale is ever applied.
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    vViewOffset = cameraPosition - world.xyz;
+    gl_Position = projectionMatrix * viewMatrix * world;
+  }
+`;
+
+const TOON_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D map;
+  uniform float useMap;
+  uniform float alphaTest;
+  uniform vec3 baseColor;
+  uniform vec3 keyDirection;
+  uniform vec3 keyColor;
+  uniform float keyStrength;
+  uniform vec3 fillDirection;
+  uniform vec3 fillColor;
+  uniform float fillStrength;
+  uniform vec3 rimDirection;
+  uniform vec3 rimColor;
+  uniform float rimStrength;
+  uniform float specular;
+
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vViewOffset;
+
+  ${TOON_RAMP}
+
+  void main() {
+    vec4 texel = useMap > 0.5 ? texture2D(map, vUv) : vec4(baseColor, 1.0);
+    // Masks on hair, lace and leaves are binary in the game's shader; a cutout
+    // test reproduces them without sorting transparent cards.
+    if (useMap > 0.5 && texel.a < alphaTest) discard;
+
+    vec3 albedo = texel.rgb;
+    // ZZZ meshes are rendered double sided and are not consistently wound;
+    // flipping the normal on back faces keeps the lit side lit.
+    vec3 normal = normalize(vWorldNormal);
+    if (!gl_FrontFacing) normal = -normal;
+    vec3 viewDir = normalize(vViewOffset);
+
+    float ndlKey = dot(normal, keyDirection);
+    float key = toonRamp(ndlKey) * keyStrength;
+
+    // Fill and rim are deliberately un-stepped: a second hard terminator is
+    // what makes naive toon shaders look plastic.
+    float fill = smoothstep(-0.25, 0.55, dot(normal, fillDirection)) * fillStrength;
+    float fresnel = 1.0 - clamp(dot(normal, viewDir), 0.0, 1.0);
+    float rimFacing = smoothstep(-0.1, 0.6, dot(normal, rimDirection));
+    float rim = pow(fresnel, 2.6) * mix(0.35, 1.0, rimFacing) * rimStrength;
+
+    // One restrained highlight so metal trim catches the key without turning
+    // cloth or skin glossy.
+    vec3 halfway = normalize(keyDirection + viewDir);
+    float spec = pow(clamp(dot(normal, halfway), 0.0, 1.0), 48.0) * specular
+      * smoothstep(0.0, 0.35, ndlKey);
+
+    vec3 color = albedo * (keyColor * key + fillColor * fill)
+      + rimColor * rim
+      + keyColor * spec;
+
+    gl_FragColor = vec4(color, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const OUTLINE_COLOR = "#151a21";
+/** CSS pixels. The reference ink is a hairline: ~1.2 px at a 1080-wide stage. */
+const OUTLINE_THICKNESS = 1.25;
+/** Masked parts (hair, lace) drop the shell over transparent texels too. */
 const OUTLINE_ALPHA_TEST = 0.5;
+/** A part with no colour map is drawn in a neutral clay, as before. */
+const UNTEXTURED_COLOR = "#9aa3ad";
+/** Kept dark enough that a black outfit still separates from the backdrop. */
+const BACKDROP =
+  "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(120%_105%_at_34%_24%,#5a6165_0%,#454c50_30%,#2b3135_64%,#14181b_100%)]";
 
 const OUTLINE_VERTEX_SHADER = /* glsl */ `
   uniform float thickness;
@@ -142,7 +265,6 @@ const OUTLINE_VERTEX_SHADER = /* glsl */ `
 
 const OUTLINE_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 color;
-  uniform float opacity;
   uniform sampler2D map;
   uniform float hasMap;
   uniform float alphaTest;
@@ -153,7 +275,7 @@ const OUTLINE_FRAGMENT_SHADER = /* glsl */ `
     // outline would trace every hair card's quad instead of the hair.
     if (hasMap > 0.5 && texture2D(map, vUv).a < alphaTest) discard;
 
-    gl_FragColor = vec4(color, opacity);
+    gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -185,7 +307,6 @@ function PartOutline({
         // Only the shell's far side is drawn, which is what turns the offset
         // copy into a rim instead of a silhouette around the whole model.
         side: THREE.BackSide,
-        transparent: true,
         // Coplanar shells (a flat card facing the camera) must not fight the
         // surface for the same depth, and the rim of one part should never
         // occlude the rim of the next.
@@ -200,7 +321,6 @@ function PartOutline({
         polygonOffsetUnits: 1,
         uniforms: {
           color: { value: new THREE.Color(OUTLINE_COLOR) },
-          opacity: { value: OUTLINE_OPACITY },
           thickness: { value: OUTLINE_THICKNESS },
           resolution: { value: new THREE.Vector2(1, 1) },
           map: { value: null },
@@ -247,15 +367,16 @@ function framingParts(parts: MeshPart[]): MeshPart[] {
 interface PartMeshProps {
   part: MeshPart;
   visible: boolean;
-  wireframe: boolean;
-  /** The caller turns this off in wireframe mode: a filled shell hides the wires. */
-  outline: boolean;
+  mode: PreviewMode;
+  /** Inked silhouette, already decided by the mode and the panel switch. */
+  ink: boolean;
 }
 
-function PartMesh({ part, visible, wireframe, outline }: PartMeshProps) {
+function PartMesh({ part, visible, mode, ink }: PartMeshProps) {
   // Rust leaves `uvs` empty when no texcoord buffer matched the mesh; mapping
   // the texture anyway would paint the whole part with a single texel.
   const hasUvs = part.uvs.length > 0;
+  const maxAnisotropy = useThree((state) => state.gl.capabilities.getMaxAnisotropy());
 
   const geometry = useMemo(() => {
     const built = new THREE.BufferGeometry();
@@ -271,7 +392,7 @@ function PartMesh({ part, visible, wireframe, outline }: PartMeshProps) {
       built.computeVertexNormals();
     }
 
-    if (part.uvs) {
+    if (part.uvs.length > 0) {
       const uvs = decodeFloat32(part.uvs);
       if (uvs.length === part.vertexCount * 2) {
         built.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
@@ -292,10 +413,11 @@ function PartMesh({ part, visible, wireframe, outline }: PartMeshProps) {
     if (!part.texture) return null;
 
     const loaded = new THREE.TextureLoader().load(part.texture);
+    // The PNG is sRGB albedo; the material samples it as linear.
     loaded.colorSpace = THREE.SRGBColorSpace;
     // D3D textures and 3DMigoto UVs both use a top-left origin.
     loaded.flipY = false;
-    loaded.anisotropy = 4;
+    loaded.anisotropy = maxAnisotropy;
     // Game shaders sample with wrap addressing: hair, cloth and scales use UVs
     // that tile outside 0..1. Three's default clamp would smear the last texel
     // across those triangles, which reads as bright edge streaks.
@@ -303,35 +425,75 @@ function PartMesh({ part, visible, wireframe, outline }: PartMeshProps) {
     loaded.wrapT = THREE.RepeatWrapping;
 
     return loaded;
-  }, [part.texture]);
+  }, [part.texture, maxAnisotropy]);
 
   useEffect(() => () => texture?.dispose(), [texture]);
 
+  const usesMap = hasUvs && texture !== null;
+  const alphaTest = part.hasAlpha && usesMap ? 0.5 : 0;
+
+  const material = useMemo(() => {
+    if (mode === "wire") {
+      // A wireframe cannot sample the albedo: three draws raw triangle edges,
+      // so the wires are a light line on the dark backdrop rather than the
+      // texture's colours. The ink shell is skipped in this mode (it would
+      // cover the gaps between the wires).
+      return new THREE.MeshBasicMaterial({
+        color: "#c8d2dc",
+        wireframe: true,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+    }
+
+    if (mode === "diffuse" || mode === "outline") {
+      // Unlit: the raw albedo, no ramp or rim, for checking what the mod ships.
+      return new THREE.MeshBasicMaterial({
+        map: usesMap ? texture ?? undefined : undefined,
+        color: usesMap ? "#ffffff" : UNTEXTURED_COLOR,
+        alphaTest,
+        side: THREE.DoubleSide,
+        // Display the texture as authored instead of re-exposing it.
+        toneMapped: false,
+      });
+    }
+
+    return new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      uniforms: {
+        map: { value: usesMap ? texture : null },
+        useMap: { value: usesMap ? 1 : 0 },
+        alphaTest: { value: alphaTest },
+        baseColor: { value: new THREE.Color(UNTEXTURED_COLOR) },
+        keyDirection: { value: LIGHTING.key.direction },
+        keyColor: { value: LIGHTING.key.color },
+        keyStrength: { value: LIGHTING.key.strength },
+        fillDirection: { value: LIGHTING.fill.direction },
+        fillColor: { value: LIGHTING.fill.color },
+        fillStrength: { value: LIGHTING.fill.strength },
+        rimDirection: { value: LIGHTING.rim.direction },
+        rimColor: { value: LIGHTING.rim.color },
+        rimStrength: { value: LIGHTING.rim.strength },
+        // Restrained: cloth and skin stay matte, only highlights catch.
+        specular: { value: 0.12 },
+      },
+      vertexShader: TOON_VERTEX_SHADER,
+      fragmentShader: TOON_FRAGMENT_SHADER,
+    });
+  }, [mode, texture, usesMap, alphaTest]);
+
+  useEffect(() => () => material.dispose(), [material]);
+
   return (
-    <mesh geometry={geometry} visible={visible}>
-      <meshStandardMaterial
-        map={hasUvs ? texture ?? undefined : undefined}
-        // With a diffuse texture the base colour stays white so the map's own
-        // colours are shown unmodified. A part with no colour map is drawn in a
-        // clearly darker neutral grey: bright clay used to read as a failed
-        // texture load, and the panel now names the count instead.
-        color={hasUvs && texture ? "#ffffff" : "#aeb5c0"}
-        roughness={0.68}
-        metalness={0.03}
-        wireframe={wireframe}
-        // ZZZ hair, leaves and cloth are drawn with a masked shader. Alpha
-        // testing reproduces the cutout; without it those cards render opaque
-        // and read as overlapping geometry. Opaque textures keep alphaTest 0.
-        alphaTest={part.hasAlpha && hasUvs ? 0.5 : 0}
-        // ZZZ meshes are not consistently wound, so render both faces.
-        side={THREE.DoubleSide}
-      />
-      {outline ? (
+    <mesh geometry={geometry} material={material} visible={visible}>
+      {ink ? (
         <PartOutline
           geometry={geometry}
           visible={visible}
-          map={hasUvs ? texture : null}
-          hasMap={hasUvs && texture !== null}
+          map={usesMap ? texture : null}
+          hasMap={usesMap}
           alphaTest={OUTLINE_ALPHA_TEST}
         />
       ) : null}
@@ -342,8 +504,14 @@ function PartMesh({ part, visible, wireframe, outline }: PartMeshProps) {
 interface ModelViewerProps {
   parts: MeshPart[];
   hiddenParts: string[];
+  /** Legacy switches, kept for callers that predate the view-mode picker. */
   wireframe: boolean;
   outline: boolean;
+  /**
+   * The render mode. Omitted means the legacy `wireframe`/`outline` switches
+   * still decide the pass; the panel can pass a mode once its picker exists.
+   */
+  mode?: PreviewMode;
   /**
    * Identity of the mod being shown. Framing (centre, radius, up axis) is
    * computed once per mod: a toggle rebuild swaps the geometry but must not
@@ -381,6 +549,7 @@ export function ModelViewer({
   hiddenParts,
   wireframe,
   outline,
+  mode,
   frameKey,
   className,
 }: ModelViewerProps) {
@@ -412,20 +581,29 @@ export function ModelViewer({
       ? { rotation: [0, 0, 0] as [number, number, number], position: [-center.x, -center.y, -center.z] as [number, number, number] }
       : { rotation: [-Math.PI / 2, 0, 0] as [number, number, number], position: [-center.x, -center.z, center.y] as [number, number, number] };
 
+  const activeMode: PreviewMode =
+    mode ?? (wireframe ? "wire" : "ingame");
+
   // Wireframe draws the surface as edges only, so it writes depth along those
   // edges and nowhere else. The back-face shell is a *filled* surface: with the
   // outline on, everything between the wires is covered by near-opaque ink and
   // the model reads as a solid silhouette. Skip the shell in wireframe mode so
   // the wires stay see-through; the `outline` preference itself is untouched.
-  const showOutline = outline && !wireframe;
+  //
+  // The panel's Outline switch still gates ink in the reference-matched mode;
+  // the explicit `outline` mode always inks.
+  const ink =
+    activeMode === "outline" ||
+    (activeMode === "ingame" && outline);
 
   return (
     <div
       className={cn(
-        // Studio backdrop: a soft slate pool behind the character falling away
-        // to near-black at the edges. Neutral enough not to tint the textures,
-        // light enough that black hair and dark cloth still read as shapes.
-        "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(120%_90%_at_50%_35%,#39434f_0%,#232b36_45%,#12161d_100%)]",
+        // Studio backdrop, matched to the reference renders: neutral slate
+        // pool behind the character, falling to near-black with a soft vignette.
+        // Neutral enough not to tint the textures, light enough that black hair
+        // and dark cloth still read as shapes.
+        BACKDROP,
         className,
       )}
     >
@@ -443,28 +621,17 @@ export function ModelViewer({
         }}
         onCreated={({ gl }) => {
           gl.outputColorSpace = THREE.SRGBColorSpace;
-          gl.toneMapping = THREE.ACESFilmicToneMapping;
-          // Texture maps now render at full albedo (no grey tint), so the
-          // exposure is pulled back to keep the same overall brightness and
-          // stop bright cloth/hair from clipping to white.
-          gl.toneMappingExposure = 0.72;
+          // Neutral keeps saturated cloth (reds, pinks) from bleaching out the
+          // way ACES does; the cel ramp already sets the contrast.
+          gl.toneMapping = THREE.NeutralToneMapping;
+          // 0.85 keeps lit cloth near the reference's highlight level (the
+          // white bodice peaks around 0.8 sRGB, specular just under 0.95)
+          // instead of clipping, and leaves the rim room to read against a
+          // bright surface.
+          gl.toneMappingExposure = 0.85;
         }}
       >
         <CameraRig frameKey={frameKey} radius={radius} />
-        <ambientLight intensity={1.05} />
-        <hemisphereLight args={["#cfe4ff", "#1a1d26", 1.15]} />
-        <directionalLight
-          position={[radius * 4, radius * 6, radius * 3]}
-          intensity={2.6}
-        />
-        <directionalLight
-          position={[-radius * 5, radius * 2, -radius * 3]}
-          intensity={1.1}
-        />
-        <directionalLight
-          position={[0, -radius * 4, radius * 2]}
-          intensity={0.55}
-        />
 
         {/* World = T · R · local; the translation moves the rotated centre to
             the origin so orbiting stays centred on the character. */}
@@ -474,8 +641,8 @@ export function ModelViewer({
               key={`${part.name}-${index}`}
               part={part}
               visible={!hiddenParts.includes(part.name)}
-              wireframe={wireframe}
-              outline={showOutline}
+              mode={activeMode}
+              ink={ink}
             />
           ))}
         </group>

@@ -417,10 +417,28 @@ archive.
   rehydrated into typed arrays, so a 50k-vertex mesh stays around 600 KB rather
   than megabytes of JSON numbers.
 - Viewer: embedded in the mod detail panel behind an **Image / 3D** tab, with
-  orbit / zoom / pan, ambient + hemisphere + key/fill lights, an ink outline,
-  wireframe toggle, per-component visibility, an expand control that fills the
+  orbit / zoom / pan, per-component visibility, an expand control that fills the
   window with the stage (Escape or the restore button docks it back), and
   automatic camera framing from the mesh bounds.
+- **Shading**: the surface pass is a cel/toon shader written for the viewer, not
+  a PBR light sum: a three-step ramp with a narrow soft terminator (a hard
+  boundary with a thin anti-aliased edge, like the game), a cool rim on the
+  silhouette, a restrained specular for metal trim, and per-part diffuse with
+  alpha-tested cut-outs (hair, lace). The rig is a three-light studio — warm key
+  from the upper left, cool fill from the right, cool rim from behind — and
+  `NeutralToneMapping` keeps saturated cloth from bleaching the way ACES does.
+  Normals flip on back faces because mod meshes are not consistently wound.
+  - View modes on the renderer: **In-Game** (the cel look), **3D Diffuse** (unlit
+    albedo, no ink — for checking what the mod ships), **Outline** (the flat
+    pass with ink), **Wire** (triangle edges). The panel's existing Outline and
+    Wire switches drive In-Game/Outline/Wire today, and a `mode` prop overrides
+    them when the picker lands.
+  - Ink is a back-face shell pushed in clip space, so its thickness is a
+    constant number of CSS pixels at any zoom or window size; cut-out parts drop
+    the shell over transparent texels so hair cards are not traced.
+  - The backdrop is a neutral CSS gradient with a soft vignette, so the canvas
+    stays transparent (no full-screen clear) and dark hair still separates from
+    it.
 - **Toggle controls**: the viewer lists the mod's `$variable` toggles that can
   change the rendered mesh and lets you switch them (e.g. show/hide a part)
   without editing the INI. A variable is offered only when a `[Key*]` section
