@@ -421,14 +421,15 @@ archive.
   window with the stage (Escape or the restore button docks it back), and
   automatic camera framing from the mesh bounds.
 - **Shading**: the surface pass is a viewer-owned shader, not a PBR light sum:
-  one wide, smooth key ramp (`0.58 + 0.44 * smoothstep(-0.62, 0.62, ndl)`, a
-  1.24-wide window on `normal · light`, 1.8:1 bright-to-shadow), a cool fill
+  one wide, smooth key ramp (`0.54 + 0.48 * smoothstep(-0.62, 0.62, ndl)`, a
+  1.24-wide window on `normal · light`, 1.89:1 bright-to-shadow), a cool fill
   from the right, a cool rim opposite the view, a low-contrast highlight for
   metal trim, and per-part diffuse with alpha-tested cut-outs (hair, lace). The
   ramp is smooth on purpose: the reference shades skin and cloth as a brightness
   gradient with no band edge, so there is no terminator line and no flat tone
-  plateau to read as "hard". The shadow floor (0.58) keeps the shadow side only
-  slightly darker than the lit side and dark cloth off black.
+  plateau to read as "hard". The shadow floor (0.54) keeps the shadow side only
+  slightly darker than the lit side, which is what gives skin its roundness, and
+  keeps dark cloth off black.
   The rim and the highlight **multiply the albedo** instead of being added to
   it. Added terms ignore what the surface is, so the old additive Fresnel glow
   lifted every silhouette — black cloth, hair, metal trim — towards white at the
@@ -438,6 +439,17 @@ archive.
   keeps a cool edge on skin and metal and leaves dark cloth dark, and the whole
   rig's sum stays under the tone mapper's white (no model pixel reaches 250 in
   any channel on the test mods).
+  Black leather needs one more thing, and it cannot be light: the neutral tone
+  map subtracts the darkest channel, which cancels a small fill on saturated
+  near-black material (+0.02 of linear light moved a stocking pixel by 1/255).
+  So the floor is raised *after* the curve instead — a gamma of
+  `1 - 0.18 * darkness * sky` on the mapped colour, where `darkness` is how dark
+  the albedo is and `sky` is the world-space up-facing term. It cannot clip a
+  highlight (1.0 is a fixed point), it moves a bright pixel by nothing at all,
+  and neither factor depends on the view, so it cannot bring the grazing-angle
+  halo back. Measured against the additive-fill build: boot and stocking leather
+  pixels gain 1.7x and 1.5x in standard deviation — the folds, seams and the
+  cylinder of a leg read again — while no pixel anywhere moves by 18/255 or more.
   The rig is a three-light studio — warm key from the upper left, cool fill from
   the right, cool rim from behind — and `NeutralToneMapping` keeps saturated
   cloth from bleaching the way ACES does. Its three aim directions are authored

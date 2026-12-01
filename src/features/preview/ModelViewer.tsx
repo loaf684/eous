@@ -130,17 +130,25 @@ const LIGHTING = {
     strength: 0.98,
   },
   fill: {
-    // Cool, low, from the viewer's right: lifts the shadow side so the shadow
-    // is only slightly darker than the lit side, the way the reference shades.
+    // Cool, low, from the viewer's right: lifts the shadow side so it keeps its
+    // colour instead of going flat, while the ramp still keeps it clearly
+    // darker than the lit side.
     direction: new THREE.Vector3(0.6123, -0.1045, 0.7837).normalize(),
     color: new THREE.Color("#93aacd"),
-    strength: 0.22,
+    strength: 0.26,
+  },
+  shadowLift: {
+    // Not a light: how far the crushed bottom of the tone curve is raised for
+    // near-black albedo (see the fragment shader). The gamma applied to the
+    // mapped colour is 1 - strength * darkness * sky * shape, so this is the
+    // most any pixel can be lifted, and a bright pixel is lifted by nothing.
+    strength: 0.18,
   },
   rim: {
     // Behind the far side and above the right shoulder: the reference's cool
     // silhouette edge on hair and skin survives every camera angle because the
     // rim is diametrically opposite the view. It multiplies the albedo (see the
-    // fragment shader) and is a fifth of the old strength, so it reads as an
+    // fragment shader) and is a fraction of the old strength, so it reads as an
     // edge on skin and metal instead of a white outline on everything.
     direction: new THREE.Vector3(0.4414, 0.4695, -0.7647).normalize(),
     color: new THREE.Color("#cfe2ff"),
@@ -164,14 +172,15 @@ interface LightRig {
  * Soft wrap ramp. One wide, gentle falloff across a 1.24-wide window on
  * normal·light, instead of a crisp terminator with a thin edge: the in-game
  * reference shades skin and cloth as a brightness gradient, with no band edge
- * and no outline of a shadow boundary to read as "hard". The range (0.58 shadow
- * to 1.02 lit) keeps the shadow side only a little darker than the lit side --
- * 1.8:1, where the cel ramp was 2.3:1 -- so form still reads and the shadow
- * never crushes to black.
+ * and no outline of a shadow boundary to read as "hard". The range (0.54 shadow
+ * to 1.02 lit) is 1.89:1: enough shaping for skin to read round — the floor is
+ * down from 0.58 for exactly that — while the wide window keeps the shadow side
+ * a gradient rather than a step. The fill keeps the shadow side coloured instead
+ * of flat, and black cloth's remaining form comes from the shadow lift below.
  */
 const TOON_RAMP = /* glsl */ `
   float toonRamp(float ndl) {
-    return 0.58 + 0.44 * smoothstep(-0.62, 0.62, ndl);
+    return 0.54 + 0.48 * smoothstep(-0.62, 0.62, ndl);
   }
 `;
 
@@ -205,6 +214,7 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 rimDirection;
   uniform vec3 rimColor;
   uniform float rimStrength;
+  uniform float shadowLiftStrength;
   uniform float specular;
 
   varying vec2 vUv;
@@ -227,7 +237,8 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     vec3 viewDir = normalize(vViewOffset);
 
     float ndlKey = dot(normal, keyDirection);
-    float key = toonRamp(ndlKey) * keyStrength;
+    float ramp = toonRamp(ndlKey);
+    float key = ramp * keyStrength;
 
     // Fill and rim are deliberately un-stepped: a second hard terminator is
     // what makes naive toon shaders look plastic.
@@ -251,8 +262,30 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     vec3 color = albedo
       * (keyColor * key + fillColor * fill + rimColor * rim + keyColor * spec);
 
+    // Black leather and stockings have almost no albedo for the key to catch, so
+    // once the rim stopped adding its view-dependent lift their folds, seams
+    // and silhouette collapsed into one flat hole. The replacement cannot be
+    // additive light: the neutral tone map subtracts the darkest channel, which
+    // (measured) cancels a small fill on saturated near-black material -- +0.022
+    // of linear ambient moved a stocking pixel by 1/255. So the lift is applied
+    // after the curve, as a gamma that raises the crushed floor and leaves 1.0
+    // where it is (it cannot clip anything). Three factors gate it, none of them
+    // view-dependent, so the grazing-angle halo cannot come back through it:
+    //   darkness  how far the albedo is from white -> a bright pixel does not
+    //             move at all;
+    //   sky       the world-space normal, top-facing more than down-facing;
+    //   shape     the same key ramp as everything else, so lit leather lifts
+    //             more than shadowed leather and the shaping survives the lift.
+    // The gamma is clamped below 1 by construction, so this can only lift.
+    float albedoLuma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+    float darkWeight = pow(clamp(1.0 - albedoLuma, 0.0, 1.0), 2.0);
+    float sky = 0.60 + 0.40 * smoothstep(-0.25, 0.85, normal.y);
+    float shape = 0.55 + 0.45 * smoothstep(0.55, 1.0, ramp);
+    float shadowLift = 1.0 - shadowLiftStrength * (darkWeight * sky * shape);
+
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
+    gl_FragColor.rgb = pow(gl_FragColor.rgb, vec3(shadowLift));
     #include <colorspace_fragment>
   }
 `;
@@ -532,6 +565,9 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
         rimDirection: { value: rig.rim },
         rimColor: { value: LIGHTING.rim.color },
         rimStrength: { value: LIGHTING.rim.strength },
+        // No direction and no per-frame update: a floor only dark albedo can
+        // use, applied after the tone curve.
+        shadowLiftStrength: { value: LIGHTING.shadowLift.strength },
         // Restrained: cloth and skin stay matte, only metal catches a
         // low-contrast highlight that rides on the albedo.
         specular: { value: 0.09 },
