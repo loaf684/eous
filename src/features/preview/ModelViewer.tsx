@@ -365,25 +365,36 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-/**
- * How many samples per display pixel the preview renders, resolved by a box
- * filter. The preview's remaining aliasing at small on-screen sizes is
- * geometric: a 1.25 CSS px ink hairline and hair/strap edges are sub-pixel once
- * the figure is around 180 px tall, and 4x MSAA (the most the context grants)
- * cannot resolve them - measured at 5.3% of smooth model pixels differing from a
- * supersampled reference at minimum zoom against 0.68% at close zoom. The extra
- * samples therefore come from a larger render, not from more coverage per pixel.
- */
-const SUPERSAMPLE = 2;
 /** Vertical field of view of the preview camera, in degrees. */
 const CAMERA_FOV = 38;
 /**
- * The smallest the character may get on screen. Below this the model's own
- * features are sub-pixel - at ~200 px tall the ink hairline and the hair strands
- * are one to two pixels wide and no sampler resolves them - which is the noise
- * the owner reported when zooming out. The limit is whichever is larger: an
- * absolute height, or a share of the stage, so a tall window still frames a
- * character large enough to read.
+ * A stage at least this tall is the expanded preview. The docked stage is the
+ * panel's fixed 16:10 box, a few hundred pixels tall, while the expanded stage
+ * fills a window whose minimum height is 700, so this separates them with room
+ * to spare without the viewer having to be told which one it is in.
+ */
+const EXPANDED_MIN_STAGE_HEIGHT = 600;
+/**
+ * The most pixels the supersampled target may hold, colour only: at eight bytes
+ * per pixel and two samples plus a resolve texture and a 24-bit depth buffer,
+ * four megapixels is roughly 110 MB, where the uncapped 2x target at a large
+ * window wanted 382 MB.
+ */
+const TARGET_PIXEL_BUDGET = 4_000_000;
+/** Supersample steps, in order; 1 renders straight to the canvas instead. */
+const SUPERSAMPLE_STEPS = [2, 1.5, 1] as const;
+/**
+ * The smallest the character may get on screen in the expanded preview. Below
+ * this the model's own features are sub-pixel - at ~200 px tall the ink hairline
+ * and the hair strands are one to two pixels wide and no sampler resolves them -
+ * which is the noise the owner reported when zooming out. The limit is whichever
+ * is larger: an absolute height, or a share of the stage, so a tall window still
+ * frames a character large enough to read.
+ *
+ * Docked, only the share applies. That stage is a few hundred pixels tall, so an
+ * absolute 320 px floor would be 80% of it and leave a couple of percent of
+ * dolly travel; the docked preview keeps a usable range and carries the noise
+ * that comes with it (measured in docs/preview-fidelity/baked-shadow).
  */
 const MIN_ZOOM_MODEL_PX = 320;
 const MIN_ZOOM_STAGE_SHARE = 0.4;
@@ -721,42 +732,46 @@ const SUPERSAMPLE_VERTEX_SHADER = /* glsl */ `
 
 const SUPERSAMPLE_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D source;
-  /** 1 / supersampled size, in UV. */
-  uniform vec2 sourceTexel;
   varying vec2 vUv;
 
   void main() {
-    vec4 total = vec4(0.0);
-    for (int y = 0; y < ${SUPERSAMPLE}; y++) {
-      for (int x = 0; x < ${SUPERSAMPLE}; x++) {
-        // One tap per source texel in this output pixel's footprint: the box
-        // that turns the supersampled image back onto the display grid.
-        vec2 offset = (vec2(float(x), float(y)) + 0.5) / float(${SUPERSAMPLE}) - 0.5;
-        total += texture2D(source, vUv + offset * sourceTexel * float(${SUPERSAMPLE}));
-      }
-    }
-
-    gl_FragColor = total / float(${SUPERSAMPLE} * ${SUPERSAMPLE});
-    // three only tone maps when it draws to the canvas, so the scene pass into
-    // the target is linear and the curve belongs here, before the encode.
+    // One bilinear tap at the output pixel's centre. With the source exactly
+    // twice the size, that centre lands on the corner shared by four source
+    // texels, so bilinear returns their mean: the box filter, for one fetch.
+    // At 1.5x it is a slightly wider tent, which only softens a little more.
+    gl_FragColor = texture2D(source, vUv);
+    // three applies neither the tone curve nor the output encode when drawing
+    // into a render target, so both belong here, after the filter.
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
 
 /**
- * Draws the scene into a target at `SUPERSAMPLE` times the drawing buffer and
- * resolves it with a box filter. R3F stops its own render loop as soon as a
- * frame callback has a priority above zero, so this is the only place a frame
- * is drawn.
+ * The supersample factor whose target stays inside `TARGET_PIXEL_BUDGET`, or 1
+ * when even 1.5x would not fit - in which case the preview draws straight to
+ * the canvas as it always did and allocates nothing extra.
+ */
+function supersampleFactor(bufferPixels: number): number {
+  for (const factor of SUPERSAMPLE_STEPS) {
+    if (bufferPixels * factor * factor <= TARGET_PIXEL_BUDGET) return factor;
+  }
+  return 1;
+}
+
+/**
+ * Draws the frame. In the expanded preview the scene goes into a target at
+ * `factor` times the drawing buffer and a single bilinear tap resolves it (see
+ * the resolve shader); when the factor is 1, or docked, the scene is drawn
+ * straight to the canvas and nothing extra is allocated. R3F stops its own
+ * render loop as soon as a frame callback has a priority above zero, so this is
+ * the only place a frame is drawn.
  *
  * The target is linear half-float. three applies neither the tone curve nor the
  * output encode when it draws into a render target, so the resolve pass applies
- * both - after the box filter, which is where averaging belongs - and the frame
- * comes out of the canvas exactly as the direct path produced it, only
- * supersampled.
+ * both - after the filter, which is where averaging belongs.
  */
-function SupersampledRenderer() {
+function PreviewRenderer({ stageHeight }: { stageHeight: number }) {
   const gl = useThree((state) => state.gl);
   const scene = useThree((state) => state.scene);
   const camera = useThree((state) => state.camera);
@@ -768,19 +783,18 @@ function SupersampledRenderer() {
       stencilBuffer: false,
       // Multisampling is free on this path: three resolves the samples when the
       // target is unbound, so geometry edges get MSAA coverage on top of the
-      // supersampled box filter.
+      // supersampled resolve.
       samples: 2,
     });
     target.texture.colorSpace = THREE.NoColorSpace;
-    target.texture.minFilter = THREE.NearestFilter;
-    target.texture.magFilter = THREE.NearestFilter;
+    // Bilinear is the whole resolve: at exactly 2x the output pixel centre
+    // lands on the corner shared by four source texels and returns their mean.
+    target.texture.minFilter = THREE.LinearFilter;
+    target.texture.magFilter = THREE.LinearFilter;
     target.texture.generateMipmaps = false;
 
     const quadMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        source: { value: target.texture },
-        sourceTexel: { value: new THREE.Vector2(1, 1) },
-      },
+      uniforms: { source: { value: target.texture } },
       vertexShader: SUPERSAMPLE_VERTEX_SHADER,
       fragmentShader: SUPERSAMPLE_FRAGMENT_SHADER,
       depthTest: false,
@@ -805,13 +819,25 @@ function SupersampledRenderer() {
     [target, quadMaterial, quadScene],
   );
 
+  const expanded = stageHeight >= EXPANDED_MIN_STAGE_HEIGHT;
+
   useFrame(() => {
-    const width = Math.max(1, Math.floor(gl.domElement.width * SUPERSAMPLE));
-    const height = Math.max(1, Math.floor(gl.domElement.height * SUPERSAMPLE));
-    if (target.width !== width || target.height !== height) {
-      target.setSize(width, height);
-      (quadMaterial.uniforms.sourceTexel.value as THREE.Vector2).set(1 / width, 1 / height);
+    const bufferWidth = gl.domElement.width;
+    const bufferHeight = gl.domElement.height;
+    const factor = expanded ? supersampleFactor(bufferWidth * bufferHeight) : 1;
+
+    if (factor <= 1) {
+      // Drop the target's storage rather than holding a large allocation for a
+      // path this frame does not take.
+      if (target.width !== 1 || target.height !== 1) target.setSize(1, 1);
+      gl.setRenderTarget(null);
+      gl.render(scene, camera);
+      return;
     }
+
+    const width = Math.max(1, Math.round(bufferWidth * factor));
+    const height = Math.max(1, Math.round(bufferHeight * factor));
+    if (target.width !== width || target.height !== height) target.setSize(width, height);
 
     gl.setRenderTarget(target);
     gl.render(scene, camera);
@@ -924,7 +950,13 @@ export function ModelViewer({
   const framedDistance = radius * Math.hypot(1, 0.12);
   const zoomOutLimit = useMemo(() => {
     if (stageHeight <= 0 || modelHeight <= 0) return radius * 12;
-    const smallest = Math.max(MIN_ZOOM_MODEL_PX, stageHeight * MIN_ZOOM_STAGE_SHARE);
+    // Expanded, an absolute floor keeps the character readable; docked, that
+    // floor would be most of the stage, so only the share applies and the dolly
+    // keeps its travel.
+    const smallest =
+      stageHeight >= EXPANDED_MIN_STAGE_HEIGHT
+        ? Math.max(MIN_ZOOM_MODEL_PX, stageHeight * MIN_ZOOM_STAGE_SHARE)
+        : stageHeight * MIN_ZOOM_STAGE_SHARE;
     const distance =
       (modelHeight * stageHeight) /
       (2 * Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)) * smallest);
@@ -1020,7 +1052,7 @@ export function ModelViewer({
           ))}
         </group>
 
-        <SupersampledRenderer />
+        <PreviewRenderer stageHeight={stageHeight} />
 
         <OrbitControls
           makeDefault
