@@ -811,6 +811,44 @@ mod tests {
 
     const SAMPLE: &str = "; Cycle the outfit\r\n; second line\r\n[KeySwap]\r\nkey = ctrl VK_1\r\ntype = cycle\r\n$active = 0,1,2\r\n\r\n[TextureOverrideX]\r\nhash = abc\r\n";
 
+    /// The folder name is a plain path component, not a character hint: saving an
+    /// edited INI must land in the real file under it, nested path included.
+    #[test]
+    fn saves_a_nested_ini_in_a_folder_without_a_character_name() {
+        let root = std::env::temp_dir().join(format!(
+            "zzmm-ini-save-1mod-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let nested = root.join("1Mod").join("sub");
+        fs::create_dir_all(&nested).expect("mod dir");
+        let path = nested.join("mod.ini");
+        fs::write(&path, "[KeySwap]\r\nkey = VK_1\r\n").expect("ini");
+
+        let mod_root = actions::mod_dir(&root, "1Mod").expect("generic folder name");
+        assert_eq!(mod_root, root.join("1Mod"));
+
+        let ini = resolve_ini(&mod_root, "sub/mod.ini").expect("nested ini path");
+        assert_eq!(ini, path);
+
+        let doc = load_document("1Mod", "sub/mod.ini", &ini).expect("read");
+        persist(&ini, &doc.content.replace("VK_1", "VK_2"), Encoding::Utf8).expect("save");
+
+        assert_eq!(
+            fs::read_to_string(&path).expect("read back"),
+            "[KeySwap]\r\nkey = VK_2\r\n"
+        );
+        assert!(
+            text::backup_path(&path).exists(),
+            "the first save keeps the one-time backup next to the real file"
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn finds_the_closest_comment_above_a_section() {
         let lines = parser::split_lines(SAMPLE);
