@@ -100,7 +100,7 @@ function sanitizeIndices(indices: Uint32Array, vertexCount: number): Uint32Array
 }
 
 /**
- * How the preview should read. `ingame` is the reference-matched cel look;
+ * How the preview should read. `ingame` is the reference-matched shaded look;
  * `diffuse` is the unlit base colour (for checking a texture), `outline` is
  * that same flat pass with ink around it, and `wire` is the part topology.
  */
@@ -108,8 +108,9 @@ export type PreviewMode = "ingame" | "diffuse" | "outline" | "wire";
 
 /**
  * One light rig for the preview, evaluated in the fragment shader instead of
- * three's light loop: the game's cel boundary is a hard terminator with a thin
- * soft edge, which a PBR light sum cannot express.
+ * three's light loop: the reference's soft-body falloff (a wide brightness
+ * gradient with no band edge, highlights kept low-contrast) is not something a
+ * PBR light sum with a narrow specular lobe expresses well.
  *
  * The three aim directions are authored in *camera* space — +X right, +Y up,
  * +Z toward the viewer — and rotated into world space by the camera's
@@ -121,27 +122,29 @@ export type PreviewMode = "ingame" | "diffuse" | "outline" | "wire";
 const LIGHTING = {
   key: {
     // Viewer's upper left: 35 degrees off the view axis, 30 degrees up, so the
-    // left half of the body reads a step brighter than the right. A light
-    // straight down the camera axis lights every visible face equally, which
-    // is what reads as "flat".
+    // left half of the body reads brighter than the right. A light straight
+    // down the camera axis lights every visible face equally, which is what
+    // reads as "flat".
     direction: new THREE.Vector3(-0.4967, 0.5, 0.7094).normalize(),
     color: new THREE.Color("#f6f1ea"),
     strength: 0.98,
   },
   fill: {
-    // Cool, low, from the viewer's right: lifts the shadow side without
-    // flattening the terminator.
+    // Cool, low, from the viewer's right: lifts the shadow side so the shadow
+    // is only slightly darker than the lit side, the way the reference shades.
     direction: new THREE.Vector3(0.6123, -0.1045, 0.7837).normalize(),
     color: new THREE.Color("#93aacd"),
     strength: 0.22,
   },
   rim: {
     // Behind the far side and above the right shoulder: the reference's cool
-    // silhouette edge on hair and dark cloth survives every camera angle
-    // because the rim is diametrically opposite the view.
+    // silhouette edge on hair and skin survives every camera angle because the
+    // rim is diametrically opposite the view. It multiplies the albedo (see the
+    // fragment shader) and is a fifth of the old strength, so it reads as an
+    // edge on skin and metal instead of a white outline on everything.
     direction: new THREE.Vector3(0.4414, 0.4695, -0.7647).normalize(),
     color: new THREE.Color("#cfe2ff"),
-    strength: 1.0,
+    strength: 0.18,
   },
 } as const;
 
@@ -158,15 +161,17 @@ interface LightRig {
 }
 
 /**
- * Cel ramp. A crisp terminator a hair either side of zero, plus a second,
- * much softer band higher up so metal and skin do not read as two flat copies
- * of the same colour. Shadow floor keeps black cloth from turning into a hole.
+ * Soft wrap ramp. One wide, gentle falloff across a 1.24-wide window on
+ * normal·light, instead of a crisp terminator with a thin edge: the in-game
+ * reference shades skin and cloth as a brightness gradient, with no band edge
+ * and no outline of a shadow boundary to read as "hard". The range (0.58 shadow
+ * to 1.02 lit) keeps the shadow side only a little darker than the lit side --
+ * 1.8:1, where the cel ramp was 2.3:1 -- so form still reads and the shadow
+ * never crushes to black.
  */
 const TOON_RAMP = /* glsl */ `
   float toonRamp(float ndl) {
-    float shadow = smoothstep(-0.07, 0.07, ndl);
-    float light = smoothstep(0.42, 0.58, ndl);
-    return 0.42 + 0.32 * shadow + 0.22 * light;
+    return 0.58 + 0.44 * smoothstep(-0.62, 0.62, ndl);
   }
 `;
 
@@ -229,7 +234,7 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     float fill = smoothstep(-0.25, 0.55, dot(normal, fillDirection)) * fillStrength;
     float fresnel = 1.0 - clamp(dot(normal, viewDir), 0.0, 1.0);
     float rimFacing = smoothstep(-0.1, 0.6, dot(normal, rimDirection));
-    float rim = pow(fresnel, 2.6) * mix(0.35, 1.0, rimFacing) * rimStrength;
+    float rim = pow(fresnel, 2.0) * mix(0.25, 1.0, rimFacing) * rimStrength;
 
     // One restrained highlight so metal trim catches the key without turning
     // cloth or skin glossy.
@@ -237,9 +242,14 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     float spec = pow(clamp(dot(normal, halfway), 0.0, 1.0), 48.0) * specular
       * smoothstep(0.0, 0.35, ndlKey);
 
-    vec3 color = albedo * (keyColor * key + fillColor * fill)
-      + rimColor * rim
-      + keyColor * spec;
+    // Rim and highlight *modulate* the albedo instead of being added to it: an
+    // added term ignores what the surface is, so every silhouette -- black
+    // cloth, hair, metal trim -- was driven towards white at the grazing angles
+    // where the fresnel term peaks. Modulated, the same rig keeps a cool edge
+    // on skin and catches on metal while dark cloth stays dark, and the sum
+    // over the whole rig stays under the tonemapper's white.
+    vec3 color = albedo
+      * (keyColor * key + fillColor * fill + rimColor * rim + keyColor * spec);
 
     gl_FragColor = vec4(color, 1.0);
     #include <tonemapping_fragment>
@@ -522,8 +532,9 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
         rimDirection: { value: rig.rim },
         rimColor: { value: LIGHTING.rim.color },
         rimStrength: { value: LIGHTING.rim.strength },
-        // Restrained: cloth and skin stay matte, only highlights catch.
-        specular: { value: 0.12 },
+        // Restrained: cloth and skin stay matte, only metal catches a
+        // low-contrast highlight that rides on the albedo.
+        specular: { value: 0.09 },
       },
       vertexShader: TOON_VERTEX_SHADER,
       fragmentShader: TOON_FRAGMENT_SHADER,
@@ -680,12 +691,12 @@ export function ModelViewer({
         onCreated={({ gl }) => {
           gl.outputColorSpace = THREE.SRGBColorSpace;
           // Neutral keeps saturated cloth (reds, pinks) from bleaching out the
-          // way ACES does; the cel ramp already sets the contrast.
+          // way ACES does; the key ramp already sets the contrast.
           gl.toneMapping = THREE.NeutralToneMapping;
-          // 0.85 keeps lit cloth near the reference's highlight level (the
-          // white bodice peaks around 0.8 sRGB, specular just under 0.95)
-          // instead of clipping, and leaves the rim room to read against a
-          // bright surface.
+          // 0.85 keeps lit cloth near the reference's highlight level instead
+          // of clipping: with the whole rig's sum under 1.33 for a white
+          // albedo, the tone mapper's shoulder tops out around 245, so no
+          // surface reaches white (measured peak 228-232 on the test mods).
           gl.toneMappingExposure = 0.85;
         }}
       >
