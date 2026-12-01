@@ -781,6 +781,64 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
+    /// The mod folder is only a path: `1Mod` carries no character hint, yet the
+    /// INI's hash lines are enough to find the Velina fix and write the real
+    /// file. This is the owner-reported `1Mod` regression.
+    #[test]
+    fn fixes_a_1mod_folder_from_the_ini_hashes_alone() {
+        let root = scratch("generic-folder");
+        let config = scratch("generic-folder-config");
+        let mod_dir = root.join("1Mod");
+        fs::create_dir_all(mod_dir.join("sub")).expect("mod dir");
+        let ini = mod_dir.join("sub").join("mod.ini");
+        fs::write(
+            &ini,
+            "; untouched\r\n[TextureOverrideVelinaFace]\r\nhash = 19ead1b7\r\n",
+        )
+        .expect("ini");
+        let ini_path = ini.display().to_string();
+
+        let scanned = scan(&root, &IgnoreSet::default(), Database::bundled()).expect("scan");
+        assert_eq!(scanned.files.len(), 1);
+        let file = &scanned.files[0];
+        assert_eq!(file.folder, "1Mod");
+        assert_eq!(file.character, "VelinaShadeOfLeisure");
+        assert!(
+            file.updated
+                .iter()
+                .any(|change| change.from == "19ead1b7" && change.to == "bfa3b361"),
+            "the Velina hash is rewritten: {:?}",
+            file.updated
+        );
+
+        let applied = apply(
+            &root,
+            &config,
+            &[ini_path.clone()],
+            true,
+            &IgnoreSet::default(),
+            Database::bundled(),
+        )
+        .expect("apply");
+        assert!(applied.failed.is_empty(), "{:?}", applied.failed);
+        assert_eq!(applied.applied.len(), 1);
+        assert_eq!(applied.applied[0].folder, "1Mod");
+
+        let after = fs::read_to_string(&ini).expect("read");
+        assert!(after.contains("hash = bfa3b361"), "{after}");
+        assert!(after.contains("; untouched"), "untouched text stays: {after}");
+
+        let undone = undo(&root, &config, "1Mod").expect("undo");
+        assert_eq!(undone.restored, vec![ini_path]);
+        assert_eq!(
+            fs::read_to_string(&ini).expect("read"),
+            "; untouched\r\n[TextureOverrideVelinaFace]\r\nhash = 19ead1b7\r\n"
+        );
+
+        fs::remove_dir_all(&root).ok();
+        fs::remove_dir_all(&config).ok();
+    }
+
     #[test]
     fn apply_then_undo_restores_the_file_byte_for_byte() {
         let root = scratch("apply");

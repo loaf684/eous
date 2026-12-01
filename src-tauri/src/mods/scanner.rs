@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, AppResult};
+use crate::fixer::database::Database;
 use crate::ini_parser::parser;
 use crate::mods::characters;
 use crate::mods::metadata;
@@ -149,10 +150,20 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
 
     let (hash_refs, hotkey_count, name_hints) = collect_ini_info(path, path, 0);
 
+    // The hashes inside the INIs are the mod's actual target; names are only
+    // hints. A folder called `1Mod` or `mod_0042` carries no character, and a
+    // generic INI name does not either.
+    let content_character = hash_character(&hash_refs);
+
     // Folder names can be generic while the INIs inside still name the
-    // character, so pass every hint through the roster matcher.
-    let character =
-        characters::guess_with_context(metadata.as_ref(), base_name, &display_name, &name_hints);
+    // character, so pass every hint through the roster matcher too.
+    let character = characters::guess_with_content(
+        metadata.as_ref(),
+        base_name,
+        &display_name,
+        &name_hints,
+        content_character,
+    );
 
     let mut hashes: Vec<String> = hash_refs
         .iter()
@@ -188,6 +199,53 @@ fn display_name(metadata: &Option<metadata::ModMetadata>, base_name: &str) -> St
         .filter(|name| !name.is_empty())
         .unwrap_or(base_name)
         .to_string()
+}
+
+/// The character the mod's own `hash = ...` lines point at, from the fixer
+/// database that owns those hashes. Each distinct hash gets one vote, so a
+/// section repeated in several INIs cannot outvote the real one. A tie means
+/// the content names two characters (a shared or mixed mod), which is not a
+/// confident answer; names are then used instead.
+fn hash_character(hashes: &[ScannedHash]) -> Option<&'static str> {
+    let database = Database::bundled();
+    let mut votes: HashMap<&'static str, usize> = HashMap::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+
+    for scanned in hashes {
+        let hash = scanned.hash.as_str();
+        if !seen.insert(hash) {
+            continue;
+        }
+
+        let Some(entry) = database.get(hash) else {
+            continue;
+        };
+        let Some(character) = characters::fixer_module_character(&entry.character) else {
+            continue;
+        };
+
+        *votes.entry(character).or_default() += 1;
+    }
+
+    let mut best: Option<(&'static str, usize)> = None;
+    let mut tied = false;
+    for (character, count) in votes {
+        match best {
+            None => best = Some((character, count)),
+            Some((_, best_count)) if count > best_count => {
+                best = Some((character, count));
+                tied = false;
+            }
+            Some((_, best_count)) if count == best_count => tied = true,
+            _ => {}
+        }
+    }
+
+    if tied {
+        None
+    } else {
+        best.map(|(character, _)| character)
+    }
 }
 
 /// The confident character of a mod folder that is already on disk, or `None`
@@ -625,6 +683,50 @@ mod tests {
         assert!(!is_active_hotkey_ini("disabled_extra.ini"));
         assert!(!is_active_hotkey_ini("Desktop.ini"));
         assert!(!is_active_hotkey_ini("desktop.ini"));
+    }
+
+    /// A folder and INI name that carry no character at all: only the hashes
+    /// inside the INI identify the target.
+    #[test]
+    fn identifies_a_generic_folder_from_its_ini_hashes() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("1Mod/mod.ini"),
+            "[TextureOverrideVelinaFace]\nhash = 19ead1b7\n\n\
+             [TextureOverrideVelinaBody]\nhash = 1300e048\n",
+        );
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods.len(), 1);
+        assert_eq!(result.mods[0].folder_name, "1Mod");
+        assert_eq!(
+            result.mods[0].character, "Velina Airgid",
+            "the INI hashes name the character even when the folder does not"
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// An explicit sidecar label remains the user's authoritative override,
+    /// even when the hashes point elsewhere.
+    #[test]
+    fn a_sidecar_character_overrides_hash_content() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("1Mod/mod.ini"),
+            "[TextureOverrideVelinaFace]\nhash = 19ead1b7\n",
+        );
+        write_file(
+            &root.join("1Mod/.zzmm.json"),
+            r#"{"character":"Ellen Joe"}"#,
+        );
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Ellen Joe");
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

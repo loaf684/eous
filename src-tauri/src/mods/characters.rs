@@ -151,6 +151,20 @@ pub fn guess_with_context(
     display_name: &str,
     hints: &[String],
 ) -> String {
+    guess_with_content(metadata, base_name, display_name, hints, None)
+}
+
+/// As [`guess_with_context`], but `content_character` is the roster name the
+/// mod's own INI hashes point at (see [`fixer_module_character`]). The folder
+/// and INI names are only hints: a folder called `1Mod` or `mod_0042` is not a
+/// character, so hash content wins whenever it can name one.
+pub fn guess_with_content(
+    metadata: Option<&ModMetadata>,
+    base_name: &str,
+    display_name: &str,
+    hints: &[String],
+    content_character: Option<&'static str>,
+) -> String {
     // A sidecar label is a shortcut to a real character, not a category of its
     // own: it is passed through the same roster so `Velina` and `Velina Airgid`
     // collapse into one entry, and a stray tag like `Anim.` cannot survive.
@@ -167,9 +181,16 @@ pub fn guess_with_context(
 
     // UI and Bangboo mods are not character skins. Only the folder and display
     // name are safe hints: character skins routinely ship a `ui.ini`, so INI
-    // names would misclassify them.
+    // names would misclassify them. A UI pack may also contain a character's
+    // hashes, so this stays ahead of the content match.
     if let Some(category) = category_target(base_name, display_name, roster.is_some()) {
         return category.to_string();
+    }
+
+    // The hashes inside the INIs are the mod's actual target. They resolve a
+    // generic folder name (`1Mod`, `mod_0042`) that no name hint could.
+    if let Some(character) = content_character {
+        return character.to_string();
     }
 
     if let Some((character, _)) = roster {
@@ -179,6 +200,14 @@ pub fn guess_with_context(
     // Nothing authoritative matched. Never invent a category from a free-text
     // folder name — an unrecognised mod is `Uncategorized`.
     UNCATEGORIZED.to_string()
+}
+
+/// Map a fixer-database character module (`VelinaShadeOfLeisure`,
+/// `Soldier11`) onto the roster display name (`Velina Airgid`, `Soldier 11`).
+/// The database names are camel-case module names, so tokenizing them is what
+/// lets [`roster_match`] find the character inside.
+pub fn fixer_module_character(module: &str) -> Option<&'static str> {
+    roster_match(module).map(|(character, _)| character)
 }
 
 /// Map one free-text label (a sidecar character, an INI name) onto the
@@ -568,6 +597,41 @@ mod tests {
         assert_eq!(guess(None, "SethLowellMod"), "Seth Lowell");
         assert_eq!(guess(None, "AnbyDemaraMod"), "Anby Demara");
         assert_eq!(guess(None, "Soldier0AnbyMod"), "Soldier 0 Anby");
+    }
+
+    #[test]
+    fn maps_fixer_module_names_onto_the_roster() {
+        assert_eq!(
+            fixer_module_character("VelinaShadeOfLeisure"),
+            Some("Velina Airgid")
+        );
+        assert_eq!(fixer_module_character("Soldier11"), Some("Soldier 11"));
+        assert_eq!(fixer_module_character("JaneDoe"), Some("Jane Doe"));
+        assert_eq!(fixer_module_character("UnknownModule"), None);
+    }
+
+    #[test]
+    fn hash_content_names_a_generic_folder() {
+        assert_eq!(
+            guess_with_content(
+                None,
+                "1Mod",
+                "1Mod",
+                &["mod.ini".to_string()],
+                Some("Velina Airgid")
+            ),
+            "Velina Airgid"
+        );
+        // No content match and no name hint stays Uncategorized.
+        assert_eq!(
+            guess_with_content(None, "1Mod", "1Mod", &["mod.ini".to_string()], None),
+            UNCATEGORIZED
+        );
+        // A UI pack keeps its category even if it ships character hashes.
+        assert_eq!(
+            guess_with_content(None, "UI Reskin", "UI Reskin", &[], Some("Velina Airgid")),
+            UI_CATEGORY
+        );
     }
 
     #[test]
