@@ -100,6 +100,27 @@ function sanitizeIndices(indices: Uint32Array, vertexCount: number): Uint32Array
 }
 
 /**
+ * A texture the mod ships as a data URL, set up for the way the game samples
+ * it: top-left origin (D3D and 3DMigoto agree), wrap addressing (hair, cloth
+ * and scales use UVs outside 0..1), and anisotropy for the thin trim seams. The
+ * diffuse is sRGB; the baked maps are linear data, not colour.
+ */
+function textureFromDataUrl(
+  url: string,
+  maxAnisotropy: number,
+  srgb: boolean,
+): THREE.Texture {
+  const loaded = new THREE.TextureLoader().load(url);
+  loaded.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  loaded.flipY = false;
+  loaded.anisotropy = maxAnisotropy;
+  loaded.wrapS = THREE.RepeatWrapping;
+  loaded.wrapT = THREE.RepeatWrapping;
+
+  return loaded;
+}
+
+/**
  * How the preview should read. `ingame` is the reference-matched shaded look;
  * `diffuse` is the unlit base colour (for checking a texture), `outline` is
  * that same flat pass with ink around it, and `wire` is the part topology.
@@ -169,6 +190,18 @@ interface LightRig {
 }
 
 /**
+ * The two scales a fully shadowed baked texel applies. The ambient terms keep
+ * 60% and the ramp's floor 55%; a lit texel keeps all of it. Measured on the
+ * shipped atlases: strong enough that under-arm, under-bust and inner-thigh
+ * shading reads, weak enough that the same garment keeps one material and the
+ * model does not lose its exposure (the mean luminance of the two test mods
+ * drops 16% and 11%, against the 29-35% a straight multiply of the same texel
+ * gave).
+ */
+const AMBIENT_FLOOR = 0.60;
+const RAMP_FLOOR = 0.55;
+
+/**
  * Soft wrap ramp. One wide, gentle falloff across a 1.24-wide window on
  * normal·light, instead of a crisp terminator with a thin edge: the in-game
  * reference shades skin and cloth as a brightness gradient, with no band edge
@@ -177,12 +210,12 @@ interface LightRig {
  * down from 0.58 for exactly that — while the wide window keeps the shadow side
  * a gradient rather than a step. The fill keeps the shadow side coloured instead
  * of flat, and black cloth's remaining form comes from the shadow lift below.
+ *
+ * It is written inline in the fragment shader because the baked map scales the
+ * floor of the same ramp per texel (`ramp` there), and a function would have to
+ * take and return that scale for no gain.
  */
-const TOON_RAMP = /* glsl */ `
-  float toonRamp(float ndl) {
-    return 0.54 + 0.48 * smoothstep(-0.62, 0.62, ndl);
-  }
-`;
+const TOON_RAMP = { floor: 0.54, span: 0.48, window: 0.62 } as const;
 
 const TOON_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
@@ -216,12 +249,14 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
   uniform float rimStrength;
   uniform float shadowLiftStrength;
   uniform float specular;
+  uniform sampler2D lightMap;
+  uniform float useLightMap;
+  uniform sampler2D materialMap;
+  uniform float useMaterialMap;
 
   varying vec2 vUv;
   varying vec3 vWorldNormal;
   varying vec3 vViewOffset;
-
-  ${TOON_RAMP}
 
   void main() {
     vec4 texel = useMap > 0.5 ? texture2D(map, vUv) : vec4(baseColor, 1.0);
@@ -236,8 +271,40 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     if (!gl_FrontFacing) normal = -normal;
     vec3 viewDir = normalize(vViewOffset);
 
+    // The mods ship the game's own baked maps, and the preview samples the
+    // channels the game's shader uses. Which channel carries what was measured
+    // on shipped atlases, not assumed (docs/preview-fidelity/baked-shadow):
+    //   LightMap   A is constant 1.0 everywhere; R is constant on one atlas and
+    //              a dim wash on the other; B is a near-binary mask. G is the
+    //              only channel with a continuous value over the whole body.
+    //   MaterialMap A is constant 1.0; G is high on trim (buckles, spikes, gold
+    //              tips) and near zero on cloth and skin, and it is the channel
+    //              that separates metal from cloth by a wide margin.
+    // With no map the sample is 1.0 and both scales below are exactly 1.0, so a
+    // part without baked maps keeps the previous shading bit for bit.
+    float baked = useLightMap > 0.5 ? clamp(texture2D(lightMap, vUv).g, 0.0, 1.0) : 1.0;
+    // What the bake says about a texel: a dark texel is in shadow. Two gentle
+    // scales carry it -- the ambient/fill terms lose more than the ramp's floor,
+    // and the floor loses more than the lit top -- so a shadowed region reads
+    // darker and rounder without the garment changing material or the model
+    // losing its exposure. The floors keep cloth that the atlas paints black
+    // from collapsing (dark leather keeps the form the shadow-lift gives it).
+    float ambientScale = mix(${AMBIENT_FLOOR}, 1.0, baked);
+    float floorScale = mix(${RAMP_FLOOR}, 1.0, baked);
+    float metal = useMaterialMap > 0.5 ? texture2D(materialMap, vUv).g : 0.0;
+    // Cloth and skin stop sharing the trim's highlight: the mask leaves a
+    // tenth of it where the material is matte (0.10) and 2.3x the old single
+    // strength on metal trim. The highlight is still a multiplier on the
+    // albedo, so it cannot add light of its own, and the measured peak stays
+    // under the ceiling (see docs/preview-fidelity/baked-shadow).
+    float materialMask = useMaterialMap > 0.5 ? 0.10 + 2.20 * metal : 1.0;
+
     float ndlKey = dot(normal, keyDirection);
-    float ramp = toonRamp(ndlKey);
+    // The ramp's floor is its ambient side. Scaling it per texel is what makes
+    // a crease read as shadow rather than as a dimmer material: the lit top of
+    // the ramp keeps its exposure while the shadow side drops.
+    float litSide = smoothstep(${-TOON_RAMP.window}, ${TOON_RAMP.window}, ndlKey);
+    float ramp = ${TOON_RAMP.floor} * floorScale + ${TOON_RAMP.span} * litSide;
     float key = ramp * keyStrength;
 
     // Fill and rim are deliberately un-stepped: a second hard terminator is
@@ -251,7 +318,7 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     // cloth or skin glossy.
     vec3 halfway = normalize(keyDirection + viewDir);
     float spec = pow(clamp(dot(normal, halfway), 0.0, 1.0), 48.0) * specular
-      * smoothstep(0.0, 0.35, ndlKey);
+      * materialMask * ambientScale * smoothstep(0.0, 0.35, ndlKey);
 
     // Rim and highlight *modulate* the albedo instead of being added to it: an
     // added term ignores what the surface is, so every silhouette -- black
@@ -259,8 +326,13 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     // where the fresnel term peaks. Modulated, the same rig keeps a cool edge
     // on skin and catches on metal while dark cloth stays dark, and the sum
     // over the whole rig stays under the tonemapper's white.
+    // The key's occlusion is already in the ramp above; the ambient terms are
+    // multiplied here, so a crease loses its fill and its rim before its key.
     vec3 color = albedo
-      * (keyColor * key + fillColor * fill + rimColor * rim + keyColor * spec);
+      * (keyColor * key
+        + fillColor * fill * ambientScale
+        + rimColor * rim * mix(1.0, ambientScale, 0.5)
+        + keyColor * spec);
 
     // Black leather and stockings have almost no albedo for the key to catch, so
     // once the rim stopped adding its view-dependent lift their folds, seams
@@ -276,7 +348,10 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     //   sky       the world-space normal, top-facing more than down-facing;
     //   shape     the same key ramp as everything else, so lit leather lifts
     //             more than shadowed leather and the shaping survives the lift.
-    // The gamma is clamped below 1 by construction, so this can only lift.
+    // The gamma is clamped below 1 by construction, so this can only lift. It
+    // is deliberately NOT gated by the baked occlusion: the point of the lift is
+    // that near-black leather keeps its folds, and multiplying it away left the
+    // shadow side of a black outfit flat.
     float albedoLuma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
     float darkWeight = pow(clamp(1.0 - albedoLuma, 0.0, 1.0), 2.0);
     float sky = 0.60 + 0.40 * smoothstep(-0.25, 0.85, normal.y);
@@ -297,6 +372,8 @@ const OUTLINE_THICKNESS = 1.25;
 const OUTLINE_ALPHA_TEST = 0.5;
 /** A part with no colour map is drawn in a neutral clay, as before. */
 const UNTEXTURED_COLOR = "#9aa3ad";
+/** Restrained: cloth and skin stay matte, only metal catches a highlight. */
+const SPECULAR_STRENGTH = 0.09;
 /** Kept dark enough that a black outfit still separates from the backdrop. */
 const BACKDROP =
   "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(120%_105%_at_34%_24%,#5a6165_0%,#454c50_30%,#2b3135_64%,#14181b_100%)]";
@@ -496,27 +573,38 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
 
   useEffect(() => () => geometry.dispose(), [geometry]);
 
-  const texture = useMemo(() => {
-    if (!part.texture) return null;
+  const texture = useMemo(
+    () =>
+      part.texture ? textureFromDataUrl(part.texture, maxAnisotropy, true) : null,
+    [part.texture, maxAnisotropy],
+  );
+  // The baked maps, when the mod ships them beside the diffuse. Linear, and
+  // sampled with the same UVs: they are authored in the diffuse's UV space.
+  const lightTexture = useMemo(
+    () =>
+      part.lightMap ? textureFromDataUrl(part.lightMap, maxAnisotropy, false) : null,
+    [part.lightMap, maxAnisotropy],
+  );
+  const materialTexture = useMemo(
+    () =>
+      part.materialMap
+        ? textureFromDataUrl(part.materialMap, maxAnisotropy, false)
+        : null,
+    [part.materialMap, maxAnisotropy],
+  );
 
-    const loaded = new THREE.TextureLoader().load(part.texture);
-    // The PNG is sRGB albedo; the material samples it as linear.
-    loaded.colorSpace = THREE.SRGBColorSpace;
-    // D3D textures and 3DMigoto UVs both use a top-left origin.
-    loaded.flipY = false;
-    loaded.anisotropy = maxAnisotropy;
-    // Game shaders sample with wrap addressing: hair, cloth and scales use UVs
-    // that tile outside 0..1. Three's default clamp would smear the last texel
-    // across those triangles, which reads as bright edge streaks.
-    loaded.wrapS = THREE.RepeatWrapping;
-    loaded.wrapT = THREE.RepeatWrapping;
-
-    return loaded;
-  }, [part.texture, maxAnisotropy]);
-
-  useEffect(() => () => texture?.dispose(), [texture]);
+  useEffect(
+    () => () => {
+      texture?.dispose();
+      lightTexture?.dispose();
+      materialTexture?.dispose();
+    },
+    [texture, lightTexture, materialTexture],
+  );
 
   const usesMap = hasUvs && texture !== null;
+  const usesLightMap = hasUvs && lightTexture !== null;
+  const usesMaterialMap = hasUvs && materialTexture !== null;
   const alphaTest = part.hasAlpha && usesMap ? 0.5 : 0;
 
   const material = useMemo(() => {
@@ -568,14 +656,19 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
         // No direction and no per-frame update: a floor only dark albedo can
         // use, applied after the tone curve.
         shadowLiftStrength: { value: LIGHTING.shadowLift.strength },
+        // Baked occlusion and material response, straight from the mod.
+        lightMap: { value: usesLightMap ? lightTexture : null },
+        useLightMap: { value: usesLightMap ? 1 : 0 },
+        materialMap: { value: usesMaterialMap ? materialTexture : null },
+        useMaterialMap: { value: usesMaterialMap ? 1 : 0 },
         // Restrained: cloth and skin stay matte, only metal catches a
         // low-contrast highlight that rides on the albedo.
-        specular: { value: 0.09 },
+        specular: { value: SPECULAR_STRENGTH },
       },
       vertexShader: TOON_VERTEX_SHADER,
       fragmentShader: TOON_FRAGMENT_SHADER,
     });
-  }, [mode, texture, usesMap, alphaTest, rig]);
+  }, [mode, texture, usesMap, alphaTest, rig, lightTexture, usesLightMap, materialTexture, usesMaterialMap]);
 
   useEffect(() => () => material.dispose(), [material]);
 

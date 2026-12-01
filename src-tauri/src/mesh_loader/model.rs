@@ -20,6 +20,18 @@ pub struct MeshPart {
     pub texture_error: Option<String>,
     /// File name of the diffuse texture that was matched, if any.
     pub material: Option<String>,
+    /// `data:image/png;base64,...` for the baked LightMap matched to this part,
+    /// if one decoded. In game the map is a `this =` texture replacement, not a
+    /// draw binding, so the loader finds it beside the diffuse instead. The
+    /// viewer uses it as an ambient-occlusion term.
+    pub light_map: Option<String>,
+    /// File name of the LightMap texture that was matched, if any.
+    pub light_map_material: Option<String>,
+    /// `data:image/png;base64,...` for the MaterialMap matched to this part, if
+    /// one decoded. The viewer reads its channels as surface response masks.
+    pub material_map: Option<String>,
+    /// File name of the MaterialMap texture that was matched, if any.
+    pub material_map_material: Option<String>,
     /// True when the matched texture carries a non-opaque alpha channel. The
     /// viewer turns this into an alpha test so cutout hair/cloth renders the
     /// way the game's masked shader draws it instead of as opaque cards.
