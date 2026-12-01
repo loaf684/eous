@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { Canvas, useThree } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 
@@ -109,32 +109,53 @@ export type PreviewMode = "ingame" | "diffuse" | "outline" | "wire";
 /**
  * One light rig for the preview, evaluated in the fragment shader instead of
  * three's light loop: the game's cel boundary is a hard terminator with a thin
- * soft edge, which a PBR light sum cannot express. Directions are world-space
- * and stay fixed while the camera orbits, like studio lights.
+ * soft edge, which a PBR light sum cannot express.
+ *
+ * The three aim directions are authored in *camera* space — +X right, +Y up,
+ * +Z toward the viewer — and rotated into world space by the camera's
+ * orientation every frame (`CameraRelativeLights`). The game lights the
+ * character relative to the view, so the lit side has to travel with the
+ * orbit: pinned to the world, swinging the camera round the model put the
+ * visible half in shadow and read as baked studio lights.
  */
 const LIGHTING = {
   key: {
-    // Upper left and fairly grazing. A light straight down the camera axis
-    // lights every visible face equally and is what reads as "flat"; the
-    // reference renders keep the left half of the body a step brighter.
-    direction: new THREE.Vector3(-0.72, 0.6, 0.55).normalize(),
+    // Viewer's upper left: 35 degrees off the view axis, 30 degrees up, so the
+    // left half of the body reads a step brighter than the right. A light
+    // straight down the camera axis lights every visible face equally, which
+    // is what reads as "flat".
+    direction: new THREE.Vector3(-0.4967, 0.5, 0.7094).normalize(),
     color: new THREE.Color("#f6f1ea"),
     strength: 0.98,
   },
   fill: {
-    // Cool, low, from the right: lifts the shadow side without flattening it.
-    direction: new THREE.Vector3(0.78, -0.08, 0.5).normalize(),
+    // Cool, low, from the viewer's right: lifts the shadow side without
+    // flattening the terminator.
+    direction: new THREE.Vector3(0.6123, -0.1045, 0.7837).normalize(),
     color: new THREE.Color("#93aacd"),
     strength: 0.22,
   },
   rim: {
-    // Behind and above the right shoulder: the reference's cool silhouette
-    // edge on hair and dark cloth.
-    direction: new THREE.Vector3(0.62, 0.5, -0.68).normalize(),
+    // Behind the far side and above the right shoulder: the reference's cool
+    // silhouette edge on hair and dark cloth survives every camera angle
+    // because the rim is diametrically opposite the view.
+    direction: new THREE.Vector3(0.4414, 0.4695, -0.7647).normalize(),
     color: new THREE.Color("#cfe2ff"),
     strength: 1.0,
   },
 } as const;
+
+/**
+ * The rig's aim directions in world space for the frame being drawn. The
+ * `Vector3`s are shared by every part's material and rewritten in place, so a
+ * per-frame update costs three quaternion rotations and no allocation, no
+ * material walk and no React render.
+ */
+interface LightRig {
+  key: THREE.Vector3;
+  fill: THREE.Vector3;
+  rim: THREE.Vector3;
+}
 
 /**
  * Cel ramp. A crisp terminator a hair either side of zero, plus a second,
@@ -364,15 +385,38 @@ function framingParts(parts: MeshPart[]): MeshPart[] {
   return main.length > 0 ? main : parts;
 }
 
+/**
+ * Keeps the camera-space rig aimed at the viewer: once per frame the three
+ * directions are rotated by the camera's orientation, in place, so every
+ * material's uniforms already hold the world-space aim for this frame.
+ */
+function CameraRelativeLights({ rig }: { rig: LightRig }) {
+  const camera = useThree((state) => state.camera);
+
+  useFrame(() => {
+    // The camera orbits the character at the origin, so its orientation alone
+    // gives the view axis: rotating the camera-space rig by the camera's
+    // quaternion puts its +Z lobe on the viewer's side and its -Z lobe on the
+    // far side at any azimuth, elevation or zoom.
+    rig.key.copy(LIGHTING.key.direction).applyQuaternion(camera.quaternion);
+    rig.fill.copy(LIGHTING.fill.direction).applyQuaternion(camera.quaternion);
+    rig.rim.copy(LIGHTING.rim.direction).applyQuaternion(camera.quaternion);
+  });
+
+  return null;
+}
+
 interface PartMeshProps {
   part: MeshPart;
   visible: boolean;
   mode: PreviewMode;
   /** Inked silhouette, already decided by the mode and the panel switch. */
   ink: boolean;
+  /** Shared, rewritten every frame by `CameraRelativeLights`. */
+  rig: LightRig;
 }
 
-function PartMesh({ part, visible, mode, ink }: PartMeshProps) {
+function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
   // Rust leaves `uvs` empty when no texcoord buffer matched the mesh; mapping
   // the texture anyway would paint the whole part with a single texel.
   const hasUvs = part.uvs.length > 0;
@@ -467,13 +511,15 @@ function PartMesh({ part, visible, mode, ink }: PartMeshProps) {
         useMap: { value: usesMap ? 1 : 0 },
         alphaTest: { value: alphaTest },
         baseColor: { value: new THREE.Color(UNTEXTURED_COLOR) },
-        keyDirection: { value: LIGHTING.key.direction },
+        // Shared world-space aims, rotated into this frame's camera basis by
+        // `CameraRelativeLights`.
+        keyDirection: { value: rig.key },
         keyColor: { value: LIGHTING.key.color },
         keyStrength: { value: LIGHTING.key.strength },
-        fillDirection: { value: LIGHTING.fill.direction },
+        fillDirection: { value: rig.fill },
         fillColor: { value: LIGHTING.fill.color },
         fillStrength: { value: LIGHTING.fill.strength },
-        rimDirection: { value: LIGHTING.rim.direction },
+        rimDirection: { value: rig.rim },
         rimColor: { value: LIGHTING.rim.color },
         rimStrength: { value: LIGHTING.rim.strength },
         // Restrained: cloth and skin stay matte, only highlights catch.
@@ -482,7 +528,7 @@ function PartMesh({ part, visible, mode, ink }: PartMeshProps) {
       vertexShader: TOON_VERTEX_SHADER,
       fragmentShader: TOON_FRAGMENT_SHADER,
     });
-  }, [mode, texture, usesMap, alphaTest]);
+  }, [mode, texture, usesMap, alphaTest, rig]);
 
   useEffect(() => () => material.dispose(), [material]);
 
@@ -576,6 +622,18 @@ export function ModelViewer({
 
   const { center, radius } = bounds;
 
+  // One rig for the whole canvas. The three world-space aims are shared by
+  // every part's material and rewritten in place each frame, so following the
+  // camera costs three quaternion rotations rather than a per-material walk.
+  const rig = useMemo<LightRig>(
+    () => ({
+      key: LIGHTING.key.direction.clone(),
+      fill: LIGHTING.fill.direction.clone(),
+      rim: LIGHTING.rim.direction.clone(),
+    }),
+    [],
+  );
+
   const orientation =
     upAxis === "y"
       ? { rotation: [0, 0, 0] as [number, number, number], position: [-center.x, -center.y, -center.z] as [number, number, number] }
@@ -632,6 +690,7 @@ export function ModelViewer({
         }}
       >
         <CameraRig frameKey={frameKey} radius={radius} />
+        <CameraRelativeLights rig={rig} />
 
         {/* World = T · R · local; the translation moves the rotated centre to
             the origin so orbiting stays centred on the character. */}
@@ -643,6 +702,7 @@ export function ModelViewer({
               visible={!hiddenParts.includes(part.name)}
               mode={activeMode}
               ink={ink}
+              rig={rig}
             />
           ))}
         </group>

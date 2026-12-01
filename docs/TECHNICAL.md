@@ -427,6 +427,14 @@ archive.
   alpha-tested cut-outs (hair, lace). The rig is a three-light studio — warm key
   from the upper left, cool fill from the right, cool rim from behind — and
   `NeutralToneMapping` keeps saturated cloth from bleaching the way ACES does.
+  Its three aim directions are authored in camera space and rotated by the
+  camera's orientation once per frame (three quaternion rotations, no
+  allocation), so the lit side follows the orbit the way the game lights the
+  character relative to the view; pinned to the world, the visible half fell
+  into shadow and the shading read as baked.
+  There is no ground plane and no shadow map, so the preview casts **no**
+  shadow at all: what reads as a shadow is the cel ramp's shadow band on the
+  surface plus the ink shell, and both follow the view with the rig.
   Normals flip on back faces because mod meshes are not consistently wound.
   - View modes on the renderer: **In-Game** (the cel look), **3D Diffuse** (unlit
     albedo, no ink — for checking what the mod ships), **Outline** (the flat
