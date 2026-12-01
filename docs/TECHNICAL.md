@@ -420,27 +420,52 @@ archive.
   orbit / zoom / pan, per-component visibility, an expand control that fills the
   window with the stage (Escape or the restore button docks it back), and
   automatic camera framing from the mesh bounds.
-- **Shading**: the surface pass is a cel/toon shader written for the viewer, not
-  a PBR light sum: a three-step ramp with a narrow soft terminator (a hard
-  boundary with a thin anti-aliased edge, like the game), a cool rim on the
-  silhouette, a restrained specular for metal trim, and per-part diffuse with
-  alpha-tested cut-outs (hair, lace). The rig is a three-light studio — warm key
-  from the upper left, cool fill from the right, cool rim from behind — and
-  `NeutralToneMapping` keeps saturated cloth from bleaching the way ACES does.
-  Its three aim directions are authored in camera space and rotated by the
-  camera's orientation once per frame (three quaternion rotations, no
-  allocation), so the lit side follows the orbit the way the game lights the
-  character relative to the view; pinned to the world, the visible half fell
-  into shadow and the shading read as baked.
+- **Shading**: the surface pass is a viewer-owned shader, not a PBR light sum:
+  one wide, smooth key ramp (`0.54 + 0.48 * smoothstep(-0.62, 0.62, ndl)`, a
+  1.24-wide window on `normal · light`, 1.89:1 bright-to-shadow), a cool fill
+  from the right, a cool rim opposite the view, a low-contrast highlight for
+  metal trim, and per-part diffuse with alpha-tested cut-outs (hair, lace). The
+  ramp is smooth on purpose: the reference shades skin and cloth as a brightness
+  gradient with no band edge, so there is no terminator line and no flat tone
+  plateau to read as "hard". The shadow floor (0.54) keeps the shadow side only
+  slightly darker than the lit side, which is what gives skin its roundness, and
+  keeps dark cloth off black.
+  The rim and the highlight **multiply the albedo** instead of being added to
+  it. Added terms ignore what the surface is, so the old additive Fresnel glow
+  lifted every silhouette — black cloth, hair, metal trim — towards white at the
+  grazing angles where it peaked, which is the white halo the owner reported;
+  measured, it lifted up to 162 of 255 luminance levels on a single pixel and
+  more than 20 levels on 16 % of the model. Scaled by the albedo, the same rig
+  keeps a cool edge on skin and metal and leaves dark cloth dark, and the whole
+  rig's sum stays under the tone mapper's white (no model pixel reaches 250 in
+  any channel on the test mods).
+  Black leather needs one more thing, and it cannot be light: the neutral tone
+  map subtracts the darkest channel, which cancels a small fill on saturated
+  near-black material (+0.02 of linear light moved a stocking pixel by 1/255).
+  So the floor is raised *after* the curve instead — a gamma of
+  `1 - 0.18 * darkness * sky` on the mapped colour, where `darkness` is how dark
+  the albedo is and `sky` is the world-space up-facing term. It cannot clip a
+  highlight (1.0 is a fixed point), it moves a bright pixel by nothing at all,
+  and neither factor depends on the view, so it cannot bring the grazing-angle
+  halo back. Measured against the additive-fill build: boot and stocking leather
+  pixels gain 1.7x and 1.5x in standard deviation — the folds, seams and the
+  cylinder of a leg read again — while no pixel anywhere moves by 18/255 or more.
+  The rig is a three-light studio — warm key from the upper left, cool fill from
+  the right, cool rim from behind — and `NeutralToneMapping` keeps saturated
+  cloth from bleaching the way ACES does. Its three aim directions are authored
+  in camera space and rotated by the camera's orientation once per frame (three
+  quaternion rotations, no allocation), so the lit side follows the orbit the
+  way the game lights the character relative to the view; pinned to the world,
+  the visible half fell into shadow and the shading read as baked.
   There is no ground plane and no shadow map, so the preview casts **no**
-  shadow at all: what reads as a shadow is the cel ramp's shadow band on the
-  surface plus the ink shell, and both follow the view with the rig.
+  shadow at all: what reads as a shadow is the ramp's shadow on the surface
+  plus the ink shell, and both follow the view with the rig.
   Normals flip on back faces because mod meshes are not consistently wound.
-  - View modes on the renderer: **In-Game** (the cel look), **3D Diffuse** (unlit
-    albedo, no ink — for checking what the mod ships), **Outline** (the flat
-    pass with ink), **Wire** (triangle edges). The panel's existing Outline and
-    Wire switches drive In-Game/Outline/Wire today, and a `mode` prop overrides
-    them when the picker lands.
+  - View modes on the renderer: **In-Game** (the shaded look), **3D Diffuse**
+    (unlit albedo, no ink — for checking what the mod ships), **Outline** (the
+    flat pass with ink), **Wire** (triangle edges). The panel's existing Outline
+    and Wire switches drive In-Game/Outline/Wire today, and a `mode` prop
+    overrides them when the picker lands.
   - Ink is a back-face shell pushed in clip space, so its thickness is a
     constant number of CSS pixels at any zoom or window size; cut-out parts drop
     the shell over transparent texels so hair cards are not traced.
