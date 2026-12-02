@@ -327,11 +327,10 @@ pub struct ModSummary {
     pub author: Option<String>,
     pub category: Option<String>,
     pub sub_category: Option<String>,
-    /// Canonical roster name for the subcategory, or the GameBanana name kept
-    /// visible while the category is unmapped.
+    /// The category the subcategory resolves to: a roster display name, or
+    /// GameBanana's own name for a category the roster does not name (which is
+    /// auto-registered, never flagged).
     pub character: Option<String>,
-    /// True when a character subcategory has no roster match yet.
-    pub character_unmapped: bool,
     pub likes: u32,
     pub views: u32,
     pub version: Option<String>,
@@ -471,7 +470,7 @@ pub fn summarize(record: &RawRecord) -> ModSummary {
     let sub_category = record.sub_category.as_ref().and_then(RawCategory::label);
 
     // Only Character Skins leaves are characters. A UI or Bangboo leaf is its
-    // own target, not a roster name, so it must not be reported as unmapped.
+    // own target, not a roster name, so it must not be reported as one.
     let is_character = category
         .as_deref()
         .map(|name| name.eq_ignore_ascii_case("Character Skins"))
@@ -481,7 +480,7 @@ pub fn summarize(record: &RawRecord) -> ModSummary {
     } else {
         crate::mods::character_map::ResolvedCharacter {
             character: None,
-            unmapped: false,
+            auto: false,
         }
     };
 
@@ -495,7 +494,6 @@ pub fn summarize(record: &RawRecord) -> ModSummary {
         category,
         sub_category,
         character: resolved.character,
-        character_unmapped: resolved.unmapped,
         likes: record.like_count.unwrap_or(0),
         views: record.view_count.unwrap_or(0),
         version: non_empty(record.version.clone()),
@@ -624,10 +622,9 @@ mod tests {
         };
         let summary = summarize(&ellen);
         assert_eq!(summary.character.as_deref(), Some("Ellen Joe"));
-        assert!(!summary.character_unmapped);
 
-        // A category the roster does not name keeps its GameBanana label and is
-        // flagged unmapped instead of disappearing into Uncategorized.
+        // A category the roster does not name keeps its GameBanana label as its
+        // own category — auto-registered, not a placeholder.
         let nova = RawRecord {
             id: 2,
             name: "Nova".into(),
@@ -641,9 +638,8 @@ mod tests {
         };
         let summary = summarize(&nova);
         assert_eq!(summary.character.as_deref(), Some("Nova Quill"));
-        assert!(summary.character_unmapped);
 
-        // Root categories are not characters, so their leaf is not unmapped.
+        // Root categories are not characters, so their leaf names nobody.
         let ui = RawRecord {
             id: 3,
             name: "UI pack".into(),
@@ -657,7 +653,6 @@ mod tests {
         };
         let summary = summarize(&ui);
         assert_eq!(summary.character, None);
-        assert!(!summary.character_unmapped);
     }
 
     #[test]

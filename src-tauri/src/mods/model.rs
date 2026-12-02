@@ -11,11 +11,10 @@ pub struct InstalledMod {
     pub base_name: String,
     /// Friendly name from `.zzmm.json`, falling back to the folder name.
     pub display_name: String,
-    /// Best-effort character used for grouping.
+    /// Best-effort character used for grouping. A category GameBanana names but
+    /// the roster does not is auto-registered, so this is the category's own
+    /// name rather than a placeholder.
     pub character: String,
-    /// True when `character` is a GameBanana category the roster does not name
-    /// yet. It stays its own group instead of collapsing into `Uncategorized`.
-    pub character_unmapped: bool,
     /// True when `character` was inferred only from the mod's contents — a
     /// resource file name or free text — and not from its names or hashes.
     pub character_inferred: bool,

@@ -177,12 +177,11 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
             name_hints: &info.name_hints,
             resource_hints: &info.resource_hints,
             text_hints: &info.text_hints,
-            content_character,
+            content_character: content_character.as_deref(),
         },
     );
 
     let character_inferred = guess.inferred();
-    let character_unmapped = characters::is_unmapped_category(&guess.name);
     let character = guess.name;
 
     let mut hashes: Vec<String> = info
@@ -199,7 +198,6 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
             base_name: base_name.to_string(),
             display_name,
             character,
-            character_unmapped,
             character_inferred,
             enabled,
             linked,
@@ -229,9 +227,9 @@ fn display_name(metadata: &Option<metadata::ModMetadata>, base_name: &str) -> St
 /// section repeated in several INIs cannot outvote the real one. A tie means
 /// the content names two characters (a shared or mixed mod), which is not a
 /// confident answer; names are then used instead.
-fn hash_character(hashes: &[ScannedHash]) -> Option<&'static str> {
+fn hash_character(hashes: &[ScannedHash]) -> Option<String> {
     let database = Database::bundled();
-    let mut votes: HashMap<&'static str, usize> = HashMap::new();
+    let mut votes: HashMap<String, usize> = HashMap::new();
     let mut seen: HashSet<&str> = HashSet::new();
 
     for scanned in hashes {
@@ -243,6 +241,8 @@ fn hash_character(hashes: &[ScannedHash]) -> Option<&'static str> {
         let Some(entry) = database.get(hash) else {
             continue;
         };
+        // A module the roster does not name can still be an auto-registered
+        // GameBanana category, so a hash resolves those too.
         let Some(character) = characters::fixer_module_character(&entry.character) else {
             continue;
         };
@@ -250,17 +250,23 @@ fn hash_character(hashes: &[ScannedHash]) -> Option<&'static str> {
         *votes.entry(character).or_default() += 1;
     }
 
-    let mut best: Option<(&'static str, usize)> = None;
+    let mut best: Option<(String, usize)> = None;
     let mut tied = false;
     for (character, count) in votes {
-        match best {
-            None => best = Some((character, count)),
-            Some((_, best_count)) if count > best_count => {
-                best = Some((character, count));
-                tied = false;
-            }
-            Some((_, best_count)) if count == best_count => tied = true,
-            _ => {}
+        if best
+            .as_ref()
+            .map_or(false, |(_, best_count)| count == *best_count)
+        {
+            tied = true;
+            continue;
+        }
+
+        if best
+            .as_ref()
+            .map_or(true, |(_, best_count)| count > *best_count)
+        {
+            best = Some((character, count));
+            tied = false;
         }
     }
 
@@ -821,10 +827,10 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
-    /// A gamebanana category the roster does not name yet keeps its own name
-    /// and is flagged unmapped, instead of collapsing into `Uncategorized`.
+    /// A gamebanana category the roster does not name is auto-registered, so a
+    /// mod for it gets that category instead of collapsing into `Uncategorized`.
     #[test]
-    fn a_known_unmapped_category_stays_visible_and_flagged() {
+    fn an_auto_registered_category_stays_its_own_group() {
         let _guard = characters::registry_test_lock();
         let root = temp_mods_dir();
 
@@ -833,12 +839,11 @@ mod tests {
             r#"{"character":"Nova Quill"}"#,
         );
 
-        characters::set_unmapped_categories(vec!["Nova Quill".to_string()]);
+        characters::set_auto_categories(vec!["Nova Quill".to_string()]);
         let result = scan(&root, |_| {}).expect("scan");
         assert_eq!(result.mods[0].character, "Nova Quill");
-        assert!(result.mods[0].character_unmapped);
 
-        characters::set_unmapped_categories(Vec::<String>::new());
+        characters::set_auto_categories(Vec::<String>::new());
 
         fs::remove_dir_all(&root).ok();
     }
@@ -935,7 +940,6 @@ mod tests {
         let result = scan(&root, |_| {}).expect("scan");
         assert_eq!(result.mods[0].character, "Ellen Joe");
         assert!(result.mods[0].character_inferred);
-        assert!(!result.mods[0].character_unmapped);
 
         fs::remove_dir_all(&root).ok();
     }
@@ -958,12 +962,12 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
-    /// A GameBanana category the roster does not name yet is recovered from the
-    /// mod's text and stays flagged, instead of collapsing into Uncategorized.
+    /// An auto-registered GameBanana category is recovered from the mod's text,
+    /// so a brand-new character is grouped like any other category.
     #[test]
-    fn names_an_unmapped_gamebanana_character_from_ini_text() {
+    fn names_an_auto_registered_character_from_ini_text() {
         let _guard = characters::registry_test_lock();
-        characters::set_unmapped_categories(vec!["Kafka".to_string()]);
+        characters::set_auto_categories(vec!["Kafka".to_string()]);
 
         let root = temp_mods_dir();
         write_file(
@@ -973,10 +977,9 @@ mod tests {
 
         let result = scan(&root, |_| {}).expect("scan");
         assert_eq!(result.mods[0].character, "Kafka");
-        assert!(result.mods[0].character_unmapped);
         assert!(result.mods[0].character_inferred);
 
-        characters::set_unmapped_categories(Vec::<String>::new());
+        characters::set_auto_categories(Vec::<String>::new());
         fs::remove_dir_all(&root).ok();
     }
 

@@ -54,7 +54,7 @@ export function CharacterMapSection() {
     <Panel
       eyebrow="GameBanana"
       title="Character categories"
-      description="Character skins are mapped onto the ZZMM roster automatically. New GameBanana categories stay visible as their own entry, marked unmapped, until a later sync or roster update names them."
+      description="Character skins are mapped onto the ZZMM roster automatically. A GameBanana category the roster has not named yet becomes its own category under GameBanana's name, with no manual step; a later sync or roster update converges it onto the roster name."
       action={
         <Button
           size="sm"
@@ -86,7 +86,8 @@ export function CharacterMapSection() {
                   : "Live sync"}
             </Badge>
             <span className="font-mono text-[10px] text-zinc-500">
-              {status.mapped} of {status.subcategories} categories mapped
+              {status.roster} of {status.subcategories} categories named by the
+              roster
             </span>
             <span className="font-mono text-[10px] text-zinc-500">
               Last synced{" "}
@@ -101,13 +102,18 @@ export function CharacterMapSection() {
             </p>
           ) : null}
 
-          {status.unmapped > 0 ? (
+          {status.auto > 0 ? (
             <div>
               <p className="font-display text-[10px] uppercase tracking-[0.18em] text-zinc-500">
-                Unmapped GameBanana categories
+                Named by GameBanana
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+                The roster does not name these categories yet. They are ordinary
+                categories under GameBanana's own name, and a later sync or
+                roster update converges them onto the roster name.
               </p>
               <p className="mt-1 flex flex-wrap gap-1.5">
-                {status.unmappedNames.map((name) => (
+                {status.autoNames.map((name) => (
                   <span
                     key={name}
                     className="rounded border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
@@ -119,7 +125,7 @@ export function CharacterMapSection() {
             </div>
           ) : (
             <p className="text-[11px] leading-relaxed text-zinc-500">
-              Every GameBanana character category maps onto the roster.
+              Every GameBanana character category is named by the roster.
             </p>
           )}
 

@@ -6,10 +6,19 @@
 //! resolves each one onto the roster, and persists the result next to the
 //! settings so browsing and grouping keep working offline.
 //!
+//! A subcategory the roster does not name is *auto-registered*: it becomes a
+//! first-class category whose display name is GameBanana's own, so there is no
+//! manual mapping step and nothing is labelled unmapped. `auto` on
+//! [`CategoryMapping`] only records which of the two a name was, for the
+//! Settings diagnostic surface, and drives the whole-token, roster-loses-never
+//! matching in [`super::characters`].
+//!
 //! The bundled baseline (generated from a live fetch, see
-//! `assets/character-map.baseline.json`) is the offline fallback. A sync never
-//! destroys a good mapping: fetch errors, unknown payload shapes and empty
-//! responses leave the current entries in place and only record a diagnostic.
+//! `assets/character-map.baseline.json`) is the offline fallback and carries the
+//! auto entries too, so a machine that has never synced groups them identically.
+//! A sync never destroys a good mapping: fetch errors, unknown payload shapes and
+//! empty responses leave the current entries in place and only record a
+//! diagnostic.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -33,7 +42,7 @@ pub const MAP_FILE: &str = "character-map.json";
 
 /// Bumped whenever the persisted shape changes; an older file is replaced by the
 /// bundled baseline instead of being misread.
-pub const MAP_VERSION: u32 = 1;
+pub const MAP_VERSION: u32 = 2;
 
 /// How long a mapping is trusted before a background refresh is attempted.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -67,17 +76,22 @@ fn category_id_from_url(url: Option<&str>) -> Option<u64> {
 // Persisted model
 // ---------------------------------------------------------------------------
 
-/// One GameBanana subcategory and the roster name it resolves to. `character`
-/// is `None` while the roster has no match, so the category keeps its
-/// GameBanana name and is reported as unmapped.
+/// One GameBanana subcategory and the category it resolves to. `character` is
+/// the roster display name when the roster names it, and GameBanana's own name
+/// otherwise — an unmapped subcategory is auto-registered as a real category
+/// rather than kept as a placeholder. `auto` records which of the two it was and
+/// is exposed on the diagnostics surface only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryMapping {
     #[serde(default)]
     pub id: u64,
     pub game_banana_name: String,
+    pub character: String,
+    /// True when the roster does not name this category, so it keeps the
+    /// GameBanana name.
     #[serde(default)]
-    pub character: Option<String>,
+    pub auto: bool,
 }
 
 /// Versioned on-disk mapping. `error` is in-memory only (a failed refresh is not
@@ -111,22 +125,23 @@ impl Default for CharacterMap {
     }
 }
 
-/// What one GameBanana subcategory resolves to.
+/// What one GameBanana subcategory resolves to. `character` is the category a
+/// mod is filed under — a roster display name, or GameBanana's own name for an
+/// auto-registered one — and `auto` says which. `None` when there is no
+/// subcategory at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedCharacter {
-    /// Canonical roster name, or the GameBanana name kept visible while the
-    /// category is unmapped. `None` when there is no subcategory at all.
     pub character: Option<String>,
-    /// True when the category is known but no roster name matches it (yet).
-    pub unmapped: bool,
+    /// True when the name came from GameBanana rather than the roster.
+    pub auto: bool,
 }
 
 impl ResolvedCharacter {
     fn none() -> Self {
         Self {
             character: None,
-            unmapped: false,
+            auto: false,
         }
     }
 }
@@ -142,12 +157,13 @@ pub struct CharacterMapStatus {
     pub stale: bool,
     pub endpoint: String,
     pub subcategories: u32,
-    pub mapped: u32,
-    pub unmapped: u32,
+    /// Subcategories whose category name the roster supplies.
+    pub roster: u32,
+    /// Subcategories the roster does not name. They are first-class categories
+    /// all the same; this is diagnostic only.
+    pub auto: u32,
+    pub auto_names: Vec<String>,
     pub error: Option<String>,
-    /// GameBanana names that still have no roster match, so they are visible
-    /// (and can be reported) instead of silently disappearing.
-    pub unmapped_names: Vec<String>,
     /// True when the last refresh replaced the mapping.
     pub updated: bool,
 }
@@ -173,9 +189,11 @@ impl CharacterMap {
         }
     }
 
-    /// Build a map from one API response. Returns `Err` when the payload has no
-    /// usable categories (an API shape change or a temporary outage serialized
-    /// as `[]`), so callers keep the previous mapping.
+    /// Build a map from one API response. Every subcategory becomes a real
+    /// category: the roster name when the roster has one, GameBanana's own name
+    /// (auto-registered) otherwise. Returns `Err` when the payload has no usable
+    /// categories (an API shape change or a temporary outage serialized as
+    /// `[]`), so callers keep the previous mapping.
     pub fn build(
         category_id: u64,
         raw: &[RawSubCategory],
@@ -190,15 +208,19 @@ impl CharacterMap {
                 continue;
             }
 
-            let key = name.to_lowercase();
-            if !seen.insert(key) {
+            // Two GameBanana names that differ only by case or punctuation are
+            // one category.
+            if !seen.insert(category_key(name)) {
                 continue;
             }
+
+            let roster = characters::category_character(name);
 
             entries.push(CategoryMapping {
                 id: category_id_from_url(item.url.as_deref()).unwrap_or(0),
                 game_banana_name: name.to_string(),
-                character: characters::category_character(name).map(str::to_string),
+                character: roster.map(str::to_string).unwrap_or_else(|| name.to_string()),
+                auto: roster.is_none(),
             });
         }
 
@@ -207,9 +229,7 @@ impl CharacterMap {
         }
 
         entries.sort_by(|a, b| {
-            a.game_banana_name
-                .to_lowercase()
-                .cmp(&b.game_banana_name.to_lowercase())
+            category_key(&a.game_banana_name).cmp(&category_key(&b.game_banana_name))
         });
 
         Ok(Self {
@@ -222,19 +242,12 @@ impl CharacterMap {
         })
     }
 
-    /// Keep categories that vanished upstream so mods already grouped under
-    /// them still resolve; a category shared with the fresh response is not
-    /// duplicated.
+    /// Keep categories that vanished upstream — and the previous name a
+    /// GameBanana rename replaced — so mods already grouped under them still
+    /// resolve. A category the fresh response still has is not duplicated.
     pub fn merge_previous(&mut self, previous: &Self) {
         for old in &previous.entries {
-            let present = self.entries.iter().any(|entry| {
-                (entry.id != 0 && entry.id == old.id)
-                    || entry
-                        .game_banana_name
-                        .eq_ignore_ascii_case(&old.game_banana_name)
-            });
-
-            if !present {
+            if self.entry(&old.game_banana_name).is_none() {
                 self.entries.push(old.clone());
             }
         }
@@ -242,10 +255,11 @@ impl CharacterMap {
 
     /// Resolve one GameBanana subcategory name.
     ///
-    /// The live roster is consulted first, so a later roster update maps a
-    /// previously unmapped category without a fresh sync. Then the persisted
-    /// mapping supplies a stored match. Anything else keeps its GameBanana name
-    /// and is flagged unmapped — never `Uncategorized`.
+    /// The live roster is consulted first, so the moment a later roster update
+    /// names a previously auto-registered category it converges onto the roster
+    /// name without waiting for a sync. Then the persisted mapping supplies the
+    /// stored category. A category the map has never seen keeps its GameBanana
+    /// name as its own — never `Uncategorized`.
     pub fn resolve(&self, name: &str) -> ResolvedCharacter {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -255,38 +269,38 @@ impl CharacterMap {
         if let Some(character) = characters::category_character(trimmed) {
             return ResolvedCharacter {
                 character: Some(character.to_string()),
-                unmapped: false,
+                auto: false,
             };
         }
 
         if let Some(entry) = self.entry(trimmed) {
-            if let Some(character) = &entry.character {
-                return ResolvedCharacter {
-                    character: Some(character.clone()),
-                    unmapped: false,
-                };
-            }
+            return ResolvedCharacter {
+                character: Some(entry.character.clone()),
+                auto: entry.auto,
+            };
         }
 
         ResolvedCharacter {
             character: Some(trimmed.to_string()),
-            unmapped: true,
+            auto: true,
         }
     }
 
-    /// The stored entry for one GameBanana name, case-insensitive.
+    /// The stored entry for one GameBanana name, case- and
+    /// punctuation-insensitive.
     pub fn entry(&self, name: &str) -> Option<&CategoryMapping> {
-        let name = name.trim();
+        let key = category_key(name.trim());
         self.entries
             .iter()
-            .find(|entry| entry.game_banana_name.eq_ignore_ascii_case(name))
+            .find(|entry| category_key(&entry.game_banana_name) == key)
     }
 
-    pub fn unmapped_names(&self) -> Vec<String> {
+    /// The categories the roster does not name, under their GameBanana spelling.
+    pub fn auto_names(&self) -> Vec<String> {
         self.entries
             .iter()
-            .filter(|entry| entry.character.is_none())
-            .map(|entry| entry.game_banana_name.clone())
+            .filter(|entry| entry.auto)
+            .map(|entry| entry.character.clone())
             .collect()
     }
 
@@ -296,8 +310,8 @@ impl CharacterMap {
     }
 
     pub fn status(&self, updated: bool) -> CharacterMapStatus {
-        let unmapped_names = self.unmapped_names();
-        let unmapped = unmapped_names.len() as u32;
+        let auto_names = self.auto_names();
+        let auto = auto_names.len() as u32;
 
         CharacterMapStatus {
             version: self.version,
@@ -307,13 +321,32 @@ impl CharacterMap {
             stale: is_stale(self),
             endpoint: endpoint(self.category_id),
             subcategories: self.entries.len() as u32,
-            mapped: (self.entries.len() as u32).saturating_sub(unmapped),
-            unmapped,
+            roster: (self.entries.len() as u32).saturating_sub(auto),
+            auto,
+            auto_names,
             error: self.error.clone(),
-            unmapped_names,
             updated,
         }
     }
+}
+
+/// Fold a GameBanana subcategory name to its identity: lowercase, punctuation
+/// dropped, separator runs collapsed. Two names that differ only by case or
+/// punctuation share a key, so they are one category.
+fn category_key(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(|character| {
+            if character.is_alphanumeric() {
+                character.to_lowercase().collect::<Vec<_>>()
+            } else {
+                vec![' ']
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn now_secs() -> i64 {
@@ -351,13 +384,13 @@ fn publish(map: &CharacterMap) {
         *current = map.clone();
     }
 
-    // The scanner uses this set to keep an unmapped GameBanana name out of
-    // `Uncategorized`.
-    characters::set_unmapped_categories(
+    // The scanner resolves a mod onto these names, so an auto-registered
+    // category is a real category that keeps GameBanana's spelling.
+    characters::set_auto_categories(
         map.entries
             .iter()
-            .filter(|entry| entry.character.is_none())
-            .map(|entry| entry.game_banana_name.clone()),
+            .filter(|entry| entry.auto)
+            .map(|entry| entry.character.clone()),
     );
 }
 
@@ -537,61 +570,102 @@ mod tests {
     }
 
     #[test]
-    fn fictional_new_character_is_its_own_unmapped_category() {
+    fn an_unknown_subcategory_auto_registers_as_its_own_category() {
         let map = fixture_map();
 
         let status = map.status(false);
         assert_eq!(status.subcategories, 5);
-        assert_eq!(status.mapped, 4);
-        assert_eq!(status.unmapped, 1);
-        assert_eq!(status.unmapped_names, vec!["Nova Quill".to_string()]);
+        assert_eq!(status.roster, 4);
+        assert_eq!(status.auto, 1);
+        assert_eq!(status.auto_names, vec!["Nova Quill".to_string()]);
 
+        // The GameBanana name is the category: a real entry, not a placeholder.
         let nova = map.resolve("Nova Quill");
         assert_eq!(nova.character.as_deref(), Some("Nova Quill"));
-        assert!(nova.unmapped);
+        assert!(nova.auto);
+        assert_eq!(map.entry("nova quill").map(|entry| entry.id), Some(99999));
+        assert_eq!(map.entry("nova quill").map(|entry| entry.auto), Some(true));
 
-        // Existing mappings are untouched.
+        // Existing mappings are untouched, and a roster name is never auto.
         let ellen = map.resolve("Ellen Joe");
         assert_eq!(ellen.character.as_deref(), Some("Ellen Joe"));
-        assert!(!ellen.unmapped);
-        assert_eq!(
-            map.resolve("Soldier 0 Anby").character.as_deref(),
-            Some("Soldier 0 Anby")
-        );
-
-        assert_eq!(map.entry("nova quill").map(|entry| entry.id), Some(99999));
+        assert!(!ellen.auto);
+        let anby = map.resolve("Soldier 0 Anby");
+        assert_eq!(anby.character.as_deref(), Some("Soldier 0 Anby"));
+        assert!(!anby.auto);
     }
 
     #[test]
-    fn later_sync_maps_a_previously_unmapped_name() {
+    fn case_and_punctuation_variants_are_one_entry() {
+        let variants = r#"[
+            {"_sName": "Nova Quill", "_sUrl": "https://gamebanana.com/mods/cats/99999"},
+            {"_sName": "NOVA-QUILL", "_sUrl": "https://gamebanana.com/mods/cats/99999"},
+            {"_sName": "nova  quill!", "_sUrl": "https://gamebanana.com/mods/cats/99999"},
+            {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341"}
+        ]"#;
+
+        let map =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(variants), 1_700_000_000).expect("map");
+
+        assert_eq!(map.entries.len(), 2);
+        assert_eq!(
+            map.resolve("Nova-Quill").character.as_deref(),
+            Some("Nova Quill")
+        );
+        assert_eq!(map.entry("NOVA QUILL").map(|entry| entry.auto), Some(true));
+        assert_eq!(map.auto_names(), vec!["Nova Quill".to_string()]);
+    }
+
+    /// When the roster catches up, the next sync converges the auto entry onto
+    /// the roster name without losing anything: the name a mod is filed under,
+    /// the per-mod toggle store and the ignore list are all keyed elsewhere
+    /// (folder names, INI hashes), so they keep working.
+    #[test]
+    fn a_later_sync_converges_an_auto_category_onto_the_roster() {
         // First fetch: GameBanana knows the category, the roster does not yet.
         let first = fixture_map();
-        assert!(first.resolve("Nova Quill").unmapped);
+        assert!(first.entry("Nova Quill").expect("nova entry").auto);
 
-        // A later sync (after a roster/alias update) resolves the same
-        // GameBanana category to a roster name and keeps the id, so the stored
-        // mapping is upgraded in place.
-        let later = r#"[
-            {"_sName": "Nova Quill", "_sUrl": "https://gamebanana.com/mods/cats/99999", "_nItemCount": 1},
-            {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341", "_nItemCount": 151}
-        ]"#;
-        let mut second = CharacterMap::build(SKINS_CATEGORY_ID, &raw(later), 1_700_100_000)
-            .expect("second map");
-        // Simulate a roster update: the category now resolves to a name.
+        // The next sync re-evaluates every GameBanana name against the current
+        // roster, so a name the roster gained stops being auto.
+        let mut second =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(FIXTURE), 1_700_100_000).expect("second");
         let nova = second
             .entries
             .iter_mut()
             .find(|entry| entry.game_banana_name == "Nova Quill")
             .expect("Nova Quill entry");
-        nova.character = Some("Nova Quill".to_string());
+        nova.auto = false;
 
-        let mut merged = second.clone();
+        let resolved = second.resolve("Nova Quill");
+        assert_eq!(resolved.character.as_deref(), Some("Nova Quill"));
+        assert!(!resolved.auto);
+        assert_eq!(second.auto_names(), Vec::<String>::new());
+        // The id and the name a mod is filed under are unchanged.
+        assert_eq!(second.entry("Nova Quill").map(|entry| entry.id), Some(99999));
+    }
+
+    /// A GameBanana rename keeps the category id but changes the name; the old
+    /// name is what installed mods are labelled with, so it stays resolvable.
+    #[test]
+    fn a_renamed_category_still_resolves_under_its_old_name() {
+        let first = fixture_map();
+
+        let renamed = r#"[
+            {"_sName": "Nova Quill Reborn", "_sUrl": "https://gamebanana.com/mods/cats/99999"}
+        ]"#;
+        let mut merged =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(renamed), 1_700_100_000).expect("renamed");
         merged.merge_previous(&first);
 
-        let resolved = merged.resolve("Nova Quill");
-        assert_eq!(resolved.character.as_deref(), Some("Nova Quill"));
-        assert!(!resolved.unmapped);
-        assert_eq!(merged.unmapped_names(), Vec::<String>::new());
+        assert_eq!(
+            merged.entry("Nova Quill Reborn").map(|entry| entry.id),
+            Some(99999)
+        );
+        assert_eq!(
+            merged.resolve("Nova Quill").character.as_deref(),
+            Some("Nova Quill")
+        );
         // The category that disappeared upstream is retained, not dropped.
         assert!(merged.entry("Velina Airgid").is_some());
     }
@@ -605,8 +679,8 @@ mod tests {
         assert_eq!(after.entries, before.entries);
         assert_eq!(after.fetched_at, before.fetched_at);
         let status = after.status(false);
-        assert_eq!(status.mapped, before.status(false).mapped);
-        assert_eq!(status.unmapped_names, vec!["Nova Quill".to_string()]);
+        assert_eq!(status.roster, before.status(false).roster);
+        assert_eq!(status.auto_names, vec!["Nova Quill".to_string()]);
         assert!(status
             .error
             .as_deref()
@@ -632,7 +706,7 @@ mod tests {
             status.error.as_deref(),
             Some("GameBanana request failed: offline: could not reach gamebanana.com")
         );
-        assert_eq!(status.mapped, 4);
+        assert_eq!(status.roster, 4);
         // The file is untouched, so a restart still loads the last good map.
         let reloaded = CharacterMap::build(
             SKINS_CATEGORY_ID,
@@ -661,18 +735,19 @@ mod tests {
     }
 
     #[test]
-    fn bundled_baseline_maps_every_live_roster_category() {
+    fn bundled_baseline_covers_every_live_roster_category() {
         // Generated from https://gamebanana.com/apiv11/ModCategory/30305/SubCategories
-        // on 2026-12-02: 67 subcategories, 64 resolved by name, 3 unmapped.
+        // on 2026-12-02: 67 subcategories, 64 named by the roster, 3
+        // auto-registered under their GameBanana names.
         let baseline = CharacterMap::baseline();
         let status = baseline.status(false);
 
         assert_eq!(status.category_id, SKINS_CATEGORY_ID);
         assert_eq!(status.subcategories, 67);
-        assert_eq!(status.mapped, 64);
-        assert_eq!(status.unmapped, 3);
+        assert_eq!(status.roster, 64);
+        assert_eq!(status.auto, 3);
         assert_eq!(
-            status.unmapped_names,
+            status.auto_names,
             vec![
                 "Kafka".to_string(),
                 "Robin".to_string(),
@@ -683,14 +758,18 @@ mod tests {
             baseline.resolve("Ellen Joe").character.as_deref(),
             Some("Ellen Joe")
         );
+        // Every subcategory resolves to a category, auto-registered or not.
+        let kafka = baseline.resolve("Kafka");
+        assert_eq!(kafka.character.as_deref(), Some("Kafka"));
+        assert!(kafka.auto);
     }
 
     #[test]
-    fn resolves_unknown_subcategories_as_visible_and_unmapped() {
+    fn resolves_unknown_subcategories_as_their_own_category() {
         let map = CharacterMap::default();
         let resolved = map.resolve("Future Character");
         assert_eq!(resolved.character.as_deref(), Some("Future Character"));
-        assert!(resolved.unmapped);
+        assert!(resolved.auto);
         assert_eq!(map.resolve("   ").character, None);
     }
 
@@ -710,12 +789,12 @@ mod tests {
 
         let status = map.status(false);
         eprintln!(
-            "endpoint={} subcategories={} mapped={} unmapped={} names={:?}",
+            "endpoint={} subcategories={} roster={} auto={} autoNames={:?}",
             status.endpoint,
             status.subcategories,
-            status.mapped,
-            status.unmapped,
-            status.unmapped_names
+            status.roster,
+            status.auto,
+            status.auto_names
         );
 
         let json = serde_json::to_string_pretty(&map).expect("serialize baseline");

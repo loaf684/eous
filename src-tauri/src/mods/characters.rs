@@ -246,8 +246,8 @@ pub struct ModSignals<'a> {
     pub resource_hints: &'a [String],
     /// Bounded free text from INI bodies and readme files.
     pub text_hints: &'a [String],
-    /// The roster name the mod's own INI hashes point at.
-    pub content_character: Option<&'static str>,
+    /// The character the mod's own INI hashes point at.
+    pub content_character: Option<&'a str>,
 }
 
 /// As [`guess_with_context`], but `content_character` is the roster name the
@@ -259,7 +259,7 @@ pub fn guess_with_content(
     base_name: &str,
     display_name: &str,
     hints: &[String],
-    content_character: Option<&'static str>,
+    content_character: Option<&str>,
 ) -> String {
     guess_with_signals(
         metadata,
@@ -287,12 +287,12 @@ pub fn guess_with_content(
 /// 6. free text: INI bodies/comments and readme/txt/md/json files.
 ///
 /// A weaker source may only suggest a name; it never overrides a stronger one.
-/// Candidates come from both the roster and the GameBanana map's names,
-/// including the categories the roster does not name yet. Every source is
-/// matched on whole tokens with the roster's longest-alias rule, so a bare
-/// substring can never select a character. When two different candidates tie on
-/// the longest match inside the same source, the result is `Uncategorized`
-/// rather than a coin flip.
+/// Candidates come from both the roster and the auto-registered GameBanana
+/// categories. Every source is matched on whole tokens, so a bare substring can
+/// never select a character. A roster name always wins: the auto-registered
+/// GameBanana categories are only consulted when no roster name matches the
+/// source at all. When two different candidates tie on the longest match inside
+/// the same source, the result is `Uncategorized` rather than a coin flip.
 pub fn guess_with_signals(
     metadata: Option<&ModMetadata>,
     signals: &ModSignals,
@@ -306,10 +306,10 @@ pub fn guess_with_signals(
             return CharacterGuess::new(label, CharacterSource::Sidecar);
         }
 
-        // A GameBanana category the roster does not name yet keeps the
-        // GameBanana name so a brand-new character stays visible as its own
-        // category instead of collapsing into `Uncategorized`.
-        if let Some(label) = unmapped_category(label) {
+        // An auto-registered GameBanana category keeps the GameBanana name so a
+        // brand-new character stays its own category instead of collapsing into
+        // `Uncategorized`.
+        if let Some(label) = auto_category(label) {
             return CharacterGuess::new(label, CharacterSource::Sidecar);
         }
     }
@@ -369,9 +369,15 @@ pub fn guess_with_signals(
 /// Map a fixer-database character module (`VelinaShadeOfLeisure`,
 /// `Soldier11`) onto the roster display name (`Velina Airgid`, `Soldier 11`).
 /// The database names are camel-case module names, so tokenizing them is what
-/// lets [`roster_match`] find the character inside.
-pub fn fixer_module_character(module: &str) -> Option<&'static str> {
-    category_character(module)
+/// lets [`roster_match`] find the character inside. A module the roster does not
+/// name still matches an auto-registered GameBanana category on whole tokens, so
+/// a hash can resolve a brand-new character too.
+pub fn fixer_module_character(module: &str) -> Option<String> {
+    if let Some(character) = category_character(module) {
+        return Some(character.to_string());
+    }
+
+    auto_candidate(module)
 }
 
 /// Resolve one GameBanana subcategory name onto the canonical roster display
@@ -382,22 +388,25 @@ pub fn category_character(name: &str) -> Option<&'static str> {
     roster_match(name).map(|(character, _)| character)
 }
 
-/// The set of GameBanana subcategories that matched no roster entry on the last
-/// sync. They are kept as their own category (never `Uncategorized`) and become
-/// ordinary roster names the moment a later sync or roster update maps them.
-static UNMAPPED_CATEGORIES: LazyLock<RwLock<HashMap<String, String>>> =
+/// The GameBanana subcategories that matched no roster entry on the last sync.
+/// They are ordinary categories — named exactly as GameBanana names them — so a
+/// mod resolves to one from its sidecar label, its folder/INI names or its
+/// content instead of collapsing into `Uncategorized` or keeping a raw folder
+/// name. Registry lookups are whole-token only (see [`for_each_auto_candidate`])
+/// and never beat a roster name, so a loose substring cannot invent a category.
+static AUTO_CATEGORIES: LazyLock<RwLock<HashMap<String, String>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
-fn unmapped_categories() -> &'static RwLock<HashMap<String, String>> {
-    &UNMAPPED_CATEGORIES
+fn auto_categories() -> &'static RwLock<HashMap<String, String>> {
+    &AUTO_CATEGORIES
 }
 
-/// Replace the known-but-unmapped GameBanana category names, called by
+/// Replace the auto-registered GameBanana category names, called by
 /// [`crate::mods::character_map`] after every sync. Keyed by the lowercase name
 /// so a lookup is one hash; the value keeps the GameBanana spelling so a mod
 /// identified from content is filed under the same label Browse shows.
-pub fn set_unmapped_categories(names: impl IntoIterator<Item = String>) {
-    let mut categories = unmapped_categories()
+pub fn set_auto_categories(names: impl IntoIterator<Item = String>) {
+    let mut categories = auto_categories()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
@@ -410,28 +419,23 @@ pub fn set_unmapped_categories(names: impl IntoIterator<Item = String>) {
     }
 }
 
-/// The GameBanana name to keep for a known-but-unmapped category, `None` when
+/// The GameBanana name to keep for an auto-registered category, `None` when
 /// `value` is not one. Only a name the last sync saw is kept, so a free-text
 /// user label still cannot invent a category.
-fn unmapped_category(value: &str) -> Option<String> {
+fn auto_category(value: &str) -> Option<String> {
     let key = value.trim().to_lowercase();
     if key.is_empty() {
         return None;
     }
 
-    let categories = unmapped_categories()
+    let categories = auto_categories()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     categories.get(&key).cloned()
 }
 
-/// True when `value` is a GameBanana category with no roster match (yet).
-pub fn is_unmapped_category(value: &str) -> bool {
-    unmapped_category(value).is_some()
-}
-
-/// Serializes tests that replace the process-wide unmapped-category set, so a
+/// Serializes tests that replace the process-wide auto-category set, so a
 /// parallel test cannot clear it mid-assertion.
 #[cfg(test)]
 pub(crate) fn registry_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -685,10 +689,36 @@ enum CandidateStep {
     Ignore,
 }
 
-/// The known-but-unmapped GameBanana categories, pre-tokenized so free-text
-/// matching stays cheap. Returns `(canonical name, tokens, length)`.
-fn unmapped_token_index() -> Vec<(String, Vec<String>, usize)> {
-    let categories = unmapped_categories()
+/// One label, pre-tokenized with the first-byte bitmap matching uses, so the
+/// roster pass and the auto-category pass share one tokenization.
+struct PreparedLabel {
+    tokens: Vec<String>,
+    first: [bool; 256],
+}
+
+fn prepare(label: &str) -> Option<PreparedLabel> {
+    let tokens = tokenize(label);
+    if tokens.is_empty() {
+        return None;
+    }
+
+    // Every match needs a label token that *starts with* the candidate's first
+    // byte, so one bitmap of the present first bytes skips almost every alias on
+    // a free-text line.
+    let mut first = [false; 256];
+    for token in &tokens {
+        if let Some(byte) = token.bytes().next() {
+            first[byte as usize] = true;
+        }
+    }
+
+    Some(PreparedLabel { tokens, first })
+}
+
+/// The auto-registered GameBanana categories, pre-tokenized so matching stays
+/// cheap. Returns `(canonical name, tokens, length)`.
+fn auto_token_index() -> Vec<(String, Vec<String>, usize)> {
+    let categories = auto_categories()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
@@ -702,84 +732,109 @@ fn unmapped_token_index() -> Vec<(String, Vec<String>, usize)> {
         .collect()
 }
 
-/// Visit every candidate one label names — a roster alias or a known GameBanana
-/// category, both matched on whole tokens.
-fn for_each_candidate(
-    label: &str,
-    unmapped: &[(String, Vec<String>, usize)],
-    mut visit: impl FnMut(&str, usize),
-) {
-    let tokens = tokenize(label);
-    if tokens.is_empty() {
-        return;
+/// True when `alias_tokens` occurs in `tokens` as consecutive whole tokens.
+/// Auto-registered GameBanana categories match exactly like this: no
+/// camel-case glue, no generic suffix, no version tail, so a GameBanana name can
+/// only match a label that spells it out.
+fn token_window_matches(tokens: &[String], alias_tokens: &[String]) -> bool {
+    if alias_tokens.is_empty() || alias_tokens.len() > tokens.len() {
+        return false;
     }
 
-    // Every match needs a label token that *starts with* the candidate's first
-    // byte, so one bitmap of the present first bytes skips almost every alias on
-    // a free-text line.
-    let mut first_bytes = [false; 256];
-    for token in &tokens {
-        if let Some(first) = token.bytes().next() {
-            first_bytes[first as usize] = true;
-        }
-    }
-
-    for alias in ALIASES.iter() {
-        if first_bytes[alias.first as usize] && alias_matches(&tokens, &alias.tokens) {
-            visit(alias.display, alias.length);
-        }
-    }
-
-    for (display, alias_tokens, length) in unmapped {
-        if alias_tokens
-            .first()
-            .and_then(|token| token.bytes().next())
-            .map_or(false, |first| first_bytes[first as usize])
-            && alias_matches(&tokens, alias_tokens)
-        {
-            visit(display, *length);
-        }
-    }
+    tokens.windows(alias_tokens.len()).any(|window| {
+        window
+            .iter()
+            .zip(alias_tokens)
+            .all(|(token, alias_token)| token == alias_token)
+    })
 }
 
-/// The single strongest candidate across one source's labels. The longest match
-/// wins; two different names of the same length are ambiguous, never a coin
-/// flip.
-fn best_candidate<'a>(labels: impl IntoIterator<Item = &'a str>) -> Candidate {
-    let unmapped = unmapped_token_index();
+/// The single strongest candidate across the prepared labels, drawn from the
+/// roster aliases plus `auto` (empty for the roster-only pass). The longest
+/// match wins; two different names of the same length are ambiguous, never a
+/// coin flip. `None` when this candidate set names nobody.
+fn best_from(
+    labels: &[PreparedLabel],
+    auto: &[(String, Vec<String>, usize)],
+) -> Option<Candidate> {
     let mut best: Option<(String, usize)> = None;
     let mut tied = false;
 
-    for label in labels {
-        for_each_candidate(label, &unmapped, |name, length| {
-            let step = match best.as_ref() {
-                None => CandidateStep::Take,
-                Some((best_name, best_length)) => {
-                    if length > *best_length {
-                        CandidateStep::Take
-                    } else if length == *best_length && best_name.as_str() != name {
-                        CandidateStep::Tie
-                    } else {
-                        CandidateStep::Ignore
-                    }
+    let mut record = |name: &str, length: usize| {
+        let step = match best.as_ref() {
+            None => CandidateStep::Take,
+            Some((best_name, best_length)) => {
+                if length > *best_length {
+                    CandidateStep::Take
+                } else if length == *best_length && best_name.as_str() != name {
+                    CandidateStep::Tie
+                } else {
+                    CandidateStep::Ignore
                 }
-            };
-
-            match step {
-                CandidateStep::Take => {
-                    best = Some((name.to_string(), length));
-                    tied = false;
-                }
-                CandidateStep::Tie => tied = true,
-                CandidateStep::Ignore => {}
             }
-        });
+        };
+
+        match step {
+            CandidateStep::Take => {
+                best = Some((name.to_string(), length));
+                tied = false;
+            }
+            CandidateStep::Tie => tied = true,
+            CandidateStep::Ignore => {}
+        }
+    };
+
+    for label in labels {
+        for alias in ALIASES.iter() {
+            if label.first[alias.first as usize] && alias_matches(&label.tokens, &alias.tokens) {
+                record(alias.display, alias.length);
+            }
+        }
+
+        for (display, alias_tokens, length) in auto {
+            if alias_tokens
+                .first()
+                .and_then(|token| token.bytes().next())
+                .map_or(false, |first| label.first[first as usize])
+                && token_window_matches(&label.tokens, alias_tokens)
+            {
+                record(display, *length);
+            }
+        }
     }
 
     match best {
-        None => Candidate::None,
-        Some(_) if tied => Candidate::Ambiguous,
-        Some((name, _)) => Candidate::Name(name),
+        None => None,
+        Some(_) if tied => Some(Candidate::Ambiguous),
+        Some((name, _)) => Some(Candidate::Name(name)),
+    }
+}
+
+/// The single strongest candidate across one source's labels. A roster name
+/// always wins: the auto-registered GameBanana categories are only consulted
+/// when no roster name matches the source at all, so an auto entry can never
+/// steal a match from the roster.
+fn best_candidate<'a>(labels: impl IntoIterator<Item = &'a str>) -> Candidate {
+    let prepared: Vec<PreparedLabel> = labels.into_iter().filter_map(prepare).collect();
+    if prepared.is_empty() {
+        return Candidate::None;
+    }
+
+    if let Some(candidate) = best_from(&prepared, &[]) {
+        return candidate;
+    }
+
+    best_from(&prepared, &auto_token_index()).unwrap_or(Candidate::None)
+}
+
+/// The longest auto-registered GameBanana category a single label names on whole
+/// tokens, `None` when it names none — or two equally long ones.
+fn auto_candidate(label: &str) -> Option<String> {
+    let prepared = prepare(label)?;
+
+    match best_from(&[prepared], &auto_token_index()) {
+        Some(Candidate::Name(name)) => Some(name),
+        _ => None,
     }
 }
 
@@ -978,11 +1033,11 @@ mod tests {
     #[test]
     fn maps_fixer_module_names_onto_the_roster() {
         assert_eq!(
-            fixer_module_character("VelinaShadeOfLeisure"),
+            fixer_module_character("VelinaShadeOfLeisure").as_deref(),
             Some("Velina Airgid")
         );
-        assert_eq!(fixer_module_character("Soldier11"), Some("Soldier 11"));
-        assert_eq!(fixer_module_character("JaneDoe"), Some("Jane Doe"));
+        assert_eq!(fixer_module_character("Soldier11").as_deref(), Some("Soldier 11"));
+        assert_eq!(fixer_module_character("JaneDoe").as_deref(), Some("Jane Doe"));
         assert_eq!(fixer_module_character("UnknownModule"), None);
     }
 
@@ -1061,18 +1116,16 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_known_unmapped_gamebanana_category_visible() {
+    fn keeps_an_auto_registered_gamebanana_category_visible() {
         let _guard = registry_test_lock();
-        set_unmapped_categories(vec!["Nova Quill".to_string()]);
+        set_auto_categories(vec!["Nova Quill".to_string()]);
 
         // The sidecar keeps the GameBanana name as its own category instead of
-        // collapsing into Uncategorized, and is flagged unmapped.
+        // collapsing into Uncategorized.
         assert_eq!(
             guess(Some(&metadata_character("Nova Quill")), "Some Folder"),
             "Nova Quill"
         );
-        assert!(is_unmapped_category("nova quill"));
-        assert!(!is_unmapped_category("Ellen Joe"));
 
         // A free-text label the last sync never saw still cannot invent one.
         assert_eq!(
@@ -1080,11 +1133,45 @@ mod tests {
             UNCATEGORIZED
         );
 
-        set_unmapped_categories(Vec::<String>::new());
+        set_auto_categories(Vec::<String>::new());
         assert_eq!(
             guess(Some(&metadata_character("Nova Quill")), "Some Folder"),
             UNCATEGORIZED
         );
+    }
+
+    /// An auto entry matches whole tokens only: a GameBanana name is never
+    /// glued to a generic suffix, and it never beats a roster name.
+    #[test]
+    fn auto_categories_match_whole_tokens_and_never_beat_the_roster() {
+        let _guard = registry_test_lock();
+        set_auto_categories(vec!["Nova Quill".to_string(), "Sunbringer".to_string()]);
+
+        // Whole tokens, however they are separated in the label.
+        assert_eq!(guess(None, "Nova Quill Recolour"), "Nova Quill");
+        assert_eq!(guess(None, "NovaQuillMod"), "Nova Quill");
+        assert_eq!(guess(None, "SunbringerMod"), "Sunbringer");
+
+        // A free-text word that merely starts with the name is not the name.
+        assert_eq!(guess(None, "Sunbringers Rejoice"), UNCATEGORIZED);
+
+        // "Robin" is not registered, so a label naming only the roster's
+        // characters stays with the roster.
+        assert_eq!(guess(None, "Ellen Joe Outfit"), "Ellen Joe");
+
+        set_auto_categories(Vec::<String>::new());
+    }
+
+    /// The auto categories are only consulted when no roster name matches the
+    /// source at all, so a longer auto name cannot steal a shorter roster match.
+    #[test]
+    fn a_roster_match_wins_over_a_longer_auto_category() {
+        let _guard = registry_test_lock();
+        set_auto_categories(vec!["Aria Vale".to_string()]);
+
+        assert_eq!(guess(None, "Aria Vale Mod"), "Aria");
+
+        set_auto_categories(Vec::<String>::new());
     }
 
     #[test]
@@ -1244,18 +1331,20 @@ mod tests {
     }
 
     #[test]
-    fn names_an_unmapped_gamebanana_category_from_content() {
+    fn names_an_auto_registered_gamebanana_category_from_content() {
         let _guard = registry_test_lock();
-        set_unmapped_categories(vec!["Kafka".to_string()]);
+        set_auto_categories(vec!["Kafka".to_string()]);
 
         let text = vec!["; Kafka, Blade of the End".to_string()];
         let guess = guess_with_signals(None, &content_signals("Outfit 01", &[], &text));
 
         assert_eq!(guess.name, "Kafka");
         assert_eq!(guess.source, CharacterSource::ContentText);
-        assert!(is_unmapped_category(&guess.name));
 
-        set_unmapped_categories(Vec::<String>::new());
+        // A hash that lands on the GameBanana name resolves it too.
+        assert_eq!(fixer_module_character("KafkaBladeOfTheEnd").as_deref(), Some("Kafka"));
+
+        set_auto_categories(Vec::<String>::new());
     }
 
     #[test]
