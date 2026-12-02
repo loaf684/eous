@@ -61,7 +61,7 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
 
 ## Features
 
-- **Library** — scan the Mods folder, group by character, enable/disable with the `DISABLED_` prefix, and flag hash conflicts between enabled mods.
+- **Library** — scan the Mods folder, group by character, enable/disable with the `DISABLED_` prefix, and flag hash conflicts between enabled mods. Grouping reads the sidecar, the fixer database's hashes, the folder/INI names, the names of the resources a mod ships, and finally INI comments and readme files, so a hand-installed mod with a generic folder name is still filed by character; names found that way carry a `content` badge.
 - **Loadouts** — snapshot the library's enabled/disabled state and restore it later without touching mods added afterward.
 - **GameBanana** — browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
 - **Mod updates** — compare stored file IDs against GameBanana; updates install beside the old folder and disable it instead of deleting.

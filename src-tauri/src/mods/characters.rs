@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 
 use crate::mods::metadata::ModMetadata;
@@ -121,14 +121,44 @@ const GENERIC_TAGS: &[&str] = &[
     "uncategorized",
     "unknown",
     "other",
+    // Body-part and material words that appear in almost every mod. They are
+    // never roster aliases, and listing them keeps the generic-label check
+    // honest for content scanning (a resource called `body.dds` names nobody).
+    "body",
+    "hair",
+    "face",
+    "head",
+    "eye",
+    "eyes",
+    "suit",
+    "clothes",
+    "cloth",
+    "tex",
+    "textures",
+    "normal",
+    "material",
+    "materials",
+    "map",
+    "diffuse",
+    "shadow",
+    "base",
 ];
 
 /// Words creators glue onto a character name (`EllenMod`, `Roxymod`) or append
 /// as separate camel-case tokens (`AliceModMerged`). Used only to accept a token
 /// that starts with a roster alias, never to match arbitrary substrings.
+///
+/// The body-part and material words matter for resource file names, which are
+/// routinely glued (`GracebodyADiffuse.dds`, `EllenhairTexture`). Stripping them
+/// is still anchored at the alias prefix; a token that merely *contains* a
+/// generic word (`database`) names nobody.
 const TOKEN_SUFFIXES: &[&str] = &[
     "mods", "mod", "merged", "merge", "skins", "skin", "outfits", "outfit", "custom", "zzz",
     "xxmi", "3dmigoto",
+    "bodies", "body", "hairs", "hair", "faces", "face", "heads", "head", "eyes", "eye", "suits",
+    "suit", "clothes", "cloth", "textures", "texture", "tex", "normals", "normal", "materials",
+    "material", "maps", "map", "diffuse", "lightmap", "light", "shadow", "mask", "coat", "wing",
+    "knife", "glow", "base",
 ];
 
 /// GameBanana's own root-category names for the two non-character targets.
@@ -157,6 +187,69 @@ pub fn guess_with_context(
     guess_with_content(metadata, base_name, display_name, hints, None)
 }
 
+/// Where a mod's character came from, strongest evidence first. The order is
+/// the resolution order [`guess_with_signals`] implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterSource {
+    /// An explicit `.zzmm.json` label the installer or the user wrote.
+    Sidecar,
+    /// GameBanana's own `UI` / `Bangboo Skins` root category.
+    Category,
+    /// The fixer database resolved one of the mod's `hash =` lines.
+    Hash,
+    /// The mod folder, display name or an INI file name.
+    NameHint,
+    /// The name of a resource shipped inside the mod (`.ib`, `.buf`, `.dds`,
+    /// `.png`).
+    ResourceName,
+    /// Free text in an INI body/comment or a readme/txt/md/json file.
+    ContentText,
+    /// Nothing matched; the mod is `Uncategorized`.
+    None,
+}
+
+/// A decided character and the evidence it rests on.
+#[derive(Debug, Clone)]
+pub struct CharacterGuess {
+    pub name: String,
+    pub source: CharacterSource,
+}
+
+impl CharacterGuess {
+    fn new(name: impl Into<String>, source: CharacterSource) -> Self {
+        Self {
+            name: name.into(),
+            source,
+        }
+    }
+
+    /// True when the name rests only on the weakest evidence — a resource file
+    /// name or free text — so the UI can mark it instead of presenting it as
+    /// certain.
+    pub fn inferred(&self) -> bool {
+        matches!(
+            self.source,
+            CharacterSource::ResourceName | CharacterSource::ContentText
+        )
+    }
+}
+
+/// Everything the scanner knows about one mod, grouped by how much each group
+/// is trusted. Every list may be empty.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModSignals<'a> {
+    pub base_name: &'a str,
+    pub display_name: &'a str,
+    /// INI file names and the nested folders that hold them.
+    pub name_hints: &'a [String],
+    /// Resource file names (stems) shipped inside the mod.
+    pub resource_hints: &'a [String],
+    /// Bounded free text from INI bodies and readme files.
+    pub text_hints: &'a [String],
+    /// The roster name the mod's own INI hashes point at.
+    pub content_character: Option<&'static str>,
+}
+
 /// As [`guess_with_context`], but `content_character` is the roster name the
 /// mod's own INI hashes point at (see [`fixer_module_character`]). The folder
 /// and INI names are only hints: a folder called `1Mod` or `mod_0042` is not a
@@ -168,47 +261,109 @@ pub fn guess_with_content(
     hints: &[String],
     content_character: Option<&'static str>,
 ) -> String {
-    // A sidecar label is a shortcut to a real character, not a category of its
-    // own: it is passed through the same roster so `Velina` and `Velina Airgid`
-    // collapse into one entry, and a stray tag like `Anim.` cannot survive.
+    guess_with_signals(
+        metadata,
+        &ModSignals {
+            base_name,
+            display_name,
+            name_hints: hints,
+            resource_hints: &[],
+            text_hints: &[],
+            content_character,
+        },
+    )
+    .name
+}
+
+/// The character of a mod identified from all of its evidence, in an explicit
+/// precedence order — strongest first:
+///
+/// 1. the `.zzmm.json` sidecar (an explicit label is never replaced);
+/// 2. GameBanana's `UI` / `Bangboo Skins` target when the folder or display
+///    name is one;
+/// 3. the fixer database, via the mod's `hash =` lines;
+/// 4. the folder, display and INI file names;
+/// 5. the names of the resources inside the mod (`.ib`, `.buf`, `.dds`, `.png`);
+/// 6. free text: INI bodies/comments and readme/txt/md/json files.
+///
+/// A weaker source may only suggest a name; it never overrides a stronger one.
+/// Candidates come from both the roster and the GameBanana map's names,
+/// including the categories the roster does not name yet. Every source is
+/// matched on whole tokens with the roster's longest-alias rule, so a bare
+/// substring can never select a character. When two different candidates tie on
+/// the longest match inside the same source, the result is `Uncategorized`
+/// rather than a coin flip.
+pub fn guess_with_signals(
+    metadata: Option<&ModMetadata>,
+    signals: &ModSignals,
+) -> CharacterGuess {
+    // 1. A sidecar label is a shortcut to a real character, not a category of
+    // its own: it is passed through the same roster so `Velina` and
+    // `Velina Airgid` collapse into one entry, and a stray tag like `Anim.`
+    // cannot survive.
     if let Some(label) = metadata.and_then(|meta| meta.character.as_deref()) {
         if let Some(label) = canonical_label(label) {
-            return label.to_string();
+            return CharacterGuess::new(label, CharacterSource::Sidecar);
         }
 
         // A GameBanana category the roster does not name yet keeps the
         // GameBanana name so a brand-new character stays visible as its own
         // category instead of collapsing into `Uncategorized`.
         if let Some(label) = unmapped_category(label) {
-            return label;
+            return CharacterGuess::new(label, CharacterSource::Sidecar);
         }
     }
 
     // Roster matching runs before any tag prefix so `[NSFW] Ellen Joe` or
     // `[4K] Zhu Yuan` resolve to the character, not the bracketed tag.
-    let roster = best_roster_match(base_name, display_name, hints);
+    let roster = best_roster_match(signals.base_name, signals.display_name, signals.name_hints);
 
-    // UI and Bangboo mods are not character skins. Only the folder and display
-    // name are safe hints: character skins routinely ship a `ui.ini`, so INI
-    // names would misclassify them. A UI pack may also contain a character's
-    // hashes, so this stays ahead of the content match.
-    if let Some(category) = category_target(base_name, display_name, roster.is_some()) {
-        return category.to_string();
+    // 2. UI and Bangboo mods are not character skins. Only the folder and
+    // display name are safe hints: character skins routinely ship a `ui.ini`,
+    // so INI names would misclassify them. A UI pack may also contain a
+    // character's hashes, so this stays ahead of the content match.
+    if let Some(category) =
+        category_target(signals.base_name, signals.display_name, roster.is_some())
+    {
+        return CharacterGuess::new(category, CharacterSource::Category);
     }
 
-    // The hashes inside the INIs are the mod's actual target. They resolve a
+    // 3. The hashes inside the INIs are the mod's actual target. They resolve a
     // generic folder name (`1Mod`, `mod_0042`) that no name hint could.
-    if let Some(character) = content_character {
-        return character.to_string();
+    if let Some(character) = signals.content_character {
+        return CharacterGuess::new(character, CharacterSource::Hash);
     }
 
-    if let Some((character, _)) = roster {
-        return character.to_string();
+    let names = std::iter::once(signals.base_name)
+        .chain(std::iter::once(signals.display_name))
+        .chain(signals.name_hints.iter().map(String::as_str));
+
+    match best_candidate(names) {
+        // 4. Folder, display and INI file names.
+        Candidate::Name(name) => return CharacterGuess::new(name, CharacterSource::NameHint),
+        Candidate::Ambiguous => return CharacterGuess::new(UNCATEGORIZED, CharacterSource::None),
+        Candidate::None => {}
+    }
+
+    match best_candidate(signals.resource_hints.iter().map(String::as_str)) {
+        // 5. Resource file names inside the mod.
+        Candidate::Name(name) => {
+            return CharacterGuess::new(name, CharacterSource::ResourceName)
+        }
+        Candidate::Ambiguous => return CharacterGuess::new(UNCATEGORIZED, CharacterSource::None),
+        Candidate::None => {}
+    }
+
+    match best_candidate(signals.text_hints.iter().map(String::as_str)) {
+        // 6. Free text in INI bodies/comments and readme files.
+        Candidate::Name(name) => return CharacterGuess::new(name, CharacterSource::ContentText),
+        Candidate::Ambiguous => return CharacterGuess::new(UNCATEGORIZED, CharacterSource::None),
+        Candidate::None => {}
     }
 
     // Nothing authoritative matched. Never invent a category from a free-text
     // folder name — an unrecognised mod is `Uncategorized`.
-    UNCATEGORIZED.to_string()
+    CharacterGuess::new(UNCATEGORIZED, CharacterSource::None)
 }
 
 /// Map a fixer-database character module (`VelinaShadeOfLeisure`,
@@ -230,27 +385,29 @@ pub fn category_character(name: &str) -> Option<&'static str> {
 /// The set of GameBanana subcategories that matched no roster entry on the last
 /// sync. They are kept as their own category (never `Uncategorized`) and become
 /// ordinary roster names the moment a later sync or roster update maps them.
-static UNMAPPED_CATEGORIES: LazyLock<RwLock<HashSet<String>>> =
-    LazyLock::new(|| RwLock::new(HashSet::new()));
+static UNMAPPED_CATEGORIES: LazyLock<RwLock<HashMap<String, String>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
-fn unmapped_categories() -> &'static RwLock<HashSet<String>> {
+fn unmapped_categories() -> &'static RwLock<HashMap<String, String>> {
     &UNMAPPED_CATEGORIES
 }
 
 /// Replace the known-but-unmapped GameBanana category names, called by
-/// [`crate::mods::character_map`] after every sync.
+/// [`crate::mods::character_map`] after every sync. Keyed by the lowercase name
+/// so a lookup is one hash; the value keeps the GameBanana spelling so a mod
+/// identified from content is filed under the same label Browse shows.
 pub fn set_unmapped_categories(names: impl IntoIterator<Item = String>) {
     let mut categories = unmapped_categories()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     categories.clear();
-    categories.extend(
-        names
-            .into_iter()
-            .map(|name| name.trim().to_lowercase())
-            .filter(|name| !name.is_empty()),
-    );
+    for name in names {
+        let name = name.trim();
+        if !name.is_empty() {
+            categories.insert(name.to_lowercase(), name.to_string());
+        }
+    }
 }
 
 /// The GameBanana name to keep for a known-but-unmapped category, `None` when
@@ -266,7 +423,7 @@ fn unmapped_category(value: &str) -> Option<String> {
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    categories.contains(&key).then(|| value.trim().to_string())
+    categories.get(&key).cloned()
 }
 
 /// True when `value` is a GameBanana category with no roster match (yet).
@@ -431,6 +588,65 @@ fn is_generic(value: &str) -> bool {
     GENERIC_TAGS.contains(&normalized.as_str())
 }
 
+/// One pre-tokenized roster alias. The alias list is built once so matching a
+/// label does not re-tokenize the whole roster on every call — the scan runs it
+/// over every hint and every bounded free-text line.
+struct Alias {
+    display: &'static str,
+    tokens: Vec<String>,
+    length: usize,
+    /// First byte of the alias's first token. A candidate can only appear in a
+    /// label token that starts with it, which makes a per-line prefilter sound.
+    first: u8,
+}
+
+static ALIASES: LazyLock<Vec<Alias>> = LazyLock::new(|| {
+    let mut aliases = Vec::new();
+
+    for (display, names) in ROSTER {
+        for name in *names {
+            let tokens = tokenize(name);
+            let Some(first) = tokens.first().and_then(|token| token.bytes().next()) else {
+                continue;
+            };
+
+            aliases.push(Alias {
+                display,
+                length: tokens.iter().map(String::len).sum(),
+                tokens,
+                first,
+            });
+        }
+    }
+
+    aliases
+});
+
+/// True when `alias_tokens` occurs in `tokens` on whole-token boundaries. A
+/// single-token alias may carry a glued generic suffix (`Roxymod`); a
+/// multi-token alias may be glued into one token (`EllenJoe`) or appear as
+/// consecutive tokens (`Ellen Joe`). Never a bare substring.
+fn alias_matches(tokens: &[String], alias_tokens: &[String]) -> bool {
+    let Some(first) = alias_tokens.first() else {
+        return false;
+    };
+
+    if alias_tokens.len() == 1 {
+        return tokens.iter().any(|token| token_matches_alias(token, first));
+    }
+
+    // `EllenJoe`, `NicoleDemara` and `AstraYao` keep the full name in one
+    // token, so also test the alias with its spaces removed.
+    let glued = alias_tokens.concat();
+    tokens.iter().any(|token| token_matches_alias(token, &glued))
+        || tokens.windows(alias_tokens.len()).any(|window| {
+            window
+                .iter()
+                .zip(alias_tokens)
+                .all(|(token, alias_token)| token == alias_token)
+        })
+}
+
 /// Returns the roster display name and the length of the matched alias so the
 /// longest match wins (`AnbyS0` is Soldier 0 Anby, not Anby Demara).
 fn roster_match(name: &str) -> Option<(&'static str, usize)> {
@@ -441,42 +657,130 @@ fn roster_match(name: &str) -> Option<(&'static str, usize)> {
 
     let mut best: Option<(&'static str, usize)> = None;
 
-    for (display, aliases) in ROSTER {
-        for alias in *aliases {
-            let alias_tokens = tokenize(alias);
-            if alias_tokens.is_empty() {
-                continue;
-            }
-
-            let matched = if alias_tokens.len() == 1 {
-                tokens
-                    .iter()
-                    .any(|token| token_matches_alias(token, &alias_tokens[0]))
-            } else {
-                // `EllenJoe`, `NicoleDemara` and `AstraYao` keep the full name
-                // in one token, so also test the alias with its spaces removed.
-                let glued = alias_tokens.concat();
-                tokens
-                    .iter()
-                    .any(|token| token_matches_alias(token, &glued))
-                    || tokens.windows(alias_tokens.len()).any(|window| {
-                        window
-                            .iter()
-                            .zip(&alias_tokens)
-                            .all(|(token, alias_token)| token == alias_token)
-                    })
-            };
-
-            if matched {
-                let length = alias_tokens.iter().map(String::len).sum::<usize>();
-                if best.map_or(true, |(_, best_length)| length > best_length) {
-                    best = Some((display, length));
-                }
-            }
+    for alias in ALIASES.iter() {
+        if alias_matches(&tokens, &alias.tokens)
+            && best.map_or(true, |(_, best_length)| alias.length > best_length)
+        {
+            best = Some((alias.display, alias.length));
         }
     }
 
     best
+}
+
+/// The outcome of resolving one source's labels.
+enum Candidate {
+    /// The single character named the longest way in this source.
+    Name(String),
+    /// Two different characters tied on the longest match: no coin flip.
+    Ambiguous,
+    /// This source names nobody.
+    None,
+}
+
+/// What one visited candidate does to the running best.
+enum CandidateStep {
+    Take,
+    Tie,
+    Ignore,
+}
+
+/// The known-but-unmapped GameBanana categories, pre-tokenized so free-text
+/// matching stays cheap. Returns `(canonical name, tokens, length)`.
+fn unmapped_token_index() -> Vec<(String, Vec<String>, usize)> {
+    let categories = unmapped_categories()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    categories
+        .values()
+        .map(|display| {
+            let tokens = tokenize(display);
+            let length = tokens.iter().map(String::len).sum();
+            (display.clone(), tokens, length)
+        })
+        .collect()
+}
+
+/// Visit every candidate one label names — a roster alias or a known GameBanana
+/// category, both matched on whole tokens.
+fn for_each_candidate(
+    label: &str,
+    unmapped: &[(String, Vec<String>, usize)],
+    mut visit: impl FnMut(&str, usize),
+) {
+    let tokens = tokenize(label);
+    if tokens.is_empty() {
+        return;
+    }
+
+    // Every match needs a label token that *starts with* the candidate's first
+    // byte, so one bitmap of the present first bytes skips almost every alias on
+    // a free-text line.
+    let mut first_bytes = [false; 256];
+    for token in &tokens {
+        if let Some(first) = token.bytes().next() {
+            first_bytes[first as usize] = true;
+        }
+    }
+
+    for alias in ALIASES.iter() {
+        if first_bytes[alias.first as usize] && alias_matches(&tokens, &alias.tokens) {
+            visit(alias.display, alias.length);
+        }
+    }
+
+    for (display, alias_tokens, length) in unmapped {
+        if alias_tokens
+            .first()
+            .and_then(|token| token.bytes().next())
+            .map_or(false, |first| first_bytes[first as usize])
+            && alias_matches(&tokens, alias_tokens)
+        {
+            visit(display, *length);
+        }
+    }
+}
+
+/// The single strongest candidate across one source's labels. The longest match
+/// wins; two different names of the same length are ambiguous, never a coin
+/// flip.
+fn best_candidate<'a>(labels: impl IntoIterator<Item = &'a str>) -> Candidate {
+    let unmapped = unmapped_token_index();
+    let mut best: Option<(String, usize)> = None;
+    let mut tied = false;
+
+    for label in labels {
+        for_each_candidate(label, &unmapped, |name, length| {
+            let step = match best.as_ref() {
+                None => CandidateStep::Take,
+                Some((best_name, best_length)) => {
+                    if length > *best_length {
+                        CandidateStep::Take
+                    } else if length == *best_length && best_name.as_str() != name {
+                        CandidateStep::Tie
+                    } else {
+                        CandidateStep::Ignore
+                    }
+                }
+            };
+
+            match step {
+                CandidateStep::Take => {
+                    best = Some((name.to_string(), length));
+                    tied = false;
+                }
+                CandidateStep::Tie => tied = true,
+                CandidateStep::Ignore => {}
+            }
+        });
+    }
+
+    match best {
+        None => Candidate::None,
+        Some(_) if tied => Candidate::Ambiguous,
+        Some((name, _)) => Candidate::Name(name),
+    }
 }
 
 fn token_matches_alias(token: &str, alias: &str) -> bool {
@@ -890,5 +1194,140 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Signals with only the content sources filled, for the tests below.
+    fn content_signals<'a>(
+        base: &'a str,
+        resource: &'a [String],
+        text: &'a [String],
+    ) -> ModSignals<'a> {
+        ModSignals {
+            base_name: base,
+            display_name: base,
+            name_hints: &[],
+            resource_hints: resource,
+            text_hints: text,
+            content_character: None,
+        }
+    }
+
+    #[test]
+    fn names_a_mod_from_free_text_when_nothing_else_matches() {
+        let text = vec!["; Made for Ellen Joe by a fan".to_string()];
+        let guess = guess_with_signals(None, &content_signals("Outfit 01", &[], &text));
+
+        assert_eq!(guess.name, "Ellen Joe");
+        assert_eq!(guess.source, CharacterSource::ContentText);
+        assert!(guess.inferred());
+    }
+
+    #[test]
+    fn names_a_mod_from_a_resource_file_name() {
+        // `GracebodyADiffuse` glues the character to a body word.
+        let resources = vec!["GracebodyADiffuse".to_string()];
+        let guess = guess_with_signals(None, &content_signals("Outfit 01", &resources, &[]));
+
+        assert_eq!(guess.name, "Grace Howard");
+        assert_eq!(guess.source, CharacterSource::ResourceName);
+        assert!(guess.inferred());
+    }
+
+    #[test]
+    fn resource_names_win_over_free_text() {
+        let resources = vec!["GracebodyADiffuse".to_string()];
+        let text = vec!["; Ellen Joe reference shot".to_string()];
+        let guess = guess_with_signals(None, &content_signals("Outfit 01", &resources, &text));
+
+        assert_eq!(guess.name, "Grace Howard");
+        assert_eq!(guess.source, CharacterSource::ResourceName);
+    }
+
+    #[test]
+    fn names_an_unmapped_gamebanana_category_from_content() {
+        let _guard = registry_test_lock();
+        set_unmapped_categories(vec!["Kafka".to_string()]);
+
+        let text = vec!["; Kafka, Blade of the End".to_string()];
+        let guess = guess_with_signals(None, &content_signals("Outfit 01", &[], &text));
+
+        assert_eq!(guess.name, "Kafka");
+        assert_eq!(guess.source, CharacterSource::ContentText);
+        assert!(is_unmapped_category(&guess.name));
+
+        set_unmapped_categories(Vec::<String>::new());
+    }
+
+    #[test]
+    fn generic_words_in_content_never_name_a_character() {
+        let resources = vec!["bodyA".to_string(), "Face".to_string(), "normal".to_string()];
+        let text = vec!["; body, hair, face and suit textures".to_string()];
+        let guess = guess_with_signals(None, &content_signals("Outfit 01", &resources, &text));
+
+        assert_eq!(guess.name, UNCATEGORIZED);
+        assert_eq!(guess.source, CharacterSource::None);
+        assert!(!guess.inferred());
+    }
+
+    #[test]
+    fn two_equally_long_candidates_in_one_source_are_ambiguous() {
+        // `Grace` and `Piper` match at the same length; never a coin flip.
+        let text = vec!["; Grace and Piper side by side".to_string()];
+        let guess = guess_with_signals(None, &content_signals("Outfit 01", &[], &text));
+
+        assert_eq!(guess.name, UNCATEGORIZED);
+        assert_eq!(guess.source, CharacterSource::None);
+    }
+
+    #[test]
+    fn stronger_evidence_still_wins_over_content() {
+        let resources = vec!["GracebodyADiffuse".to_string()];
+        let text = vec!["; Ellen Joe".to_string()];
+        let base = content_signals("Outfit 01", &resources, &text);
+
+        // The sidecar is an explicit label and stays above the hashes.
+        let hashed = ModSignals {
+            content_character: Some("Ellen Joe"),
+            ..base
+        };
+        assert_eq!(
+            guess_with_signals(Some(&metadata_character("Zhu Yuan")), &hashed).name,
+            "Zhu Yuan"
+        );
+
+        // The fixer-database hash beats both content sources.
+        let by_hash = guess_with_signals(None, &hashed);
+        assert_eq!(by_hash.name, "Ellen Joe");
+        assert_eq!(by_hash.source, CharacterSource::Hash);
+
+        // With no hash, a folder name beats a resource file name.
+        let names = vec!["Ellen Joe".to_string()];
+        let named = ModSignals {
+            name_hints: &names,
+            ..base
+        };
+        let by_name = guess_with_signals(None, &named);
+        assert_eq!(by_name.name, "Ellen Joe");
+        assert_eq!(by_name.source, CharacterSource::NameHint);
+
+        // And the resource file name beats free text.
+        assert_eq!(
+            guess_with_signals(None, &base).source,
+            CharacterSource::ResourceName
+        );
+    }
+
+    #[test]
+    fn a_resource_name_cannot_override_an_ambiguous_folder() {
+        // Both folder names tie, so the weaker resource source must not decide.
+        let resources = vec!["GracebodyADiffuse".to_string()];
+        let names = vec!["Grace Piper".to_string()];
+        let signals = ModSignals {
+            name_hints: &names,
+            resource_hints: &resources,
+            ..content_signals("Outfit 01", &resources, &[])
+        };
+
+        assert_eq!(guess_with_signals(None, &signals).name, UNCATEGORIZED);
     }
 }

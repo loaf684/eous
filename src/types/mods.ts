@@ -22,6 +22,11 @@ export interface InstalledMod {
   character: string;
   /** True when `character` is a GameBanana category with no roster match yet. */
   characterUnmapped: boolean;
+  /**
+   * True when `character` was read from the mod's contents — a resource file
+   * name or free text — and not from its names or hashes.
+   */
+  characterInferred: boolean;
   enabled: boolean;
   linked: boolean;
   thumbnailPath: string | null;
