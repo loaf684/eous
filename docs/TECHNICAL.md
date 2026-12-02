@@ -230,8 +230,12 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 - After any change that 3DMigoto only notices on reload (enable/disable, delete,
   rename, install, hotkey save) a throttled toast reminds you to press **F10**
   in-game.
-- Local preview images are served through Tauri's asset protocol; remote
-  `thumbnailUrl` is used as a fallback.
+- A mod card/detail image comes only from a root-level image whose file name
+  contains `preview` (case-insensitive); shortest name wins, then alphabetical,
+  so `Preview.png` beats `Preview_2.png`. Diffuse, normal, light, material and
+  other texture images are never eligible, and no preview means the neutral
+  placeholder. Local previews are served through Tauri's asset protocol; the
+  remote `thumbnailUrl` is the fallback when no local preview exists.
 - Emits `mods:scan-progress` events during scans.
 - Delete, rename, and open commands accept only a single folder name and verify
   it resolves to a direct child of the configured Mods folder.
@@ -845,8 +849,9 @@ guard.
 
 `app.security.assetProtocol` is enabled with an empty static scope. When settings
 are saved, at startup, and before each scan, Rust grants the asset protocol
-recursive access to the configured Mods folder. `convertFileSrc` then serves
-`preview.png`/`preview.jpg` without copying files or base64-encoding them.
+recursive access to the configured Mods folder. `convertFileSrc` then serves a
+preview image such as `preview.png` or `xxx_preview.webp` without copying files
+or base64-encoding them.
 
 ## Security
 

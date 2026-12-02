@@ -341,6 +341,9 @@ export function ModDetailPanel({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, renameOpen, expanded]);
 
+  // Rust returns only root-level images whose name contains "preview", so a
+  // texture cannot enter the carousel. Chain: local previews, GameBanana
+  // remote thumbnail, then "No preview image".
   const images = useMemo(() => {
     const local = (details?.previews ?? []).map((path) => convertFileSrc(path));
     if (local.length > 0) return local;
