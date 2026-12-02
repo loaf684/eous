@@ -13,13 +13,17 @@
 //! file) and is written as a whole:
 //!
 //! 1. bytes and manifest go into a hidden temp folder next to the final one;
-//! 2. the previous snapshot folder is removed;
-//! 3. the temp folder is renamed onto the final name.
+//! 2. the previous snapshot folder is renamed to a backup name;
+//! 3. the temp folder is renamed onto the final name;
+//! 4. the backup is deleted.
 //!
-//! The rename is the atomic step, so a crash or a full disk leaves either the
-//! old snapshot or none - never a half-written one. Stored files are indexed
-//! (`000.bin`, `001.bin`, ...) and named in the manifest, so two INIs with the
-//! same file name in one mod (upstream's known limitation) stay distinguishable.
+//! Step 3 is the atomic step, and a failure there renames the backup back, so a
+//! crash or a full disk leaves either the old snapshot or the new one - never a
+//! half-written one, and never a mod with no snapshot left to undo to.
+//!
+//! Stored files are indexed (`000.bin`, `001.bin`, ...) and named in the
+//! manifest, so two INIs with the same file name in one mod (upstream's known
+//! limitation) stay distinguishable.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -186,8 +190,10 @@ impl Writer {
         Ok(())
     }
 
-    /// Replace this mod's snapshot with what was recorded. The rename is what
-    /// makes the swap atomic; a snapshot with no files is discarded instead.
+    /// Replace this mod's snapshot with what was recorded. The previous
+    /// snapshot is only *moved aside* until the new one is in place, and is
+    /// renamed back when that fails, so a failed swap never costs the mod its
+    /// only restorable snapshot. A snapshot with no files is discarded instead.
     pub fn commit(mut self) -> AppResult<()> {
         if self.manifest.files.is_empty() {
             return Ok(());
@@ -196,11 +202,36 @@ impl Writer {
         let json = serde_json::to_vec_pretty(&self.manifest)?;
         fs::write(self.tmp.join(MANIFEST), &json)?;
 
-        if self.final_dir.exists() {
-            fs::remove_dir_all(&self.final_dir)?;
+        let had_previous = self.final_dir.exists();
+        let backup = self.tmp.with_extension("old");
+
+        if had_previous {
+            fs::rename(&self.final_dir, &backup)?;
         }
-        fs::rename(&self.tmp, &self.final_dir)?;
+
+        if let Err(error) = fs::rename(&self.tmp, &self.final_dir) {
+            if had_previous {
+                if let Err(restore) = fs::rename(&backup, &self.final_dir) {
+                    log::error!(
+                        "Could not restore the previous undo snapshot at {}: {restore}",
+                        self.final_dir.display()
+                    );
+                }
+            }
+            return Err(error.into());
+        }
+
         self.committed = true;
+
+        if had_previous {
+            if let Err(error) = fs::remove_dir_all(&backup) {
+                log::warn!(
+                    "Could not delete the replaced undo snapshot {}: {error}",
+                    backup.display()
+                );
+            }
+        }
+
         Ok(())
     }
 }
@@ -234,6 +265,11 @@ pub fn list(config_dir: &Path) -> Vec<Snapshot> {
             continue;
         }
         let dir = entry.path();
+        // A hidden folder is a leftover temp snapshot or the backup of one
+        // being swapped in, never a saved snapshot of its own.
+        if dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+            continue;
+        }
         if let Some(manifest) = read_manifest(&dir) {
             found.push(Snapshot { manifest, dir });
         }
@@ -414,6 +450,46 @@ mod tests {
             .collect();
         assert_eq!(entries, vec![key("Mod")], "no temp folder is left behind");
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An indexer or AV scanner holding a file inside the new snapshot makes the
+    /// publishing rename fail after the previous snapshot has been moved aside.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_swap_keeps_the_previous_snapshot() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = scratch("swap-failure");
+        capture(&dir, "Mod", 1, &[("C:\\Mods\\Mod\\a.ini", b"old\n")]);
+
+        let mut writer = Writer::begin(&dir, "Mod", 2).expect("begin");
+        writer.add("C:\\Mods\\Mod\\a.ini", b"new\n").expect("add");
+
+        let tmp = fs::read_dir(dir_in(&dir))
+            .expect("undo dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.to_string_lossy().contains(".tmp-"))
+            .expect("temp folder");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(tmp.join("000.bin"))
+            .expect("hold the snapshot file open");
+
+        assert!(writer.commit().is_err(), "the failed swap is reported");
+
+        // Without the rollback the previous snapshot was deleted before the
+        // failing rename, leaving the mod with nothing to undo to.
+        let snapshot = load(&dir, "Mod").expect("the previous snapshot survives");
+        assert_eq!(snapshot.manifest.captured_at, 1);
+        assert_eq!(
+            fs::read(snapshot.stored_path(&snapshot.manifest.files[0])).expect("read"),
+            b"old\n"
+        );
+
+        drop(held);
         fs::remove_dir_all(&dir).ok();
     }
 }

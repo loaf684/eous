@@ -5,8 +5,7 @@
 //! a new mod after saving never silently disables it. Batch operations write a
 //! timestamped snapshot of the current state before renaming any folder.
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,6 +19,10 @@ use crate::util::iso_utc_now;
 pub const LOADOUTS_FILE: &str = "loadouts.json";
 const SCHEMA_VERSION: u32 = 1;
 const MAX_NAME_LENGTH: usize = 80;
+/// Prefix of the timestamped pre-batch state files under `config/backups`.
+const STATE_BACKUP_PREFIX: &str = "mod-state-";
+/// How many of those files to keep; every batch operation writes one.
+const MAX_STATE_BACKUPS: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,17 +162,8 @@ fn write(config_dir: &Path, file: &LoadoutFile) -> AppResult<()> {
     fs::create_dir_all(config_dir)?;
 
     let path = loadouts_path(config_dir);
-    let temp = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(file)?;
-
-    {
-        let mut handle = File::create(&temp)?;
-        handle.write_all(json.as_bytes())?;
-        handle.sync_all()?;
-    }
-
-    // On Windows, std::fs::rename replaces an existing destination atomically.
-    fs::rename(&temp, &path)?;
+    crate::util::write_atomic(&path, json.as_bytes())?;
     Ok(())
 }
 
@@ -312,7 +306,6 @@ pub fn write_state_backup(config_dir: &Path, mods_dir: &Path) -> AppResult<Optio
 
     let stamp = iso_utc_now().replace(':', "-");
     let path = backups.join(format!("mod-state-{stamp}-{}.json", unix_millis()));
-    let temp = path.with_extension("json.tmp");
 
     let payload = StateBackup {
         created_at: iso_utc_now(),
@@ -321,15 +314,44 @@ pub fn write_state_backup(config_dir: &Path, mods_dir: &Path) -> AppResult<Optio
     };
     let json = serde_json::to_string_pretty(&payload)?;
 
-    {
-        let mut handle = File::create(&temp)?;
-        handle.write_all(json.as_bytes())?;
-        handle.sync_all()?;
-    }
-    fs::rename(&temp, &path)?;
+    crate::util::write_atomic(&path, json.as_bytes())?;
+    prune_state_backups(&backups);
 
     log::info!("Wrote mod state backup to {}", path.display());
     Ok(Some(path))
+}
+
+/// Keep only the newest [`MAX_STATE_BACKUPS`] state files. Pruning is best
+/// effort: the backup that was just written stays valid even when an old one
+/// cannot be removed.
+fn prune_state_backups(backups: &Path) {
+    let Ok(entries) = fs::read_dir(backups) else {
+        return;
+    };
+
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(STATE_BACKUP_PREFIX) && name.ends_with(".json"))
+        })
+        .collect();
+
+    if files.len() <= MAX_STATE_BACKUPS {
+        return;
+    }
+
+    // The name starts with the ISO timestamp it was written at, so the oldest
+    // sort first; the millisecond suffix orders files written in one second.
+    files.sort();
+    for stale in &files[..files.len() - MAX_STATE_BACKUPS] {
+        match fs::remove_file(stale) {
+            Ok(()) => log::info!("Pruned old mod state backup {}", stale.display()),
+            Err(error) => log::warn!("Could not prune {}: {error}", stale.display()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -429,6 +451,48 @@ mod tests {
         let raw = fs::read_to_string(&path).expect("read backup");
         assert!(raw.contains("\"Enabled Mod\""));
         assert!(raw.contains("\"DISABLED_Disabled Mod\""));
+
+        fs::remove_dir_all(&config).ok();
+        fs::remove_dir_all(&mods).ok();
+    }
+
+    #[test]
+    fn keeps_only_the_newest_twenty_state_backups() {
+        let config = temp_dir("prune-config");
+        let mods = temp_dir("prune-mods");
+        make_mod(&mods, "Mod");
+
+        let backups = config.join("backups");
+        fs::create_dir_all(&backups).expect("backups dir");
+        for index in 1000..1023 {
+            fs::write(
+                backups.join(format!("mod-state-2026-01-01T00-00-00Z-{index}.json")),
+                "{}",
+            )
+            .expect("seed backup");
+        }
+
+        let newest = write_state_backup(&config, &mods)
+            .expect("backup")
+            .expect("some backup");
+
+        let left: Vec<String> = fs::read_dir(&backups)
+            .expect("read backups")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+
+        assert_eq!(left.len(), MAX_STATE_BACKUPS, "old backups are pruned: {left:?}");
+        for index in 1000..1004 {
+            assert!(
+                !left.contains(&format!("mod-state-2026-01-01T00-00-00Z-{index}.json")),
+                "the oldest backups are the ones dropped: {left:?}"
+            );
+        }
+        for index in 1004..1023 {
+            assert!(left.contains(&format!("mod-state-2026-01-01T00-00-00Z-{index}.json")));
+        }
+        assert!(left.contains(&newest.file_name().unwrap().to_string_lossy().to_string()));
 
         fs::remove_dir_all(&config).ok();
         fs::remove_dir_all(&mods).ok();

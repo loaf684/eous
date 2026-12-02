@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, AppResult};
@@ -122,16 +121,10 @@ pub fn backup_path(path: &Path) -> PathBuf {
 }
 
 /// Write via a temporary file in the same folder, then rename over the target.
+/// The temp file name is unique per write, so concurrent savers of the same INI
+/// cannot publish a mix of each other's bytes.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
-    let temp = path.with_extension("ini.tmp");
-
-    {
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-
-    fs::rename(&temp, path)?;
+    crate::util::write_atomic(path, bytes)?;
     Ok(())
 }
 
@@ -207,6 +200,106 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(left, vec!["mod.ini"], "the temporary file is renamed away");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn concurrent_writers_of_one_file_never_publish_a_mixed_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier, Mutex};
+
+        let dir = std::env::temp_dir().join(format!("zzmm-ini-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("config.json");
+
+        // A fixed temp name would let one writer truncate the other's temp file
+        // mid-write: the published bytes would be neither payload, and the slow
+        // writer's rename would fail with "not found" after losing its temp.
+        let big = vec![b'A'; 256 * 1024];
+        let small = vec![b'B'; 4 * 1024];
+        const ROUNDS: usize = 400;
+
+        let start = Arc::new(Barrier::new(2));
+        let failures = Arc::new(AtomicUsize::new(0));
+        let mixed = Arc::new(AtomicUsize::new(0));
+        let details = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let mut handles = Vec::new();
+        for payload in [big.clone(), small.clone()] {
+            let path = path.clone();
+            let start = Arc::clone(&start);
+            let failures = Arc::clone(&failures);
+            let mixed = Arc::clone(&mixed);
+            let details = Arc::clone(&details);
+            let (big, small) = (big.clone(), small.clone());
+
+            handles.push(std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..ROUNDS {
+                    // A rename must never fail because another writer took the
+                    // temp name, and never because the temp file vanished.
+                    if let Err(error) = write_atomic(&path, &payload) {
+                        failures.fetch_add(1, Ordering::Relaxed);
+                        details.lock().unwrap().push(format!("write: {error}"));
+                        continue;
+                    }
+
+                    // Whichever writer published last, the real path must hold
+                    // one complete payload - never a mix of the two. Windows
+                    // can transiently refuse to *open* a file another thread is
+                    // replacing, so retry the open; what must never happen is
+                    // mixed or truncated bytes once it does open.
+                    let mut published = None;
+                    for _ in 0..200 {
+                        match fs::read(&path) {
+                            Ok(bytes) => {
+                                published = Some(bytes);
+                                break;
+                            }
+                            Err(_) => std::thread::yield_now(),
+                        }
+                    }
+
+                    match published {
+                        Some(bytes) if bytes == big || bytes == small => {}
+                        Some(bytes) => {
+                            mixed.fetch_add(1, Ordering::Relaxed);
+                            details
+                                .lock()
+                                .unwrap()
+                                .push(format!("published {} bytes of a mixed file", bytes.len()));
+                        }
+                        None => {
+                            mixed.fetch_add(1, Ordering::Relaxed);
+                            details
+                                .lock()
+                                .unwrap()
+                                .push(String::from("the published file never became readable"));
+                        }
+                    }
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().expect("writer thread");
+        }
+
+        let details = details.lock().unwrap().join(" | ");
+        assert_eq!(
+            failures.load(Ordering::Relaxed),
+            0,
+            "a write lost its temp file to the other writer (mixed = {}) [{details}]",
+            mixed.load(Ordering::Relaxed)
+        );
+        assert_eq!(
+            mixed.load(Ordering::Relaxed),
+            0,
+            "a mixed or truncated file was published (failures = {}) [{details}]",
+            failures.load(Ordering::Relaxed)
+        );
 
         fs::remove_dir_all(&dir).ok();
     }
