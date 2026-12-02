@@ -493,7 +493,11 @@ archive.
   a direct override of a derived guard wins); only names the mod gates on and
   numeric values are accepted. Each change rebuilds the preview, keeping the
   last mesh visible until the new one lands and pruning hidden parts that the
-  new mesh no longer contains.
+  new mesh no longer contains. The chosen values are persisted per mod — keyed
+  by the mod folder and the INI that declares each variable, in
+  `preview-toggles.json` in the app config folder — and written to the loader's
+  `d3dx_user.ini` at the same time, so switching to another mod, disabling the
+  folder, or restarting does not drop back to the INI default.
 - The mesh is built only when the 3D tab is opened. Loading and failure states
   are shown in place with a retry button; warnings (missing UVs, inferred
   strides, undecodable textures) are listed separately instead of failing the
@@ -782,6 +786,9 @@ IPC commands:
 | `update_ini_setting` | Change/insert one setting, losslessly (hotkey saves)   |
 | `scan_hotkey_conflicts` | Bindings from all enabled mods that overlap        |
 | `load_mod_preview`   | Buffers + textures for one mod; accepts toggle overrides |
+| `get_preview_toggles` | The toggle values the app remembers for one mod        |
+| `save_preview_toggles` | Persist one mod's toggle values for preview and game  |
+| `reset_preview_toggles` | Forget them so the mod's `[Constants]` defaults apply |
 | `fixer_scan`         | Read-only: which mods carry outdated hashes            |
 | `fixer_apply`        | Rewrite chosen INIs, snapshotted per mod for undo      |
 | `fixer_undo`         | Put one mod back from its single undo snapshot         |

@@ -71,3 +71,25 @@ export interface PreviewToggleSave {
   missing: string[];
   ambiguous: string[];
 }
+
+/**
+ * The toggle values the app remembers for one mod. `values` are keyed by the
+ * lower-cased variable name; `dropped` names values forgotten because the mod
+ * no longer declares them, and `migrated` names values adopted from the game's
+ * own `d3dx_user.ini` because they predate this store.
+ */
+export interface PreviewToggleState {
+  values: Array<{ name: string; value: string }>;
+  dropped: string[];
+  migrated: string[];
+  /** The store file the values live in. */
+  file: string;
+}
+
+/** What resetting a mod's toggles removed, so its INI defaults apply again. */
+export interface PreviewTogglesReset {
+  /** `d3dx_user.ini` that was cleared, when one was found. */
+  file: string | null;
+  backup: string | null;
+  removed: string[];
+}

@@ -405,6 +405,37 @@ pub fn declares_constant(lines: &[IniLine], name: &str) -> bool {
     false
 }
 
+/// Every `$variable` a `[Constants]` block declares, lower-cased and without
+/// the `$`. This is the set the mod currently declares as persisted state, so a
+/// stored value whose name is no longer in it may not be applied.
+pub fn declared_constants(lines: &[IniLine]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for section in parser::sections(lines) {
+        if !section.name.eq_ignore_ascii_case("constants") {
+            continue;
+        }
+        for index in section.header + 1..section.end {
+            let text = strip_comment(&lines[index].text);
+            let Some((lhs, _)) = split_assignment(&text) else {
+                continue;
+            };
+            if !lhs.contains('$') {
+                continue;
+            }
+            let name = lhs
+                .rsplit('$')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !name.is_empty() {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
 /// The key 3DMigoto writes a persisted variable under: the loader's `\mods`
 /// prefix, the mod folder, the INI that declares it, then the variable.
 /// `$\mods\sunna\resources\sunna.ini\jacket = 1`
@@ -456,6 +487,31 @@ pub fn write_user_value(content: &str, key: &str, value: &str) -> Option<String>
                 lines.push(entry);
             }
         }
+    }
+
+    let mut out = lines.join(newline);
+    if content.ends_with('\n') {
+        out.push_str(newline);
+    }
+    Some(out)
+}
+
+/// Drop one persisted value from the loader's user-ini text, returning `None`
+/// when the key is not there so a reset with nothing to remove leaves the file
+/// (and its line endings) untouched.
+pub fn remove_user_value(content: &str, key: &str) -> Option<String> {
+    let wanted = key.to_ascii_lowercase();
+    let newline = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+    let before = lines.len();
+
+    lines.retain(|line| match split_assignment(line) {
+        Some((lhs, _)) => lhs.trim().to_ascii_lowercase() != wanted,
+        None => true,
+    });
+
+    if lines.len() == before {
+        return None;
     }
 
     let mut out = lines.join(newline);
