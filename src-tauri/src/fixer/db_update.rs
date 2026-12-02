@@ -141,7 +141,7 @@ pub struct FixerDatabaseStatus {
     pub installed_version: Option<u64>,
     pub last_installed_at: Option<u64>,
     pub auto_update: bool,
-    /// `unchecked`, `current`, `available` or `error`.
+    /// `unchecked`, `current`, `available`, `incompatible` or `error`.
     pub status: &'static str,
     pub auto_check_interval_secs: u64,
 }
@@ -196,10 +196,24 @@ pub fn view(database: &Database, state: &StoredState, settings: &Settings) -> Fi
     let status = if failed_last {
         "error"
     } else {
-        match latest {
-            Some(version) if version > active => "available",
-            Some(_) => "current",
-            None => "unchecked",
+        // The status must agree with `is_upgrade`, or the panel keeps offering
+        // an update the install path refuses (a higher build number for an
+        // older game version would show "available" forever).
+        match (latest, state.latest_game_version.as_deref()) {
+            (None, _) => "unchecked",
+            (Some(version), Some(game)) => {
+                if is_upgrade_versions(version, game, active, &source.game_version) {
+                    "available"
+                } else if version > active {
+                    // Newer build, but for a game version the installer rejects.
+                    "incompatible"
+                } else {
+                    "current"
+                }
+            }
+            // A version with no recorded game version cannot be judged
+            // installable; the next check fills the game version in.
+            (Some(_), None) => "current",
         }
     };
 
@@ -260,9 +274,26 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
 /// monotonic, and a payload may not target an older game version than the
 /// active one even if its build number is higher.
 pub fn is_upgrade(manifest: &Manifest, active_version: u64, active_game: &str) -> bool {
-    let candidate_game = schema::game_version_tuple(&manifest.game_version);
+    is_upgrade_versions(
+        manifest.database_version,
+        &manifest.game_version,
+        active_version,
+        active_game,
+    )
+}
+
+/// The upgrade rule the install path and the status view share: a payload is
+/// installable only when its database version is strictly higher and its game
+/// version is not older than the active database's.
+pub fn is_upgrade_versions(
+    candidate_version: u64,
+    candidate_game: &str,
+    active_version: u64,
+    active_game: &str,
+) -> bool {
+    let candidate_game = schema::game_version_tuple(candidate_game);
     let active_game = schema::game_version_tuple(active_game);
-    manifest.database_version > active_version
+    candidate_version > active_version
         && matches!((candidate_game, active_game), (Some(candidate), Some(active)) if candidate >= active)
 }
 
@@ -479,14 +510,22 @@ async fn get_bytes_limited(url: &str, max_bytes: usize, download: bool) -> Resul
         }
     }
 
-    let bytes = response
-        .bytes()
+    // Count the bytes as they arrive instead of trusting the response: a server
+    // that omits or lies about Content-Length must not be able to grow this
+    // buffer without bound. The pre-check above is only a fast path.
+    let mut response = response;
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|error| format!("the fixer database response was cut short: {error}"))?;
-    if bytes.len() > max_bytes {
-        return Err(format!("the feed payload is larger than {max_bytes} bytes"));
+        .map_err(|error| format!("the fixer database response was cut short: {error}"))?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(format!("the feed payload is larger than {max_bytes} bytes"));
+        }
+        body.extend_from_slice(&chunk);
     }
-    Ok(bytes.to_vec())
+    Ok(body)
 }
 
 async fn get_text_limited(url: &str, max_bytes: usize, download: bool) -> Result<String, String> {
@@ -567,6 +606,19 @@ mod tests {
     }
 
     #[test]
+    fn the_upgrade_rule_covers_the_four_status_cases() {
+        // candidate_version, candidate_game, active_version, active_game.
+        assert!(!is_upgrade_versions(2, "3.3", 2, "3.3"), "equal version");
+        assert!(!is_upgrade_versions(1, "3.3", 2, "3.3"), "older version");
+        assert!(
+            !is_upgrade_versions(3, "3.2", 2, "3.3"),
+            "a higher build for an older game version is not installable"
+        );
+        assert!(is_upgrade_versions(3, "3.3", 2, "3.3"), "genuine newer version");
+        assert!(is_upgrade_versions(3, "3.4", 2, "3.3"), "a newer game version installs");
+    }
+
+    #[test]
     fn malformed_or_code_like_manifests_are_rejected() {
         let bytes = document(2, "0123abcd", "3.3");
         let good = manifest_for(&bytes, 2, "3.3", &"a".repeat(40));
@@ -642,16 +694,30 @@ mod tests {
     fn status_reports_available_current_and_error_clearly() {
         let bundled = Database::bundled();
         let settings = Settings::default();
+        let active_game = bundled.source().game_version.clone();
         let mut state = StoredState::default();
         assert_eq!(view(bundled, &state, &settings).status, "unchecked");
 
         state.latest_database_version = Some(bundled.version() + 1);
+        state.latest_game_version = Some(active_game.clone());
         assert_eq!(view(bundled, &state, &settings).status, "available");
 
         state.latest_database_version = Some(bundled.version());
         assert_eq!(view(bundled, &state, &settings).status, "current");
 
+        // A higher build for an older game version: `is_upgrade` refuses it, so
+        // the status must not offer it either.
+        state.latest_database_version = Some(bundled.version() + 1);
+        state.latest_game_version = Some("3.2".to_string());
+        assert_eq!(view(bundled, &state, &settings).status, "incompatible");
+
+        // A version with no game version cannot be judged installable.
+        state.latest_database_version = Some(bundled.version() + 1);
+        state.latest_game_version = None;
+        assert_eq!(view(bundled, &state, &settings).status, "current");
+
         state.latest_database_version = None;
+        state.latest_game_version = None;
         state.last_attempt_at = Some(10);
         state.last_error = Some("offline".to_string());
         assert_eq!(view(bundled, &state, &settings).status, "error");
@@ -664,6 +730,36 @@ mod tests {
     }
 
     #[test]
+    fn the_status_never_offers_an_update_the_install_path_refuses() {
+        let bundled = Database::bundled();
+        let settings = Settings::default();
+        let active = bundled.version();
+        let active_game = bundled.source().game_version.clone();
+
+        for (version, game) in [
+            (active, active_game.clone()),
+            (active.saturating_sub(1), active_game.clone()),
+            (active + 1, "0.1".to_string()),
+            (active + 1, active_game.clone()),
+        ] {
+            let mut state = StoredState::default();
+            state.latest_database_version = Some(version);
+            state.latest_game_version = Some(game.clone());
+            let status = view(bundled, &state, &settings).status;
+            let installable = is_upgrade_versions(version, &game, active, &active_game);
+            assert_eq!(
+                status == "available",
+                installable,
+                "v{version} for game {game}: status {status} disagrees with is_upgrade"
+            );
+            assert!(
+                installable || status != "available",
+                "an installable update must never be hidden"
+            );
+        }
+    }
+
+    #[test]
     fn the_manifest_round_trips_without_losing_the_pin() {
         let bytes = document(2, "0123abcd", "3.3");
         let manifest = manifest_for(&bytes, 2, "3.3", &"a".repeat(40));
@@ -671,5 +767,23 @@ mod tests {
         let parsed: Manifest = serde_json::from_value(value).expect("manifest");
         assert_eq!(parsed.git_ref, "a".repeat(40));
         assert_eq!(parsed.size, bytes.len() as u64);
+    }
+
+    #[test]
+    fn refuses_a_feed_body_larger_than_the_cap() {
+        // 4 MiB with no Content-Length, so the streamed count is the only
+        // bound; the old code buffered the whole body before comparing sizes.
+        let body_len = 4 * 1024 * 1024;
+        let (url, server) = crate::api::test_http::serve_once(vec![b'x'; body_len], None);
+
+        let error = tauri::async_runtime::block_on(get_bytes_limited(&url, 4 * 1024, false))
+            .expect_err("an oversized feed body must be refused");
+
+        assert!(error.contains("larger than"), "{error}");
+        let served = server.join().expect("server");
+        assert!(
+            served < body_len,
+            "the capped read must stop early; the server sent {served} of {body_len} bytes"
+        );
     }
 }

@@ -125,6 +125,11 @@ export const useFixerStore = create<FixerStore>((set, get) => ({
             "Fixer database is current",
             `v${database.activeVersion} is the newest published version.`,
           );
+        } else if (database.status === "incompatible") {
+          toast.info(
+            `Fixer database v${database.latestVersion ?? "?"} is not installable`,
+            `It targets game version ${database.latestGameVersion ?? "?"}; the installer refuses an older game version.`,
+          );
         } else if (database.status === "error") {
           toast.error(
             "Fixer database check failed",
@@ -168,7 +173,9 @@ export const useFixerStore = create<FixerStore>((set, get) => ({
         toast.error(
           "Fixer database was not updated",
           database.lastError ??
-            "The published version is not newer than the active database.",
+            (database.status === "incompatible"
+              ? `The published v${database.latestVersion ?? "?"} targets game version ${database.latestGameVersion ?? "?"}, older than the active ${database.activeGameVersion}.`
+              : "The published version is not newer than the active database."),
         );
       }
     } catch (error) {

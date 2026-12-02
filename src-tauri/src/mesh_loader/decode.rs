@@ -381,7 +381,7 @@ fn parse_indices(bytes: &[u8], layout: &IndexLayout, vertex_count: usize) -> Opt
 
 /// Resolve the index buffer. An explicit `DXGI_FORMAT_R16_UINT` / `R32_UINT`
 /// wins; otherwise the layout is inferred and validated against the vertex
-/// count, preferring 16-bit because that is ZZZ's default.
+/// count.
 pub fn decode_indices(
     bytes: &[u8],
     vertex_count: usize,
@@ -401,13 +401,15 @@ pub fn decode_indices(
         ));
     }
 
-    let mut order = vec![IndexLayout::U16, IndexLayout::U32];
-    // Only guess 16-bit first when the mesh fits in 16 bits at all.
-    if vertex_count > u16::MAX as usize {
-        order = vec![IndexLayout::U32, IndexLayout::U16];
-    }
-
-    for layout in order {
+    // Try 32-bit first. A 16-bit read of a 32-bit buffer *truncates*: every
+    // index splits into its low and high halves, both of which usually still
+    // fit the vertex count, so the guess would succeed and the preview would
+    // render wrong triangles. The reverse mistake cannot hide: reading a 16-bit
+    // buffer as 32-bit packs two adjacent indices into one word, which lands
+    // far past the vertex count and is rejected by the bound check below. So
+    // asking for 32-bit first only ever discards a truncation; a genuine 16-bit
+    // buffer still falls through to the 16-bit pass.
+    for layout in [IndexLayout::U32, IndexLayout::U16] {
         if let Some(indices) = parse_indices(bytes, &layout, vertex_count) {
             if format.is_none() {
                 warnings.push(format!(
@@ -693,6 +695,50 @@ mod tests {
         assert!(warnings
             .iter()
             .any(|warning| warning.contains("inferred 16-bit")));
+    }
+
+    #[test]
+    fn does_not_truncate_a_u32_buffer_into_u16_indices() {
+        // A 32-bit buffer of three small indices: its length is also divisible
+        // by two bytes, so a 16-bit read splits each index into halves that
+        // still fit the three-vertex mesh. The old "16-bit first" guess took
+        // that truncated reading; the inference must keep the real indices.
+        let indices: Vec<u8> = [0u32, 1, 2]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let mut warnings = Vec::new();
+
+        let decoded = decode_indices(&indices, 3, None, &mut warnings).expect("inferred");
+        assert_eq!(decoded, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn keeps_indices_at_and_beyond_the_u16_boundary() {
+        // At the boundary: a genuine 16-bit buffer for a 65536-vertex mesh.
+        // Reading it as 32-bit packs two indices per word, far past the mesh,
+        // so 16-bit still wins.
+        let u16_indices: Vec<u8> = [0u16, 65_535, 1]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let mut warnings = Vec::new();
+        assert_eq!(
+            decode_indices(&u16_indices, 65_536, None, &mut warnings).expect("u16"),
+            vec![0, 65_535, 1]
+        );
+
+        // Beyond it: index 65536 exists only in a 32-bit buffer. Its truncated
+        // low half (0) must never be mistaken for the index.
+        let u32_indices: Vec<u8> = [0u32, 65_536, 1]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let mut warnings = Vec::new();
+        assert_eq!(
+            decode_indices(&u32_indices, 65_537, None, &mut warnings).expect("u32"),
+            vec![0, 65_536, 1]
+        );
     }
 
     #[test]
