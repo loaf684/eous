@@ -9,6 +9,7 @@ pub mod commands;
 pub mod decode;
 pub mod model;
 pub mod resources;
+pub mod sync;
 pub mod toggles;
 pub mod variants;
 
