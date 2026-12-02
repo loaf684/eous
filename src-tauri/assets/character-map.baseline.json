@@ -1,0 +1,344 @@
+{
+  "version": 1,
+  "categoryId": 30305,
+  "fetchedAt": null,
+  "source": "baseline",
+  "error": null,
+  "entries": [
+    {
+      "id": 30335,
+      "gameBananaName": "Alexandrina Sebastiane",
+      "character": "Alexandrina Sebastiane"
+    },
+    {
+      "id": 38196,
+      "gameBananaName": "Alice Thymefield",
+      "character": "Alice Thymefield"
+    },
+    {
+      "id": 30336,
+      "gameBananaName": "Anby Demara",
+      "character": "Anby Demara"
+    },
+    {
+      "id": 30337,
+      "gameBananaName": "Anton Ivanov",
+      "character": "Anton Ivanov"
+    },
+    {
+      "id": 43004,
+      "gameBananaName": "Aria",
+      "character": "Aria"
+    },
+    {
+      "id": 34036,
+      "gameBananaName": "Asaba Harumasa",
+      "character": "Asaba Harumasa"
+    },
+    {
+      "id": 34740,
+      "gameBananaName": "Astra Yao",
+      "character": "Astra Yao"
+    },
+    {
+      "id": 41775,
+      "gameBananaName": "Banyue",
+      "character": "Banyue"
+    },
+    {
+      "id": 30334,
+      "gameBananaName": "Belle",
+      "character": "Belle"
+    },
+    {
+      "id": 30338,
+      "gameBananaName": "Ben Bigger",
+      "character": "Ben Bigger"
+    },
+    {
+      "id": 30339,
+      "gameBananaName": "Billy Kid",
+      "character": "Billy Kid"
+    },
+    {
+      "id": 32531,
+      "gameBananaName": "Burnice White",
+      "character": "Burnice White"
+    },
+    {
+      "id": 32164,
+      "gameBananaName": "Caesar King",
+      "character": "Caesar King"
+    },
+    {
+      "id": 44398,
+      "gameBananaName": "Cissia",
+      "character": "Cissia"
+    },
+    {
+      "id": 49001,
+      "gameBananaName": "Claret Flint",
+      "character": "Claret Flint"
+    },
+    {
+      "id": 30340,
+      "gameBananaName": "Corin Wickes",
+      "character": "Corin Wickes"
+    },
+    {
+      "id": 41303,
+      "gameBananaName": "Dialyn",
+      "character": "Dialyn"
+    },
+    {
+      "id": 30341,
+      "gameBananaName": "Ellen Joe",
+      "character": "Ellen Joe"
+    },
+    {
+      "id": 35123,
+      "gameBananaName": "Evelyn Chevalier",
+      "character": "Evelyn Chevalier"
+    },
+    {
+      "id": 30342,
+      "gameBananaName": "Grace Howard",
+      "character": "Grace Howard"
+    },
+    {
+      "id": 30579,
+      "gameBananaName": "Hoshimi Miyabi",
+      "character": "Hoshimi Miyabi"
+    },
+    {
+      "id": 36836,
+      "gameBananaName": "Hugo Vlad",
+      "character": "Hugo Vlad"
+    },
+    {
+      "id": 30580,
+      "gameBananaName": "Jane Doe",
+      "character": "Jane Doe"
+    },
+    {
+      "id": 37309,
+      "gameBananaName": "Ju Fufu",
+      "character": "Ju Fufu"
+    },
+    {
+      "id": 52089,
+      "gameBananaName": "Kafka",
+      "character": null
+    },
+    {
+      "id": 30343,
+      "gameBananaName": "Koleda Belobog",
+      "character": "Koleda Belobog"
+    },
+    {
+      "id": 40360,
+      "gameBananaName": "Komano Manato",
+      "character": "Komano Manato"
+    },
+    {
+      "id": 33590,
+      "gameBananaName": "Lighter",
+      "character": "Lighter"
+    },
+    {
+      "id": 40361,
+      "gameBananaName": "Lucia Elowen",
+      "character": "Lucia Elowen"
+    },
+    {
+      "id": 30344,
+      "gameBananaName": "Luciana de Montefio",
+      "character": "Luciana de Montefio"
+    },
+    {
+      "id": 43311,
+      "gameBananaName": "Nangong Yu",
+      "character": "Nangong Yu"
+    },
+    {
+      "id": 30345,
+      "gameBananaName": "Nekomiya Mana",
+      "character": "Nekomiya Mana"
+    },
+    {
+      "id": 30346,
+      "gameBananaName": "Nicole Demara",
+      "character": "Nicole Demara"
+    },
+    {
+      "id": 46552,
+      "gameBananaName": "Norma Hollowell",
+      "character": "Norma Hollowell"
+    },
+    {
+      "id": 39946,
+      "gameBananaName": "Orphie Magnusson",
+      "character": "Orphie Magnusson"
+    },
+    {
+      "id": 37308,
+      "gameBananaName": "Pan Yinhu",
+      "character": "Pan Yinhu"
+    },
+    {
+      "id": 50547,
+      "gameBananaName": "Phoenix Reffaella",
+      "character": "Phoenix Reffaella"
+    },
+    {
+      "id": 30347,
+      "gameBananaName": "Piper Wheel",
+      "character": "Piper Wheel"
+    },
+    {
+      "id": 45448,
+      "gameBananaName": "Promeia",
+      "character": "Promeia"
+    },
+    {
+      "id": 35673,
+      "gameBananaName": "Pulchra Fellini",
+      "character": "Pulchra Fellini"
+    },
+    {
+      "id": 46646,
+      "gameBananaName": "Pyrois",
+      "character": "Pyrois"
+    },
+    {
+      "id": 30578,
+      "gameBananaName": "Qingyi",
+      "character": "Qingyi"
+    },
+    {
+      "id": 47714,
+      "gameBananaName": "Remielle Dan",
+      "character": "Remielle Dan"
+    },
+    {
+      "id": 52088,
+      "gameBananaName": "Robin",
+      "character": null
+    },
+    {
+      "id": 49002,
+      "gameBananaName": "Roxy Ifrita Pryce",
+      "character": "Roxy Ifrita Pryce"
+    },
+    {
+      "id": 39338,
+      "gameBananaName": "Seed",
+      "character": "Seed"
+    },
+    {
+      "id": 30577,
+      "gameBananaName": "Seth Lowell",
+      "character": "Seth Lowell"
+    },
+    {
+      "id": 50548,
+      "gameBananaName": "Severian Lowell",
+      "character": "Severian Lowell"
+    },
+    {
+      "id": 47715,
+      "gameBananaName": "Sigrid de L'Azur",
+      "character": "Sigrid de L'Azur"
+    },
+    {
+      "id": 35835,
+      "gameBananaName": "Soldier 0 Anby",
+      "character": "Soldier 0 Anby"
+    },
+    {
+      "id": 30348,
+      "gameBananaName": "Soldier 11",
+      "character": "Soldier 11"
+    },
+    {
+      "id": 30349,
+      "gameBananaName": "Soukaku",
+      "character": "Soukaku"
+    },
+    {
+      "id": 46113,
+      "gameBananaName": "Starlight Billy",
+      "character": "Starlight Billy"
+    },
+    {
+      "id": 52084,
+      "gameBananaName": "Sunbringer",
+      "character": null
+    },
+    {
+      "id": 43003,
+      "gameBananaName": "Sunna",
+      "character": "Sunna"
+    },
+    {
+      "id": 36133,
+      "gameBananaName": "Trigger",
+      "character": "Trigger"
+    },
+    {
+      "id": 46553,
+      "gameBananaName": "Velina Airgid",
+      "character": "Velina Airgid"
+    },
+    {
+      "id": 36560,
+      "gameBananaName": "Vivian Banshee",
+      "character": "Vivian Banshee"
+    },
+    {
+      "id": 30309,
+      "gameBananaName": "Von Lycaon",
+      "character": "Von Lycaon"
+    },
+    {
+      "id": 30316,
+      "gameBananaName": "Wise",
+      "character": "Wise"
+    },
+    {
+      "id": 33018,
+      "gameBananaName": "Yanagi Tsukishiro",
+      "character": "Yanagi Tsukishiro"
+    },
+    {
+      "id": 42116,
+      "gameBananaName": "Ye Shunguang",
+      "character": "Ye Shunguang"
+    },
+    {
+      "id": 40880,
+      "gameBananaName": "Yidhari Murphy",
+      "character": "Yidhari Murphy"
+    },
+    {
+      "id": 37289,
+      "gameBananaName": "Yixuan",
+      "character": "Yixuan"
+    },
+    {
+      "id": 38177,
+      "gameBananaName": "Yuzuha Ukinami",
+      "character": "Yuzuha Ukinami"
+    },
+    {
+      "id": 42118,
+      "gameBananaName": "Zhao",
+      "character": "Zhao"
+    },
+    {
+      "id": 30350,
+      "gameBananaName": "Zhu Yuan",
+      "character": "Zhu Yuan"
+    }
+  ]
+}

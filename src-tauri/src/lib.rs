@@ -79,6 +79,18 @@ pub fn run() {
                 None => log::info!("No mods directory configured yet"),
             }
 
+            // Character categories: load the persisted mapping (or the bundled
+            // baseline) before any command runs, so the first browse page can
+            // resolve names, then refresh in the background when it is due. The
+            // refresh never blocks startup and a failure keeps the loaded map.
+            let character_map = mods::character_map::load(&paths.config_dir);
+            if mods::character_map::is_stale(&character_map) {
+                let config_dir = paths.config_dir.clone();
+                tauri::async_runtime::spawn(async move {
+                    mods::character_map::refresh(&config_dir, false).await;
+                });
+            }
+
             app.manage(AppState::new(paths, settings));
             Ok(())
         })
@@ -108,6 +120,8 @@ pub fn run() {
             api::commands::browse_gamebanana,
             api::commands::get_gamebanana_mod,
             api::commands::get_gamebanana_categories,
+            api::commands::get_character_map,
+            api::commands::sync_character_map,
             api::commands::install_gamebanana_mod,
             api::commands::cancel_gamebanana_install,
             api::commands::check_mod_updates,

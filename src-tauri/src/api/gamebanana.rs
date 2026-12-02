@@ -283,16 +283,19 @@ fn matches_filters(
     }
 
     if let Some(character) = character {
-        let wanted = character.to_lowercase();
+        let wanted = character.trim().to_lowercase();
         let sub_category = record
             .sub_category
             .as_ref()
             .and_then(|category| category.name.as_deref())
-            .unwrap_or_default()
-            .to_lowercase();
+            .unwrap_or_default();
+        let resolved = crate::mods::character_map::resolve_subcategory(sub_category);
+        let mapped = resolved.character.as_deref().unwrap_or_default().to_lowercase();
 
-        // Mods in root categories (UI packs, sounds, ...) have no character.
-        if !sub_category.contains(&wanted) {
+        // Match the resolved roster name and the raw GameBanana label: the
+        // suggestion list uses canonical names, while an unmapped category is
+        // only searchable by the name GameBanana shows.
+        if !mapped.contains(&wanted) && !sub_category.to_lowercase().contains(&wanted) {
             return false;
         }
     }
@@ -528,6 +531,27 @@ mod tests {
         assert!(!matches_filters(&ellen, Some("UI"), None, true, NsfwMode::All));
         assert!(!matches_filters(&ellen, None, Some("nicole"), false, NsfwMode::All));
         assert!(matches_filters(&ellen, None, None, false, NsfwMode::All));
+    }
+
+    #[test]
+    fn filters_by_resolved_character_name() {
+        // A brand-new GameBanana category is searchable by the name it shows,
+        // even though the roster does not name it.
+        let nova = record("Character Skins", "Nova Quill");
+        assert!(matches_filters(&nova, None, Some("Nova"), false, NsfwMode::All));
+        assert!(matches_filters(
+            &nova,
+            None,
+            Some("nova quill"),
+            false,
+            NsfwMode::All
+        ));
+
+        // A mapped category keeps working by its canonical name and by the
+        // GameBanana spelling.
+        let ellen = record("Character Skins", "Ellen Joe");
+        assert!(matches_filters(&ellen, None, Some("ellen joe"), false, NsfwMode::All));
+        assert!(!matches_filters(&nova, None, Some("ellen"), false, NsfwMode::All));
     }
 
     #[test]

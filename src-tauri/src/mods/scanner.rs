@@ -164,6 +164,7 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
         &name_hints,
         content_character,
     );
+    let character_unmapped = characters::is_unmapped_category(&character);
 
     let mut hashes: Vec<String> = hash_refs
         .iter()
@@ -178,6 +179,7 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
             base_name: base_name.to_string(),
             display_name,
             character,
+            character_unmapped,
             enabled,
             linked,
             thumbnail_path,
@@ -725,6 +727,28 @@ mod tests {
 
         let result = scan(&root, |_| {}).expect("scan");
         assert_eq!(result.mods[0].character, "Ellen Joe");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A gamebanana category the roster does not name yet keeps its own name
+    /// and is flagged unmapped, instead of collapsing into `Uncategorized`.
+    #[test]
+    fn a_known_unmapped_category_stays_visible_and_flagged() {
+        let _guard = characters::registry_test_lock();
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("NewChar/.zzmm.json"),
+            r#"{"character":"Nova Quill"}"#,
+        );
+
+        characters::set_unmapped_categories(vec!["Nova Quill".to_string()]);
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Nova Quill");
+        assert!(result.mods[0].character_unmapped);
+
+        characters::set_unmapped_categories(Vec::<String>::new());
 
         fs::remove_dir_all(&root).ok();
     }
