@@ -296,6 +296,9 @@ function Thumbnail({
     setRemoteFailed(false);
   }, [mod.folderName, mod.thumbnailPath]);
 
+  // Rust only reports a root image whose name contains "preview", so a
+  // texture can never take this slot. Chain: local preview, GameBanana remote
+  // thumbnail, then the initials placeholder below.
   const localSrc = useMemo(() => {
     if (!mod.thumbnailPath || localFailed) return null;
     return convertFileSrc(mod.thumbnailPath);

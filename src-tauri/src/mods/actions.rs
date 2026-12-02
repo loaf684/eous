@@ -5,11 +5,9 @@ use std::time::UNIX_EPOCH;
 use crate::error::{AppError, AppResult};
 use crate::mods::metadata;
 use crate::mods::model::{ModDetails, ModStateFailure, ModStateUpdate};
+use crate::mods::preview::{self, image_extension, is_preview_stem, MAX_PREVIEW_BYTES};
 use crate::mods::scanner::{split_disabled, DISABLED_PREFIX};
 use crate::util::iso_from_unix;
-
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
-const MAX_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
 /// Hard stop for the recursive size walk so a pathological folder cannot hang
 /// the detail panel.
 const MAX_SIZE_ENTRIES: usize = 60_000;
@@ -176,7 +174,7 @@ pub fn details(mods_dir: &Path, folder_name: &str) -> AppResult<ModDetails> {
 
     Ok(ModDetails {
         folder_name: folder_name.to_string(),
-        previews: preview_images(&dir),
+        previews: preview::preview_images(&dir),
         folder_size: dir_size(&dir),
         installed_at,
         notes: meta.and_then(|meta| meta.notes),
@@ -189,46 +187,7 @@ fn folder_created_at(dir: &Path) -> Option<String> {
     Some(iso_from_unix(seconds))
 }
 
-fn image_extension(path: &Path) -> Option<String> {
-    let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
-    IMAGE_EXTENSIONS
-        .contains(&extension.as_str())
-        .then_some(extension)
-}
 
-/// Root-level `preview*` images, in the order the carousel should show them.
-/// Nested images are textures, so they are deliberately ignored.
-fn preview_images(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-
-    let mut images: Vec<(String, String)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            if !entry.file_type().ok()?.is_file() {
-                return None;
-            }
-
-            let path = entry.path();
-            image_extension(&path)?;
-
-            let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
-            if !stem.starts_with("preview") {
-                return None;
-            }
-
-            if entry.metadata().ok()?.len() > MAX_PREVIEW_BYTES {
-                return None;
-            }
-
-            Some((stem, path.to_string_lossy().to_string()))
-        })
-        .collect();
-
-    images.sort_by(|a, b| a.0.cmp(&b.0));
-    images.into_iter().map(|(_, path)| path).collect()
-}
 
 /// Total size of regular files, skipping symlinks and stopping after a fixed
 /// number of entries.
@@ -451,7 +410,7 @@ pub fn set_preview(mods_dir: &Path, folder_name: &str, source_path: &str) -> App
             let path = entry.path();
             let is_preview = path
                 .file_stem()
-                .map(|stem| stem.to_string_lossy().eq_ignore_ascii_case("preview"))
+                .map(|stem| is_preview_stem(&stem.to_string_lossy()))
                 .unwrap_or(false);
 
             if is_preview && image_extension(&path).is_some() && path != target {

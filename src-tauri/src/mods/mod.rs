@@ -7,4 +7,5 @@ pub mod commands;
 pub mod loadouts;
 pub mod metadata;
 pub mod model;
+pub mod preview;
 pub mod scanner;

@@ -7,6 +7,7 @@ use crate::fixer::database::Database;
 use crate::ini_parser::parser;
 use crate::mods::characters;
 use crate::mods::metadata;
+use crate::mods::preview;
 use crate::mods::model::{
     HashConflict, HashConflictPart, InstalledMod, ModScanResult, ScanProgress,
 };
@@ -22,9 +23,6 @@ pub fn is_active_hotkey_ini(file_name: &str) -> bool {
 
 const MAX_INI_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_INI_DEPTH: usize = 4;
-const MAX_THUMBNAIL_BYTES: u64 = 20 * 1024 * 1024;
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
-const THUMBNAIL_NAMES: &[&str] = &["preview", "thumbnail", "thumb", "cover", "icon"];
 
 struct ScannedHash {
     hash: String,
@@ -141,7 +139,7 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
     let metadata = metadata::read(path);
     let display_name = display_name(&metadata, base_name);
 
-    let thumbnail_path = find_thumbnail(path);
+    let thumbnail_path = preview::find_thumbnail(path);
     // Only GameBanana-backed mods are "linked": `.zzmm.json` may also exist
     // purely because the user saved notes or a custom preview.
     let linked = metadata
@@ -284,62 +282,7 @@ pub fn staged_character(
     characters::confident_character(metadata.as_ref(), base_name, &display_name, &hints)
 }
 
-/// Only look at the mod root: nested images are usually textures, not previews.
-fn find_thumbnail(mod_dir: &Path) -> Option<String> {
-    let entries = fs::read_dir(mod_dir).ok()?;
-    let mut named: Option<(usize, String)> = None;
-    let mut fallback: Option<String> = None;
 
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_file() {
-            continue;
-        }
-
-        let path = entry.path();
-        let Some(extension) = path.extension() else {
-            continue;
-        };
-        let extension = extension.to_string_lossy().to_ascii_lowercase();
-        if !IMAGE_EXTENSIONS.contains(&extension.as_str()) {
-            continue;
-        }
-
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if metadata.len() > MAX_THUMBNAIL_BYTES {
-            continue;
-        }
-
-        let display_path = path.to_string_lossy().to_string();
-        let stem = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase();
-
-        let rank = THUMBNAIL_NAMES
-            .iter()
-            .position(|name| stem == *name || stem.starts_with(name));
-
-        match rank {
-            Some(rank) if named.as_ref().map_or(true, |(best, _)| rank < *best) => {
-                named = Some((rank, display_path));
-            }
-            Some(_) => {}
-            None => {
-                if fallback.is_none() {
-                    fallback = Some(display_path);
-                }
-            }
-        }
-    }
-
-    named.map(|(_, path)| path).or(fallback)
-}
 
 /// Read every INI once and collect both texture hashes and the number of active
 /// `[Key*]` bindings. This is what powers the card's keyboard badge without a
@@ -673,6 +616,42 @@ mod tests {
         assert_eq!(split_disabled("DISABLED_Foo"), (true, "Foo".to_string()));
         assert_eq!(split_disabled("disabled_Foo"), (true, "Foo".to_string()));
         assert_eq!(split_disabled("Foo"), (false, "Foo".to_string()));
+    }
+
+    #[test]
+    fn only_a_preview_image_scans_as_the_thumbnail() {
+        let root = temp_mods_dir();
+
+        write_file(&root.join("Texture Only/body_diffuse.png"), "stub");
+        write_file(&root.join("Texture Only/body_normal.png"), "stub");
+        write_file(&root.join("Texture Only/thumbnail.png"), "stub");
+        write_file(&root.join("Has Preview/body_diffuse.png"), "stub");
+        write_file(&root.join("Has Preview/Preview_2.png"), "stub");
+        write_file(&root.join("Has Preview/Preview.png"), "stub");
+
+        let result = scan(&root, |_| {}).expect("scan");
+
+        let texture_only = result
+            .mods
+            .iter()
+            .find(|item| item.folder_name == "Texture Only")
+            .expect("texture-only mod");
+        assert_eq!(texture_only.thumbnail_path, None);
+
+        let has_preview = result
+            .mods
+            .iter()
+            .find(|item| item.folder_name == "Has Preview")
+            .expect("preview mod");
+        assert!(
+            has_preview
+                .thumbnail_path
+                .as_deref()
+                .is_some_and(|path| path.ends_with("Preview.png")),
+            "the shortest preview name wins, not a texture"
+        );
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
