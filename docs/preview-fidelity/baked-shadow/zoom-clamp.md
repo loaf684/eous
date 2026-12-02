@@ -115,8 +115,9 @@ previous round; the scene is far from GPU-bound.
 
 ## Guarantees
 
-- **0 model pixels at or above 245 and 250** at the clamped minimum on all three
-  mods (peak 186-200).
+- **0 model pixels at or above 245 and 250 in the shaded modes** (`ingame` and
+  `wire`) at the clamped minimum on all three mods (peak 186-200); the unlit
+  modes reach 251-252 on both paths by design (`8bit-target.md`).
 - The clamp only limits zooming out: the close limit is unchanged
   (`minDistance = radius * 0.35`), the wheel still reaches it in 43 steps, and
   `clamp-ellen-closest-face.png` shows the face at that distance.

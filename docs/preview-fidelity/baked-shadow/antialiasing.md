@@ -95,8 +95,10 @@ softened but not gone.
 
 ## Guarantees
 
-- **0 model pixels at or above 245 and 250** in every configuration measured
-  (three mods x three zoom levels, peak 174-201).
+- **0 model pixels at or above 245 and 250 in the shaded modes** in every
+  configuration measured (three mods x three zoom levels, peak 174-201). The
+  unlit modes (`diffuse`, `outline`) pass the authored texture through and reach
+  251-252 on both paths; see `8bit-target.md`.
 - **Cel look still crisp at mid zoom**: `antialias-after-mid-crisp.png` - flat
   colour blocks, hard cloth/skin boundaries, clean silhouette ink, fine accents
   (neon trim, straps) still sharp. Supersampling softened edge pixels by a
