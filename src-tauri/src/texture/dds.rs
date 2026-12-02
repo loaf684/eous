@@ -76,18 +76,25 @@ fn dxgi_format(value: u32) -> Option<DdsFormat> {
         95 | 96 => Some(DdsFormat::Bc6),
         // BC7
         98 | 99 => Some(DdsFormat::Bc7),
-        // R8G8B8A8 / B8G8R8A8 unordered and sRGB variants. The B8G8R8X8 forms
-        // (88, 90, 92) keep a padding byte where the alpha forms keep alpha, so
-        // reading it as alpha would punch holes in every part using them.
+        // R8G8B8A8_TYPELESS / _UNORM / _UNORM_SRGB.
         27 | 28 | 29 => Some(DdsFormat::Rgba8),
-        87 | 89 | 91 => Some(DdsFormat::Bgra8),
-        88 | 90 | 92 => Some(DdsFormat::Masked {
+        // B8G8R8A8_UNORM / _TYPELESS / _UNORM_SRGB. All three carry real alpha;
+        // 90 in particular is the TYPELESS form the old table forced opaque,
+        // which dropped cutout hair/lace to solid cards.
+        87 | 90 | 91 => Some(DdsFormat::Bgra8),
+        // B8G8R8X8_UNORM / _TYPELESS / _UNORM_SRGB. These keep a padding byte
+        // where the alpha forms keep alpha, so reading it as alpha would punch
+        // holes in every part using them.
+        88 | 92 | 93 => Some(DdsFormat::Masked {
             bits: 32,
             red: 0x00FF_0000,
             green: 0x0000_FF00,
             blue: 0x0000_00FF,
             alpha: 0,
         }),
+        // 89 is R10G10B10_XR_BIAS_A2_UNORM: a 32-bit 10:10:10:2 biased layout,
+        // not an 8-bit BGRA one. No decoder here reads it correctly, so it is
+        // reported as unsupported instead of being flattened to BGRA8 colours.
         _ => None,
     }
 }
@@ -231,25 +238,32 @@ mod tests {
     }
 
     #[test]
-    fn treats_b8g8r8x8_as_opaque_and_b8g8r8a8_with_alpha() {
-        // B8G8R8X8_TYPELESS keeps padding where alpha would be.
-        let mut x8 = header(b"DX10");
-        x8.extend(90u32.to_le_bytes());
-        x8.extend(vec![0u8; DX10_HEADER_SIZE - 4]);
-        x8.extend(vec![0u8; 16]);
-        let parsed = parse(&x8).expect("valid dds");
-        assert!(
-            matches!(parsed.format, DdsFormat::Masked { alpha: 0, .. }),
-            "X8 must decode as opaque, got {:?}",
-            parsed.format
-        );
+    fn maps_b8g8r8a8_to_alpha_and_b8g8r8x8_to_opaque() {
+        let dx10 = |dxgi: u32| {
+            let mut bytes = header(b"DX10");
+            bytes.extend(dxgi.to_le_bytes());
+            bytes.extend(vec![0u8; DX10_HEADER_SIZE - 4]);
+            bytes.extend(vec![0u8; 16]);
+            bytes
+        };
 
-        // B8G8R8A8_TYPELESS stores real alpha there.
-        let mut a8 = header(b"DX10");
-        a8.extend(89u32.to_le_bytes());
-        a8.extend(vec![0u8; DX10_HEADER_SIZE - 4]);
-        a8.extend(vec![0u8; 16]);
-        assert_eq!(parse(&a8).expect("valid dds").format, DdsFormat::Bgra8);
+        // B8G8R8A8_UNORM / _TYPELESS / _UNORM_SRGB all keep real alpha.
+        for code in [87u32, 90, 91] {
+            let format = parse(&dx10(code)).expect("valid dds").format;
+            assert_eq!(format, DdsFormat::Bgra8, "DXGI {code} must keep alpha");
+        }
+
+        // B8G8R8X8_UNORM / _TYPELESS / _UNORM_SRGB pad the fourth byte.
+        for code in [88u32, 92, 93] {
+            let format = parse(&dx10(code)).expect("valid dds").format;
+            assert!(
+                matches!(format, DdsFormat::Masked { alpha: 0, .. }),
+                "DXGI {code} must decode as opaque, got {format:?}"
+            );
+        }
+
+        // R10G10B10_XR_BIAS_A2_UNORM is not an 8-bit BGRA layout.
+        assert!(parse(&dx10(89)).is_err());
     }
 
     #[test]

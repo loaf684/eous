@@ -150,6 +150,35 @@ fn status_error(url: &str, status: StatusCode, retry_after: Option<Duration>) ->
     }
 }
 
+/// Hard cap for a buffered GameBanana JSON response. The detail and list
+/// responses are well under a megabyte; a larger body comes from a broken or
+/// hostile server, and buffering it without a bound would exhaust memory.
+const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+/// Read a response body into memory, refusing to buffer more than `max_bytes`.
+///
+/// The response's own `Content-Length` is deliberately not trusted: the bytes
+/// are counted as they arrive, so a server that omits or lies about the length
+/// still cannot exceed the cap.
+async fn read_body_capped(response: &mut Response, max_bytes: usize) -> AppResult<Vec<u8>> {
+    let mut body = Vec::new();
+
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| AppError::GameBanana(format!("Unexpected GameBanana response: {error}")))?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(AppError::GameBanana(format!(
+                "GameBanana response is larger than {max_bytes} bytes."
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    Ok(body)
+}
+
 pub async fn get_json<T: DeserializeOwned>(url: &str) -> AppResult<T> {
     let mut attempt = 0;
 
@@ -190,7 +219,9 @@ pub async fn get_json<T: DeserializeOwned>(url: &str) -> AppResult<T> {
             return Err(status_error(url, status, retry_after));
         }
 
-        return response.json::<T>().await.map_err(|error| {
+        let mut response = response;
+        let body = read_body_capped(&mut response, MAX_JSON_BYTES).await?;
+        return serde_json::from_slice(&body).map_err(|error| {
             AppError::GameBanana(format!("Unexpected GameBanana response: {error}"))
         });
     }
@@ -254,7 +285,7 @@ pub fn encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{backoff_delay, encode, retry_delay, MAX_RETRY_AFTER};
+    use super::{backoff_delay, client, encode, read_body_capped, retry_delay, MAX_RETRY_AFTER};
     use std::time::Duration;
 
     #[test]
@@ -291,5 +322,29 @@ mod tests {
         assert!(backoff_delay(0) < Duration::from_millis(1_200));
         assert!(backoff_delay(1) >= Duration::from_millis(1_500));
         assert!(backoff_delay(3) >= Duration::from_millis(6_000));
+    }
+
+    #[test]
+    fn refuses_a_json_body_larger_than_the_cap() {
+        use crate::api::test_http::serve_once;
+
+        // 4 MiB with no Content-Length: only the streamed byte count can bound
+        // the read, and the client must stop long before the body ends.
+        let body_len = 4 * 1024 * 1024;
+        let (url, server) = serve_once(vec![b'x'; body_len], None);
+        let client = client().expect("client");
+
+        let error = tauri::async_runtime::block_on(async {
+            let mut response = client.get(&url).send().await.expect("response");
+            read_body_capped(&mut response, 4 * 1024).await
+        })
+        .expect_err("an oversized body must be refused");
+
+        assert!(error.to_string().contains("larger than"), "{error}");
+        let served = server.join().expect("server");
+        assert!(
+            served < body_len,
+            "the capped read must stop early; the server sent {served} of {body_len} bytes"
+        );
     }
 }

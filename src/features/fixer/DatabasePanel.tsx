@@ -22,6 +22,7 @@ const STATUS_LABEL: Record<FixerDatabaseState, string> = {
   unchecked: "Not checked",
   current: "Current",
   available: "Update available",
+  incompatible: "Not installable",
   error: "Check failed",
 };
 
@@ -87,6 +88,13 @@ export function DatabasePanel() {
       <>
         The active v{database.activeVersion} is the newest published database.
         Scanning and fixing use it directly.
+      </>
+    ) : status === "incompatible" ? (
+      <>
+        The published database v{database.latestVersion} targets game version{" "}
+        {database.latestGameVersion ?? "unknown"}, which is older than the active
+        v{database.activeVersion} game version {database.activeGameVersion}. The
+        installer refuses an older game version, so nothing is offered.
       </>
     ) : status === "error" ? (
       <>

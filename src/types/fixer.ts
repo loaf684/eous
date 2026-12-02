@@ -96,6 +96,7 @@ export type FixerDatabaseState =
   | "unchecked"
   | "current"
   | "available"
+  | "incompatible"
   | "error";
 
 /**

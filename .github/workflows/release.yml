@@ -37,6 +37,11 @@ jobs:
 
       - name: Check release config
         shell: pwsh
+        env:
+          # The tag name reaches PowerShell only through the environment, so a
+          # tag containing spaces, quotes or `$(` stays data and cannot alter
+          # the script.
+          TAG: ${{ github.ref_name }}
         run: |
           $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           if (-not $config.plugins.updater.pubkey) {
@@ -45,8 +50,8 @@ jobs:
           if ($config.plugins.updater.requireSignedVersion -ne $true) {
             throw "plugins.updater.requireSignedVersion must be true, or a tampered manifest can pair a new version with the signature of an older release"
           }
-          if ("v$($config.version)" -ne "${{ github.ref_name }}") {
-            throw "Tag ${{ github.ref_name }} does not match tauri.conf.json version $($config.version)"
+          if ("v$($config.version)" -ne "$env:TAG") {
+            throw "Tag $env:TAG does not match tauri.conf.json version $($config.version)"
           }
 
       - name: Build installers and signed updater artifacts

@@ -20,6 +20,10 @@ const DOWNLOAD_EVENT: &str = "download:progress";
 const ARCHIVE_EXTENSIONS: &[&str] = &["zip", "7z", "rar"];
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 
+/// Refuse an archive larger than this. GameBanana mods are tens of megabytes;
+/// the cap stops a hostile or broken server from filling the user's disk.
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 /// Download one GameBanana file and install it through the archive installer.
 ///
 /// `replace_folder` is the folder of the version being updated: after a
@@ -294,46 +298,38 @@ async fn download_file(
     }
 
     let total = response.content_length().unwrap_or(0);
+    if total > MAX_ARCHIVE_BYTES {
+        return Err(AppError::Download(format!(
+            "The archive is {}; larger than the {} limit.",
+            format_bytes(total),
+            format_bytes(MAX_ARCHIVE_BYTES)
+        )));
+    }
     let mut response = response;
 
-    let mut received: u64 = 0;
     let mut last_emit = Instant::now();
-
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        AppError::Download(format!(
-            "The download stopped after {} ({}): {error}",
-            format_bytes(received),
-            if total > 0 {
-                format!("of {}", format_bytes(total))
-            } else {
-                "of an unknown total".to_string()
+    let received = stream_archive(
+        &mut response,
+        &mut handle,
+        cancel,
+        total,
+        MAX_ARCHIVE_BYTES,
+        |received| {
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                emit(
+                    app,
+                    detail,
+                    "downloading",
+                    percent_of(received, total),
+                    received,
+                    total,
+                    format!("{} of {}", format_bytes(received), format_bytes(total)),
+                );
+                last_emit = Instant::now();
             }
-        ))
-    })? {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(AppError::Cancelled);
-        }
-
-        handle
-            .write_all(&chunk)
-            .map_err(|error| AppError::Download(error.to_string()))?;
-
-        received += chunk.len() as u64;
-
-        if last_emit.elapsed() >= PROGRESS_INTERVAL {
-            let percent = percent_of(received, total);
-            emit(
-                app,
-                detail,
-                "downloading",
-                percent,
-                received,
-                total,
-                format!("{} of {}", format_bytes(received), format_bytes(total)),
-            );
-            last_emit = Instant::now();
-        }
-    }
+        },
+    )
+    .await?;
 
     handle
         .flush()
@@ -346,6 +342,53 @@ async fn download_file(
     }
 
     Ok(())
+}
+
+/// Stream a response body into `sink`, counting the bytes as they arrive.
+///
+/// `Content-Length` is not trusted: a server that omits or lies about it must
+/// not be able to write an unbounded archive, so the running total is checked
+/// against `cap` on every chunk. `on_progress` is called with the running total.
+async fn stream_archive<W: Write>(
+    response: &mut reqwest::Response,
+    sink: &mut W,
+    cancel: &AtomicBool,
+    total_bytes: u64,
+    cap: u64,
+    mut on_progress: impl FnMut(u64),
+) -> AppResult<u64> {
+    let mut received: u64 = 0;
+
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        AppError::Download(format!(
+            "The download stopped after {} ({}): {error}",
+            format_bytes(received),
+            if total_bytes > 0 {
+                format!("of {}", format_bytes(total_bytes))
+            } else {
+                "of an unknown total".to_string()
+            }
+        ))
+    })? {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AppError::Cancelled);
+        }
+
+        received = received.saturating_add(chunk.len() as u64);
+        if received > cap {
+            return Err(AppError::Download(format!(
+                "The archive is larger than {}.",
+                format_bytes(cap)
+            )));
+        }
+
+        sink.write_all(&chunk)
+            .map_err(|error| AppError::Download(error.to_string()))?;
+
+        on_progress(received);
+    }
+
+    Ok(received)
 }
 
 async fn install_download(
@@ -661,5 +704,40 @@ mod tests {
         assert_eq!(unique_path(&dir, "mod.zip"), dir.join("mod (2).zip"));
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn refuses_an_archive_body_larger_than_the_cap() {
+        use crate::api::test_http::serve_once;
+
+        // 4 MiB with no Content-Length: the running total is the only thing
+        // that can stop the write, which is what a hostile server would do.
+        let body_len = 4 * 1024 * 1024;
+        let (url, server) = serve_once(vec![b'x'; body_len], None);
+        let client = crate::api::client::download_client().expect("client");
+
+        let (error, written) = tauri::async_runtime::block_on(async {
+            let mut response = client.get(&url).send().await.expect("response");
+            let mut sink = Vec::new();
+            let result = stream_archive(
+                &mut response,
+                &mut sink,
+                &AtomicBool::new(false),
+                0,
+                4 * 1024,
+                |_| {},
+            )
+            .await;
+            (result, sink.len())
+        });
+        let error = error.expect_err("an oversized archive must be refused");
+
+        assert!(error.to_string().contains("larger than"), "{error}");
+        assert!(written <= 4 * 1024, "nothing past the cap may be written: {written}");
+        let served = server.join().expect("server");
+        assert!(
+            served < body_len,
+            "the capped download must stop early; the server sent {served} of {body_len} bytes"
+        );
     }
 }
