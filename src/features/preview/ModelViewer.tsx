@@ -122,8 +122,9 @@ function textureFromDataUrl(
 
 /**
  * How the preview should read. `ingame` is the reference-matched shaded look;
- * `diffuse` is the unlit base colour (for checking a texture), `outline` is
- * that same flat pass with ink around it, and `wire` is the part topology.
+ * `diffuse` is the colour-accurate pass - the mod's own texel, unlit, with no
+ * tint, ramp or shadow lift; `outline` is that same pass with ink around it;
+ * `wire` is the shaded surface with the part topology drawn over it.
  */
 export type PreviewMode = "ingame" | "diffuse" | "outline" | "wire";
 
@@ -299,13 +300,14 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     // from collapsing (dark leather keeps the form the shadow-lift gives it).
     float ambientScale = mix(${AMBIENT_FLOOR}, 1.0, baked);
     float floorScale = mix(${RAMP_FLOOR}, 1.0, baked);
-    float metal = useMaterialMap > 0.5 ? texture2D(materialMap, vUv).g : 0.0;
     // Cloth and skin stop sharing the trim's highlight: the mask leaves a
     // tenth of it where the material is matte (0.10) and 2.3x the old single
     // strength on metal trim. The highlight is still a multiplier on the
     // albedo, so it cannot add light of its own, and the measured peak stays
-    // under the ceiling (see docs/preview-fidelity/baked-shadow).
-    float materialMask = useMaterialMap > 0.5 ? 0.10 + 2.20 * metal : 1.0;
+    // under the ceiling (see docs/preview-fidelity/baked-shadow). With no map
+    // the mask is exactly 1.0 and the highlight keeps its old strength.
+    float materialMask =
+      useMaterialMap > 0.5 ? 0.10 + 2.20 * texture2D(materialMap, vUv).g : 1.0;
 
     float ndlKey = dot(normal, keyDirection);
     // The ramp's floor is its ambient side. Scaling it per texel is what makes
@@ -434,6 +436,9 @@ const OUTLINE_ALPHA_TEST = 0.5;
 const UNTEXTURED_COLOR = "#9aa3ad";
 /** Restrained: cloth and skin stay matte, only metal catches a highlight. */
 const SPECULAR_STRENGTH = 0.09;
+/** The wire overlay: the shipped light line, drawn on top of the surface. */
+const WIRE_COLOR = "#c8d2dc";
+const WIRE_OPACITY = 0.85;
 /** Kept dark enough that a black outfit still separates from the backdrop. */
 const BACKDROP =
   "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(120%_105%_at_34%_24%,#5a6165_0%,#454c50_30%,#2b3135_64%,#14181b_100%)]";
@@ -677,24 +682,13 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
   const usesMap = hasUvs && texture !== null;
   const usesLightMap = hasUvs && lightTexture !== null;
   const usesMaterialMap = hasUvs && materialTexture !== null;
-  const alphaTest = part.hasAlpha && usesMap ? 0.5 : 0;
+  // A cutout mod drops transparent texels with one threshold everywhere: the
+  // surface and the ink shell that shares its mask.
+  const alphaTest = part.hasAlpha && usesMap ? OUTLINE_ALPHA_TEST : 0;
 
+  // The surface. In-Game and Wire both shade the albedo; Diffuse and Outline
+  // are the unlit pass that hands the authored texel through untouched.
   const material = useMemo(() => {
-    if (mode === "wire") {
-      // A wireframe cannot sample the albedo: three draws raw triangle edges,
-      // so the wires are a light line on the dark backdrop rather than the
-      // texture's colours. The ink shell is skipped in this mode (it would
-      // cover the gaps between the wires).
-      return new THREE.MeshBasicMaterial({
-        color: "#c8d2dc",
-        wireframe: true,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        toneMapped: false,
-      });
-    }
-
     if (mode === "diffuse" || mode === "outline") {
       // Unlit: the raw albedo, no ramp or rim, for checking what the mod ships.
       return new THREE.MeshBasicMaterial({
@@ -748,8 +742,36 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
 
   useEffect(() => () => material.dispose(), [material]);
 
+  // Wire only: a light overlay of raw triangle edges onto the shaded surface
+  // above, so the texture's colour stays visible between and under the lines.
+  // A wireframe cannot sample the albedo itself, which is why it rides on the
+  // shaded pass instead of replacing it. Transparent, no depth write, so the
+  // lines blend with the surface and the far side stays hidden behind it - and
+  // the ink shell is skipped in this mode, since it would cover the surface the
+  // colour is meant to show through. Nothing is allocated unless Wire is on.
+  const wireMaterial = useMemo(
+    () =>
+      mode === "wire"
+        ? new THREE.MeshBasicMaterial({
+            color: WIRE_COLOR,
+            wireframe: true,
+            transparent: true,
+            opacity: WIRE_OPACITY,
+            side: THREE.DoubleSide,
+            toneMapped: false,
+            depthWrite: false,
+          })
+        : null,
+    [mode],
+  );
+
+  useEffect(() => () => wireMaterial?.dispose(), [wireMaterial]);
+
   return (
     <mesh geometry={geometry} material={material} visible={visible}>
+      {wireMaterial ? (
+        <mesh geometry={geometry} material={wireMaterial} />
+      ) : null}
       {ink ? (
         <PartOutline
           geometry={geometry}
@@ -1041,11 +1063,8 @@ export function ModelViewer({
   const activeMode: PreviewMode =
     mode ?? (wireframe ? "wire" : "ingame");
 
-  // Wireframe draws the surface as edges only, so it writes depth along those
-  // edges and nowhere else. The back-face shell is a *filled* surface: with the
-  // outline on, everything between the wires is covered by near-opaque ink and
-  // the model reads as a solid silhouette. Skip the shell in wireframe mode so
-  // the wires stay see-through; the `outline` preference itself is untouched.
+  // The ink shell is a *filled* back-face surface. In wire mode it would cover
+  // the shaded surface the wires are meant to show, so Wire never inks it.
   //
   // The panel's Outline switch still gates ink in the reference-matched mode;
   // the explicit `outline` mode always inks.
@@ -1079,9 +1098,12 @@ export function ModelViewer({
         }}
         onCreated={({ gl }) => {
           gl.outputColorSpace = THREE.SRGBColorSpace;
-          // Neutral keeps saturated cloth (reds, pinks) from bleaching out the
-          // way ACES does; the key ramp already sets the contrast.
-          gl.toneMapping = THREE.NeutralToneMapping;
+          // No renderer tone curve is set: every material turns tone mapping off
+          // and the shaded shaders apply `NeutralToneMapping` themselves, so the
+          // renderer's curve would be read by nothing (saturated cloth keeps its
+          // colour instead of bleaching out the way ACES would, and the key ramp
+          // already sets the contrast). The exposure is still the renderer's -
+          // three hands `toneMappingExposure` to those shaders.
           // 0.85 keeps lit cloth near the reference's highlight level instead
           // of clipping: with the whole rig's sum under 1.33 for a white
           // albedo, the tone mapper's shoulder tops out around 245, so no
