@@ -59,15 +59,14 @@ pub fn write<T: Serialize>(dir: &Path, key: &str, value: &T) {
     };
 
     let path = entry_path(dir, key);
-    let temp = path.with_extension("json.tmp");
 
     let result = serde_json::to_string(&envelope)
         .map_err(|error| error.to_string())
-        .and_then(|json| fs::write(&temp, json).map_err(|error| error.to_string()))
-        .and_then(|_| fs::rename(&temp, &path).map_err(|error| error.to_string()));
+        .and_then(|json| {
+            crate::util::write_atomic(&path, json.as_bytes()).map_err(|error| error.to_string())
+        });
 
     if let Err(error) = result {
         log::warn!("Could not cache GameBanana response: {error}");
-        let _ = fs::remove_file(&temp);
     }
 }

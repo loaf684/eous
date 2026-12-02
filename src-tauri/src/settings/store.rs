@@ -1,5 +1,4 @@
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
 use crate::error::AppResult;
@@ -50,16 +49,8 @@ pub fn save(path: &Path, settings: &Settings) -> AppResult<()> {
     }
 
     let json = serde_json::to_string_pretty(settings)?;
-    let temp_path = path.with_extension("json.tmp");
+    crate::util::write_atomic(path, json.as_bytes())?;
 
-    {
-        let mut file = File::create(&temp_path)?;
-        file.write_all(json.as_bytes())?;
-        file.sync_all()?;
-    }
-
-    // On Windows, std::fs::rename replaces an existing destination atomically.
-    fs::rename(&temp_path, path)?;
     log::debug!("Wrote settings to {}", path.display());
     Ok(())
 }

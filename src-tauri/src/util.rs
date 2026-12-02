@@ -1,3 +1,7 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current Unix time in whole seconds - the unit the fixer stamps snapshots,
@@ -7,6 +11,48 @@ pub fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Write `bytes` to `path` through a temp file in the same folder, then rename
+/// it over the target - the shape every JSON/INI store in this app uses.
+///
+/// The temp name is unique per write (leading dot, then the target name, the
+/// process id and a process-wide counter). A fixed temp name lets two writers
+/// of the same file share one path: they truncate each other's temp file, the
+/// first rename publishes a mix of both payloads, and the other rename fails
+/// with "not found", so a save reports failure while the file is corrupt. The
+/// temp file is removed when the write or the rename fails.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = unique_temp_path(path);
+
+    let written = fs::File::create(&temp)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()));
+
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+
+    Ok(())
+}
+
+/// A sibling of `path` no other writer can be using: `.<name>.<pid>-<seq>.tmp`.
+/// The leading dot keeps it out of `*.json`/`*.ini` listing globs.
+fn unique_temp_path(path: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| String::from("file"));
+    let sequence = SEQ.fetch_add(1, Ordering::Relaxed);
+
+    path.with_file_name(format!(".{name}.{}-{sequence}.tmp", std::process::id()))
 }
 
 /// Current UTC time as RFC 3339 (`2026-11-03T10:20:30Z`).
