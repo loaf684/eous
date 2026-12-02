@@ -36,20 +36,10 @@ pub struct ModMetadata {
 /// Write the sidecar file atomically so an interrupted install cannot leave a
 /// half-written `.zzmm.json` behind.
 pub fn write(mod_dir: &Path, metadata: &ModMetadata) -> std::io::Result<()> {
-    use std::io::Write;
-
     let path = mod_dir.join(METADATA_FILE);
-    let temp = mod_dir.join(format!("{METADATA_FILE}.tmp"));
-
     let json = serde_json::to_string_pretty(metadata).map_err(std::io::Error::other)?;
 
-    {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(json.as_bytes())?;
-        file.sync_all()?;
-    }
-
-    std::fs::rename(&temp, &path)
+    crate::util::write_atomic(&path, json.as_bytes())
 }
 
 /// Returns `None` when the file is absent or invalid. Invalid metadata is logged
