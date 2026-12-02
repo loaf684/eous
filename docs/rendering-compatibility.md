@@ -306,6 +306,27 @@ data:
   green-channel convention varies between exports, and guessing it would produce
   visibly inverted relief. The map is not silently treated as a colour either;
   it is ignored and the diffuse is used.
+- **Baked maps.** A mod that ships the game's `...LightMap.dds` and
+  `...MaterialMap.dds` beside its diffuse gets both sampled in the shaded view.
+  They are never bound to the draw (`ps-t3` carries the diffuse, `ps-t4` the
+  normal); the mod supplies them as `this =` replacements for the game's own
+  maps, so the loader pairs them with the diffuse by folder and by the stem left
+  after stripping the kind word (`EllenBodyADiffuse` ↔ `EllenBodyALightMap`).
+  Parts with neither map render exactly as before.
+  - The **LightMap's G channel** scales the shading. Where the bake is fully
+    dark, the ambient/fill terms keep 60% and the key ramp's shadow floor 55%;
+    a fully lit texel changes nothing. That darkens creases, under-arm, the
+    inner thigh and cloth folds without re-exposing a lit surface.
+  - The **MaterialMap's G channel** is the trim mask: high on buckles, chain
+    links, spikes and gold tips, near zero on cloth and skin. The highlight is a
+    tenth of its old strength on matte material and 2.3x on metal, so metal
+    stops sharing the cloth's response.
+  - Which channel carries what was measured, not assumed: R and A are constant
+    on the shipped atlases, B is a near-binary mask, and G is the only one that
+    varies continuously (LightMap) or selects trim (MaterialMap). The channel
+    isolations in `docs/preview-fidelity/baked-shadow` are that measurement.
+  - Alpha is not read from either map; `has_alpha` still describes the diffuse,
+    and stays the only source for the cutout test.
 - **Outline.** `PartOutline` draws a second, back-facing copy of every visible
   part pushed out along the vertex normals: the game's inked silhouette without a
   post-processing pass, and without touching the decoded mesh. It is on by

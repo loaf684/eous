@@ -17,6 +17,14 @@ export interface MeshPart {
   textureError: string | null;
   /** Diffuse texture file name, when one was matched. */
   material: string | null;
+  /** `data:image/png;base64,...` baked LightMap, sampled as ambient occlusion. */
+  lightMap: string | null;
+  /** LightMap file name, when one was matched. */
+  lightMapMaterial: string | null;
+  /** `data:image/png;base64,...` baked MaterialMap, sampled as response masks. */
+  materialMap: string | null;
+  /** MaterialMap file name, when one was matched. */
+  materialMapMaterial: string | null;
   /** True when the texture has a non-opaque alpha channel (cutout hair/cloth). */
   hasAlpha: boolean;
   sourceFiles: string[];
