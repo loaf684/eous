@@ -532,6 +532,50 @@ mod tests {
     }
 
     #[test]
+    fn decodes_every_b8g8r8a8_and_b8g8r8x8_dxgi_layout() {
+        let dx10 = |dxgi: u32| {
+            let mut bytes = dds_with(*b"DX10", 1, 1, Vec::new());
+            bytes.extend(dxgi.to_le_bytes());
+            bytes.extend(vec![0u8; 16]); // DX10 header tail
+            bytes
+        };
+
+        // One pixel, byte order B,G,R,A: a cutout texel (red with alpha 64).
+        let cutout = [0u8, 0, 255, 64];
+        // B8G8R8A8_UNORM (87), _TYPELESS (90) and _UNORM_SRGB (91) all keep
+        // alpha. 90 is the code the old table forced opaque, dropping cutout
+        // hair and lace to solid cards.
+        for code in [87u32, 90, 91] {
+            let mut dds = dx10(code);
+            dds.extend_from_slice(&cutout);
+            assert_eq!(
+                decode_dds(&dds).expect("decode").rgba,
+                vec![255, 0, 0, 64],
+                "DXGI {code} must keep colour and alpha"
+            );
+        }
+
+        // B8G8R8X8_UNORM (88), _TYPELESS (92) and _UNORM_SRGB (93) pad the
+        // fourth byte, so a zero there must not punch a hole through the part.
+        for code in [88u32, 92, 93] {
+            let mut dds = dx10(code);
+            dds.extend_from_slice(&[0, 0, 255, 0]);
+            assert_eq!(
+                decode_dds(&dds).expect("decode").rgba,
+                vec![255, 0, 0, 255],
+                "DXGI {code} must stay opaque"
+            );
+        }
+
+        // R10G10B10_XR_BIAS_A2_UNORM (89) is a 10:10:10:2 layout: decoding it as
+        // 8-bit BGRA shifts the channels and invents a 2-bit alpha, so it is
+        // refused instead of silently mis-coloured.
+        let biased = dx10(89);
+        let error = decode_dds(&biased).expect_err("XR bias must be refused");
+        assert!(error.to_string().contains("Unsupported DXGI format 89"), "{error}");
+    }
+
+    #[test]
     fn decodes_bc1_blocks_to_rgba() {
         // 0xF800 is pure red in RGB565, 0x001F pure blue.
         let dds = dds_with(*b"DXT1", 4, 4, bc1_block(0xF800, 0x001F));

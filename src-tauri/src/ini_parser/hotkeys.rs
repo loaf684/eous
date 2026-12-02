@@ -1,5 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Longest condition expression the hotkey-overlap check will parse.
+///
+/// Real conditions are a few comparisons. A much longer one comes from a broken
+/// or hostile INI, and parsing it would build an `Expr` tree deep enough that
+/// its recursive walk (`collect_domains`, `eval`) - or its `Drop` - overflows
+/// the stack, which the release profile turns into an abort. Going over the
+/// bound fails open instead, exactly like an unparseable expression.
+const MAX_CONDITION_TOKENS: usize = 512;
+
 /// Modifier bits used for hotkey conflict detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Modifier {
@@ -223,6 +232,8 @@ pub fn conditions_can_overlap(a: Option<&str>, b: Option<&str>) -> bool {
         domains.push((v.clone(), domain));
     }
 
+    // `MAX_CONDITION_TOKENS` bounds every domain above, so this product stays
+    // far below `usize::MAX`; it no longer needs an overflow check of its own.
     let total_combinations: usize = domains.iter().map(|(_, d)| d.len()).product();
     if total_combinations > 1000 {
         return true;
@@ -710,7 +721,9 @@ impl ConditionParser {
 
 fn parse_condition(expr_str: &str) -> Option<Expr> {
     let tokens = tokenize_condition(expr_str);
-    if tokens.is_empty() {
+    // The token count bounds both the parser's recursion and the depth of the
+    // `Expr` tree it builds; past it the condition fails open.
+    if tokens.is_empty() || tokens.len() > MAX_CONDITION_TOKENS {
         return None;
     }
     let mut parser = ConditionParser::new(tokens);
@@ -898,6 +911,33 @@ mod tests {
         assert!(conditions_can_overlap(
             Some("$name > 'a' && $name < 'z'"),
             Some("$name > 'b' && $name < 'y'")
+        ));
+    }
+
+    #[test]
+    fn fails_open_on_a_condition_too_deep_to_parse() {
+        // Past the token bound the condition is refused, exactly like an
+        // unparseable one - no panic, no stack overflow, no long hang. Both
+        // shapes used to recurse without a limit: `(` nests the parser, and a
+        // long `||` chain builds an `Expr` tree whose recursive walk (and
+        // `Drop`) overflows the stack.
+        let deep = format!("{}1{}", "(".repeat(200_000), ")".repeat(200_000));
+        assert!(conditions_can_overlap(Some(&deep), Some("$active == 1")));
+
+        let chain = (0..100_000)
+            .map(|value| format!("$active == {value}"))
+            .collect::<Vec<_>>()
+            .join(" || ");
+        assert!(conditions_can_overlap(Some(&chain), Some("$active == 1")));
+
+        // A long-but-legitimate chain still parses.
+        let short_chain = (0..20)
+            .map(|value| format!("$active == {value}"))
+            .collect::<Vec<_>>()
+            .join(" || ");
+        assert!(!conditions_can_overlap(
+            Some(&short_chain),
+            Some("$active == 99")
         ));
     }
 }

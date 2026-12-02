@@ -1628,13 +1628,29 @@ fn tokenize(expr: &str) -> Vec<Token> {
     tokens
 }
 
-/// Evaluate one `if` expression. `None` means "cannot tell", and callers fail
-/// open (treat the branch as taken) so a preview never loses parts because of
-/// an expression this parser does not understand.
-pub fn evaluate(expr: &str, state: &ToggleState) -> Option<bool> {
+/// Deepest `!` / `(` nesting the condition parser accepts. Real mod conditions
+/// nest a handful of levels; without a bound a single INI line of `!` or `(`
+/// recurses until the stack overflows, and the release profile aborts on that.
+const MAX_CONDITION_DEPTH: usize = 64;
+
+/// Why a condition could not be evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionError {
+    /// The expression nests deeper than [`MAX_CONDITION_DEPTH`].
+    TooDeep,
+    /// The expression uses syntax this parser cannot decide, such as an unknown
+    /// system value (`DRAW_TYPE`) where a value was expected.
+    Undecided,
+}
+
+/// Evaluate one `if` expression. `Ok` is a decided branch; `Err` means the
+/// expression could not be evaluated, and callers fail open (treat the branch
+/// as taken) so a preview never loses parts because of an expression this
+/// parser does not understand.
+pub fn evaluate(expr: &str, state: &ToggleState) -> Result<bool, ConditionError> {
     let tokens = tokenize(expr);
     if tokens.is_empty() {
-        return None;
+        return Err(ConditionError::Undecided);
     }
 
     let mut parser = ExprParser {
@@ -1642,7 +1658,7 @@ pub fn evaluate(expr: &str, state: &ToggleState) -> Option<bool> {
         index: 0,
         state,
     };
-    parser.parse_or()
+    parser.parse_or(0)?.ok_or(ConditionError::Undecided)
 }
 
 struct ExprParser<'a> {
@@ -1674,11 +1690,11 @@ impl ExprParser<'_> {
         }
     }
 
-    fn parse_or(&mut self) -> Option<bool> {
-        let mut value = self.parse_and();
+    fn parse_or(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+        let mut value = self.parse_and(depth)?;
 
         while self.take_op("||") {
-            let right = self.parse_and();
+            let right = self.parse_and(depth)?;
             value = match (value, right) {
                 (Some(true), _) | (_, Some(true)) => Some(true),
                 (Some(false), Some(false)) => Some(false),
@@ -1686,14 +1702,14 @@ impl ExprParser<'_> {
             };
         }
 
-        value
+        Ok(value)
     }
 
-    fn parse_and(&mut self) -> Option<bool> {
-        let mut value = self.parse_unary();
+    fn parse_and(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+        let mut value = self.parse_unary(depth)?;
 
         while self.take_op("&&") {
-            let right = self.parse_unary();
+            let right = self.parse_unary(depth)?;
             value = match (value, right) {
                 (Some(false), _) | (_, Some(false)) => Some(false),
                 (Some(true), Some(true)) => Some(true),
@@ -1701,78 +1717,87 @@ impl ExprParser<'_> {
             };
         }
 
-        value
+        Ok(value)
     }
 
-    fn parse_unary(&mut self) -> Option<bool> {
+    fn parse_unary(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+        if depth >= MAX_CONDITION_DEPTH {
+            return Err(ConditionError::TooDeep);
+        }
+
         if self.take_op("!") {
-            return self.parse_unary().map(|value| !value);
+            return Ok(self.parse_unary(depth + 1)?.map(|value| !value));
         }
 
         if self.take_op("(") {
-            let value = self.parse_or();
+            let value = self.parse_or(depth + 1)?;
             self.take_op(")");
-            return value;
+            return Ok(value);
         }
 
         self.parse_comparison()
     }
 
-    fn parse_comparison(&mut self) -> Option<bool> {
-        let left = self.parse_operand()?;
+    fn parse_comparison(&mut self) -> Result<Option<bool>, ConditionError> {
+        let Some(left) = self.parse_operand()? else {
+            return Ok(None);
+        };
         let Some(Token::Op(op)) = self.peek().cloned() else {
-            return Some(left.truthy());
+            return Ok(Some(left.truthy()));
         };
 
         if !["==", "!=", ">=", "<=", ">", "<"].contains(&op.as_str()) {
-            return Some(left.truthy());
+            return Ok(Some(left.truthy()));
         }
 
         self.index += 1;
-        let right = self.parse_operand()?;
+        let Some(right) = self.parse_operand()? else {
+            return Ok(None);
+        };
 
-        match (left, right) {
-            (Value::Number(a), Value::Number(b)) => Some(match op.as_str() {
+        Ok(Some(match (left, right) {
+            (Value::Number(a), Value::Number(b)) => match op.as_str() {
                 "==" => a == b,
                 "!=" => a != b,
                 ">" => a > b,
                 "<" => a < b,
                 ">=" => a >= b,
                 _ => a <= b,
-            }),
+            },
             (left, right) => {
                 let a = left.as_text().to_ascii_lowercase();
                 let b = right.as_text().to_ascii_lowercase();
-                Some(match op.as_str() {
+                match op.as_str() {
                     "==" => a == b,
                     "!=" => a != b,
                     ">" => a > b,
                     "<" => a < b,
                     ">=" => a >= b,
                     _ => a <= b,
-                })
+                }
             }
-        }
+        }))
     }
 
-    fn parse_operand(&mut self) -> Option<Value> {
-        match self.take()? {
-            Token::Number(number) => Some(Value::Number(number)),
-            Token::Text(text) => Some(Value::Text(text)),
-            Token::Var(name) => {
+    fn parse_operand(&mut self) -> Result<Option<Value>, ConditionError> {
+        match self.take() {
+            Some(Token::Number(number)) => Ok(Some(Value::Number(number))),
+            Some(Token::Text(text)) => Ok(Some(Value::Text(text))),
+            Some(Token::Var(name)) => {
                 // A variable with no saved value and no `[Constants]` default
                 // is treated as off (0), so `if $var == 1` branches are not
                 // taken by default and the preview does not render every
                 // variant just because a setting is missing from the INI.
                 let raw = self.state.value(&name).unwrap_or("0");
                 match raw.parse::<f64>() {
-                    Ok(number) => Some(Value::Number(number)),
-                    Err(_) => Some(Value::Text(raw.to_string())),
+                    Ok(number) => Ok(Some(Value::Number(number))),
+                    Err(_) => Ok(Some(Value::Text(raw.to_string()))),
                 }
             }
             // System values (`DRAW_TYPE`, `cursor_showing`, ...) are unknown, so
-            // the comparison stays undecided and the caller fails open.
-            Token::Word | Token::Op(_) => None,
+            // the comparison stays undecided and the caller fails open. A
+            // missing operand is likewise undecided.
+            Some(Token::Word | Token::Op(_)) | None => Ok(None),
         }
     }
 }
@@ -2050,6 +2075,27 @@ pub fn harvest_signature(harvest: &Harvest) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn refuses_a_condition_nested_past_the_depth_bound() {
+        let state = state(&[]);
+
+        // `!` and `(` are the only shapes that recurse; a line of either used
+        // to overflow the stack (confirmed: STATUS_STACK_OVERFLOW before this
+        // bound existed).
+        let deep_not = format!("{}1", "!".repeat(100_000));
+        assert_eq!(evaluate(&deep_not, &state), Err(ConditionError::TooDeep));
+
+        let deep_parens = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+        assert_eq!(evaluate(&deep_parens, &state), Err(ConditionError::TooDeep));
+
+        // One level short of the bound still parses (62 negations of `1` = true).
+        let under_bound = format!("{}1", "!".repeat(MAX_CONDITION_DEPTH - 2));
+        assert_eq!(evaluate(&under_bound, &state), Ok(true));
+
+        // Real nesting still parses.
+        assert_eq!(evaluate("!(($a == 1 && $b == 0))", &state), Ok(true));
+    }
+
     fn state(pairs: &[(&str, &str)]) -> ToggleState {
         let mut state = ToggleState::default();
         for (name, value) in pairs {
@@ -2309,23 +2355,23 @@ mod tests {
     fn evaluates_simple_comparisons() {
         let state = state(&[("swapkey", "1")]);
 
-        assert_eq!(evaluate("$swapkey == 1", &state), Some(true));
-        assert_eq!(evaluate("$swapkey != 1", &state), Some(false));
-        assert_eq!(evaluate("$swapkey", &state), Some(true));
+        assert_eq!(evaluate("$swapkey == 1", &state), Ok(true));
+        assert_eq!(evaluate("$swapkey != 1", &state), Ok(false));
+        assert_eq!(evaluate("$swapkey", &state), Ok(true));
         // A variable with no saved value defaults to off (0).
-        assert_eq!(evaluate("$missing == 1", &state), Some(false));
+        assert_eq!(evaluate("$missing == 1", &state), Ok(false));
         // System values expressed as bare words cannot be evaluated.
-        assert_eq!(evaluate("DRAW_TYPE == 1", &state), None);
+        assert_eq!(evaluate("DRAW_TYPE == 1", &state), Err(ConditionError::Undecided));
     }
 
     #[test]
     fn evaluates_boolean_operators() {
         let state = state(&[("a", "1"), ("b", "0")]);
 
-        assert_eq!(evaluate("$a == 1 && $b == 0", &state), Some(true));
-        assert_eq!(evaluate("$a == 2 || $b == 0", &state), Some(true));
-        assert_eq!(evaluate("$a == 1 && $b == 1", &state), Some(false));
-        assert_eq!(evaluate("!$b", &state), Some(true));
+        assert_eq!(evaluate("$a == 1 && $b == 0", &state), Ok(true));
+        assert_eq!(evaluate("$a == 2 || $b == 0", &state), Ok(true));
+        assert_eq!(evaluate("$a == 1 && $b == 1", &state), Ok(false));
+        assert_eq!(evaluate("!$b", &state), Ok(true));
     }
 
     #[test]
