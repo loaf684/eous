@@ -116,6 +116,14 @@ export function ModCard({
               unmapped
             </span>
           ) : null}
+          {mod.characterInferred ? (
+            <span
+              title="Character read from the mod's contents, not its name or hashes"
+              className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
+            >
+              content
+            </span>
+          ) : null}
         </p>
 
         <div className="mt-auto flex items-center justify-between gap-2 pt-3">
@@ -224,6 +232,14 @@ export function ModRow({
               className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
             >
               unmapped
+            </span>
+          ) : null}
+          {mod.characterInferred ? (
+            <span
+              title="Character read from the mod's contents, not its name or hashes"
+              className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
+            >
+              content
             </span>
           ) : null}
           <span className="text-zinc-700">·</span>

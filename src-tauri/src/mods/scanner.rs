@@ -24,6 +24,19 @@ pub fn is_active_hotkey_ini(file_name: &str) -> bool {
 const MAX_INI_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_INI_DEPTH: usize = 4;
 
+/// Resource files whose *names* can carry a character (`GracebodyA.ib`).
+const RESOURCE_EXTENSIONS: &[&str] = &["ib", "buf", "dds", "png"];
+/// Readme-like files that can carry a character; only the mod root and one
+/// level down, so a texture dump cannot distract the scan.
+const README_EXTENSIONS: &[&str] = &["txt", "md", "json"];
+/// Bounds on content-based detection so one huge mod cannot stall the scan. The
+/// owner's largest mod carries ~150 KB of INI text, far inside these caps.
+const MAX_RESOURCE_NAMES: usize = 512;
+const MAX_TEXT_FILES: usize = 32;
+const MAX_TEXT_FILE_BYTES: u64 = 128 * 1024;
+const MAX_TEXT_LINES: usize = 2000;
+const MAX_TEXT_LINE_CHARS: usize = 256;
+
 struct ScannedHash {
     hash: String,
     file: String,
@@ -146,25 +159,34 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
         .as_ref()
         .map_or(false, |meta| meta.game_banana_mod_id.is_some());
 
-    let (hash_refs, hotkey_count, name_hints) = collect_ini_info(path, path, 0);
+    let mut info = IniInfo::default();
+    collect_ini_info(path, path, 0, &mut info);
 
     // The hashes inside the INIs are the mod's actual target; names are only
     // hints. A folder called `1Mod` or `mod_0042` carries no character, and a
     // generic INI name does not either.
-    let content_character = hash_character(&hash_refs);
+    let content_character = hash_character(&info.hashes);
 
-    // Folder names can be generic while the INIs inside still name the
-    // character, so pass every hint through the roster matcher too.
-    let character = characters::guess_with_content(
+    // Every source is offered, strongest first: sidecar, UI/Bangboo target,
+    // hashes, the folder/INI names, resource file names, then free text.
+    let guess = characters::guess_with_signals(
         metadata.as_ref(),
-        base_name,
-        &display_name,
-        &name_hints,
-        content_character,
+        &characters::ModSignals {
+            base_name,
+            display_name: &display_name,
+            name_hints: &info.name_hints,
+            resource_hints: &info.resource_hints,
+            text_hints: &info.text_hints,
+            content_character,
+        },
     );
-    let character_unmapped = characters::is_unmapped_category(&character);
 
-    let mut hashes: Vec<String> = hash_refs
+    let character_inferred = guess.inferred();
+    let character_unmapped = characters::is_unmapped_category(&guess.name);
+    let character = guess.name;
+
+    let mut hashes: Vec<String> = info
+        .hashes
         .iter()
         .map(|hash_ref| hash_ref.hash.clone())
         .collect();
@@ -178,15 +200,16 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
             display_name,
             character,
             character_unmapped,
+            character_inferred,
             enabled,
             linked,
             thumbnail_path,
             hashes,
-            hotkey_count,
+            hotkey_count: info.hotkey_count,
             has_conflict: false,
             metadata,
         },
-        hash_refs,
+        hash_refs: info.hashes,
     }
 }
 
@@ -286,20 +309,31 @@ pub fn staged_character(
 
 
 
-/// Read every INI once and collect both texture hashes and the number of active
-/// `[Key*]` bindings. This is what powers the card's keyboard badge without a
-/// second pass over the Mods folder.
-fn collect_ini_info(dir: &Path, root: &Path, depth: usize) -> (Vec<ScannedHash>, u32, Vec<String>) {
-    let mut hashes = Vec::new();
-    let mut hotkey_count = 0u32;
-    let mut name_hints = Vec::new();
+/// Everything one mod's tree contributes to identification. Filled during the
+/// single walk that reads the INIs; the content signals are bounded so a huge
+/// mod cannot stall the scan.
+#[derive(Default)]
+struct IniInfo {
+    hashes: Vec<ScannedHash>,
+    hotkey_count: u32,
+    /// INI file names and the folders that hold them.
+    name_hints: Vec<String>,
+    /// Stems of `.ib` / `.buf` / `.dds` / `.png` resources inside the mod.
+    resource_hints: Vec<String>,
+    /// Bounded free-text lines from INI bodies and readme files.
+    text_hints: Vec<String>,
+    text_files: usize,
+}
 
+/// Walk a mod tree once, collecting texture hashes, active `[Key*]` bindings,
+/// and the name/content hints that identify the character.
+fn collect_ini_info(dir: &Path, root: &Path, depth: usize, info: &mut IniInfo) {
     if depth > MAX_INI_DEPTH {
-        return (hashes, hotkey_count, name_hints);
+        return;
     }
 
     let Ok(entries) = fs::read_dir(dir) else {
-        return (hashes, hotkey_count, name_hints);
+        return;
     };
 
     let mut entries: Vec<PathBuf> = entries
@@ -315,75 +349,152 @@ fn collect_ini_info(dir: &Path, root: &Path, depth: usize) -> (Vec<ScannedHash>,
         };
 
         if file_type.is_dir() {
-            let (nested_hashes, nested_hotkeys, nested_hints) =
-                collect_ini_info(&path, root, depth + 1);
-            hashes.extend(nested_hashes);
-            hotkey_count = hotkey_count.saturating_add(nested_hotkeys);
-            name_hints.extend(nested_hints);
+            collect_ini_info(&path, root, depth + 1, info);
             continue;
         }
         if !file_type.is_file() {
             continue;
         }
-        if !is_ini_file(&path) {
+
+        if is_ini_file(&path) {
+            collect_ini(&path, root, info);
             continue;
         }
 
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_default();
-        // ZZMI ignores `DISABLED*.ini`, and desktop.ini is shell metadata.
-        let hotkeys_active = is_active_hotkey_ini(&file_name);
-
-        let Ok(metadata) = fs::metadata(&path) else {
-            continue;
-        };
-        if metadata.len() > MAX_INI_BYTES {
-            log::warn!(
-                "Skipping oversized INI ({} bytes): {}",
-                metadata.len(),
-                path.display()
-            );
+        if is_resource_file(&path) {
+            // The resource's name, not its bytes: `GracebodyA.dds` names Grace.
+            if info.resource_hints.len() < MAX_RESOURCE_NAMES {
+                if let Some(stem) = path.file_stem() {
+                    let stem = stem.to_string_lossy();
+                    if !stem.trim().is_empty() {
+                        info.resource_hints.push(stem.to_string());
+                    }
+                }
+            }
             continue;
         }
 
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let text = decode_ini(&bytes);
-        let relative = path
-            .strip_prefix(root)
-            .map(|value| value.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| path.to_string_lossy().to_string());
-
-        // Character hints. Creators often ship a generic folder (`Outfit 01`)
-        // but name the INI after the character (`Dialyn.ini`), or put the name
-        // on a sub-folder. Without these the roster matcher only ever saw the
-        // folder itself and fell back to "Uncategorized".
-        name_hints.extend(ini_name_hints(&path, root));
-
-        parse_ini_hashes(&text, &relative, &mut hashes);
-
-        if hotkeys_active && parser::has_key_sections(&text) {
-            let lines = parser::split_lines(&text);
-            hotkey_count = hotkey_count.saturating_add(
-                parser::parse_hotkeys(&lines)
-                    .iter()
-                    .filter(|hotkey| hotkey.has_key)
-                    .count() as u32,
-            );
+        // Readme files are only worth opening near the top of the mod.
+        if depth <= 1 && is_readme_file(&path) {
+            collect_readme(&path, info);
         }
     }
+}
 
-    (hashes, hotkey_count, name_hints)
+/// Read one INI: hashes, hotkeys, name hints and its text.
+fn collect_ini(path: &Path, root: &Path, info: &mut IniInfo) {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    // ZZMI ignores `DISABLED*.ini`, and desktop.ini is shell metadata.
+    let hotkeys_active = is_active_hotkey_ini(&file_name);
+
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() > MAX_INI_BYTES {
+        log::warn!(
+            "Skipping oversized INI ({} bytes): {}",
+            metadata.len(),
+            path.display()
+        );
+        return;
+    }
+
+    let Ok(bytes) = fs::read(path) else {
+        return;
+    };
+    let text = decode_ini(&bytes);
+    let relative = path
+        .strip_prefix(root)
+        .map(|value| value.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| path.to_string_lossy().to_string());
+
+    // Character hints. Creators often ship a generic folder (`Outfit 01`)
+    // but name the INI after the character (`Dialyn.ini`), or put the name
+    // on a sub-folder. Without these the roster matcher only ever saw the
+    // folder itself and fell back to "Uncategorized".
+    info.name_hints.extend(ini_name_hints(path, root));
+
+    parse_ini_hashes(&text, &relative, &mut info.hashes);
+
+    if hotkeys_active && parser::has_key_sections(&text) {
+        let lines = parser::split_lines(&text);
+        info.hotkey_count = info.hotkey_count.saturating_add(
+            parser::parse_hotkeys(&lines)
+                .iter()
+                .filter(|hotkey| hotkey.has_key)
+                .count() as u32,
+        );
+    }
+
+    push_text(&text, info);
+}
+
+/// Read one readme-like file into the bounded free-text pool.
+fn collect_readme(path: &Path, info: &mut IniInfo) {
+    if info.text_files >= MAX_TEXT_FILES || info.text_hints.len() >= MAX_TEXT_LINES {
+        return;
+    }
+
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if metadata.len() > MAX_TEXT_FILE_BYTES {
+        return;
+    }
+
+    let Ok(bytes) = fs::read(path) else {
+        return;
+    };
+
+    info.text_files += 1;
+    push_text(&decode_ini(&bytes), info);
+}
+
+/// Append a file's lines to the free-text pool, up to [`MAX_TEXT_LINES`] lines
+/// of [`MAX_TEXT_LINE_CHARS`] characters. The cap is what keeps content
+/// scanning cheap on a shader pack full of minified lines.
+fn push_text(text: &str, info: &mut IniInfo) {
+    for line in text.lines() {
+        if info.text_hints.len() >= MAX_TEXT_LINES {
+            return;
+        }
+
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        info.text_hints
+            .push(line.chars().take(MAX_TEXT_LINE_CHARS).collect());
+    }
+}
+
+/// True for a file whose extension is one of `extensions`, whatever its case.
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .map(|extension| {
+            let extension = extension.to_string_lossy();
+            extensions
+                .iter()
+                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+        })
+        .unwrap_or(false)
 }
 
 /// True for a `.ini` file, whatever the case of its extension.
 fn is_ini_file(path: &Path) -> bool {
-    path.extension()
-        .map(|extension| extension.to_string_lossy().eq_ignore_ascii_case("ini"))
-        .unwrap_or(false)
+    has_extension(path, &["ini"])
+}
+
+fn is_resource_file(path: &Path) -> bool {
+    has_extension(path, RESOURCE_EXTENSIONS)
+}
+
+fn is_readme_file(path: &Path) -> bool {
+    has_extension(path, README_EXTENSIONS)
 }
 
 /// Character hints one INI contributes: its own name, and — for a nested INI —
@@ -809,4 +920,120 @@ mod tests {
 
         fs::remove_dir_all(&root).ok();
     }
+
+    /// A hand-installed mod whose folder and INI names are generic is named by
+    /// the character mentioned inside the INI.
+    #[test]
+    fn names_a_mod_from_its_ini_text() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("Outfit 01/mod.ini"),
+            "; Ellen Joe summer dress\n[TextureOverrideEllenBody]\nshader = ps\n",
+        );
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Ellen Joe");
+        assert!(result.mods[0].character_inferred);
+        assert!(!result.mods[0].character_unmapped);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A mod whose only clue is the name of a resource it ships.
+    #[test]
+    fn names_a_mod_from_a_resource_file_name() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("Outfit 01/mod.ini"),
+            "[TextureOverrideBody]\nshader = ps\n",
+        );
+        write_file(&root.join("Outfit 01/GracebodyADiffuse.dds"), "stub");
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Grace Howard");
+        assert!(result.mods[0].character_inferred);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A GameBanana category the roster does not name yet is recovered from the
+    /// mod's text and stays flagged, instead of collapsing into Uncategorized.
+    #[test]
+    fn names_an_unmapped_gamebanana_character_from_ini_text() {
+        let _guard = characters::registry_test_lock();
+        characters::set_unmapped_categories(vec!["Kafka".to_string()]);
+
+        let root = temp_mods_dir();
+        write_file(
+            &root.join("Outfit 01/mod.ini"),
+            "; Kafka, Blade of the End\n[TextureOverrideKafkaBody]\nshader = ps\n",
+        );
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Kafka");
+        assert!(result.mods[0].character_unmapped);
+        assert!(result.mods[0].character_inferred);
+
+        characters::set_unmapped_categories(Vec::<String>::new());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A mod that only says `body` / `face` / `normal` names nobody.
+    #[test]
+    fn generic_words_in_content_leave_a_mod_uncategorized() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("Outfit 01/mod.ini"),
+            "; Body, hair and suit textures\n[TextureOverrideBody]\nshader = ps\n",
+        );
+        write_file(&root.join("Outfit 01/bodyA.dds"), "stub");
+        write_file(&root.join("Outfit 01/Face.dds"), "stub");
+        write_file(&root.join("Outfit 01/normal.dds"), "stub");
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Uncategorized");
+        assert!(!result.mods[0].character_inferred);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// Two equally strong resource names tie: never a coin flip.
+    #[test]
+    fn two_resource_names_that_tie_are_uncategorized() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("Outfit 01/mod.ini"),
+            "[TextureOverrideBody]\nshader = ps\n",
+        );
+        write_file(&root.join("Outfit 01/GracebodyA.dds"), "stub");
+        write_file(&root.join("Outfit 01/PiperbodyA.dds"), "stub");
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Uncategorized");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// An explicit sidecar label is still never replaced by content.
+    #[test]
+    fn a_sidecar_label_beats_ini_content() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("Outfit 01/mod.ini"),
+            "; Ellen Joe summer dress\n[TextureOverrideEllenBody]\nshader = ps\n",
+        );
+        write_file(&root.join("Outfit 01/.zzmm.json"), r#"{"character":"Zhu Yuan"}"#);
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].character, "Zhu Yuan");
+        assert!(!result.mods[0].character_inferred);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
 }
