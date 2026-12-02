@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "categoryId": 30305,
   "fetchedAt": null,
   "source": "baseline",
@@ -8,337 +8,404 @@
     {
       "id": 30335,
       "gameBananaName": "Alexandrina Sebastiane",
-      "character": "Alexandrina Sebastiane"
+      "character": "Alexandrina Sebastiane",
+      "auto": false
     },
     {
       "id": 38196,
       "gameBananaName": "Alice Thymefield",
-      "character": "Alice Thymefield"
+      "character": "Alice Thymefield",
+      "auto": false
     },
     {
       "id": 30336,
       "gameBananaName": "Anby Demara",
-      "character": "Anby Demara"
+      "character": "Anby Demara",
+      "auto": false
     },
     {
       "id": 30337,
       "gameBananaName": "Anton Ivanov",
-      "character": "Anton Ivanov"
+      "character": "Anton Ivanov",
+      "auto": false
     },
     {
       "id": 43004,
       "gameBananaName": "Aria",
-      "character": "Aria"
+      "character": "Aria",
+      "auto": false
     },
     {
       "id": 34036,
       "gameBananaName": "Asaba Harumasa",
-      "character": "Asaba Harumasa"
+      "character": "Asaba Harumasa",
+      "auto": false
     },
     {
       "id": 34740,
       "gameBananaName": "Astra Yao",
-      "character": "Astra Yao"
+      "character": "Astra Yao",
+      "auto": false
     },
     {
       "id": 41775,
       "gameBananaName": "Banyue",
-      "character": "Banyue"
+      "character": "Banyue",
+      "auto": false
     },
     {
       "id": 30334,
       "gameBananaName": "Belle",
-      "character": "Belle"
+      "character": "Belle",
+      "auto": false
     },
     {
       "id": 30338,
       "gameBananaName": "Ben Bigger",
-      "character": "Ben Bigger"
+      "character": "Ben Bigger",
+      "auto": false
     },
     {
       "id": 30339,
       "gameBananaName": "Billy Kid",
-      "character": "Billy Kid"
+      "character": "Billy Kid",
+      "auto": false
     },
     {
       "id": 32531,
       "gameBananaName": "Burnice White",
-      "character": "Burnice White"
+      "character": "Burnice White",
+      "auto": false
     },
     {
       "id": 32164,
       "gameBananaName": "Caesar King",
-      "character": "Caesar King"
+      "character": "Caesar King",
+      "auto": false
     },
     {
       "id": 44398,
       "gameBananaName": "Cissia",
-      "character": "Cissia"
+      "character": "Cissia",
+      "auto": false
     },
     {
       "id": 49001,
       "gameBananaName": "Claret Flint",
-      "character": "Claret Flint"
+      "character": "Claret Flint",
+      "auto": false
     },
     {
       "id": 30340,
       "gameBananaName": "Corin Wickes",
-      "character": "Corin Wickes"
+      "character": "Corin Wickes",
+      "auto": false
     },
     {
       "id": 41303,
       "gameBananaName": "Dialyn",
-      "character": "Dialyn"
+      "character": "Dialyn",
+      "auto": false
     },
     {
       "id": 30341,
       "gameBananaName": "Ellen Joe",
-      "character": "Ellen Joe"
+      "character": "Ellen Joe",
+      "auto": false
     },
     {
       "id": 35123,
       "gameBananaName": "Evelyn Chevalier",
-      "character": "Evelyn Chevalier"
+      "character": "Evelyn Chevalier",
+      "auto": false
     },
     {
       "id": 30342,
       "gameBananaName": "Grace Howard",
-      "character": "Grace Howard"
+      "character": "Grace Howard",
+      "auto": false
     },
     {
       "id": 30579,
       "gameBananaName": "Hoshimi Miyabi",
-      "character": "Hoshimi Miyabi"
+      "character": "Hoshimi Miyabi",
+      "auto": false
     },
     {
       "id": 36836,
       "gameBananaName": "Hugo Vlad",
-      "character": "Hugo Vlad"
+      "character": "Hugo Vlad",
+      "auto": false
     },
     {
       "id": 30580,
       "gameBananaName": "Jane Doe",
-      "character": "Jane Doe"
+      "character": "Jane Doe",
+      "auto": false
     },
     {
       "id": 37309,
       "gameBananaName": "Ju Fufu",
-      "character": "Ju Fufu"
+      "character": "Ju Fufu",
+      "auto": false
     },
     {
       "id": 52089,
       "gameBananaName": "Kafka",
-      "character": null
+      "character": "Kafka",
+      "auto": true
     },
     {
       "id": 30343,
       "gameBananaName": "Koleda Belobog",
-      "character": "Koleda Belobog"
+      "character": "Koleda Belobog",
+      "auto": false
     },
     {
       "id": 40360,
       "gameBananaName": "Komano Manato",
-      "character": "Komano Manato"
+      "character": "Komano Manato",
+      "auto": false
     },
     {
       "id": 33590,
       "gameBananaName": "Lighter",
-      "character": "Lighter"
+      "character": "Lighter",
+      "auto": false
     },
     {
       "id": 40361,
       "gameBananaName": "Lucia Elowen",
-      "character": "Lucia Elowen"
+      "character": "Lucia Elowen",
+      "auto": false
     },
     {
       "id": 30344,
       "gameBananaName": "Luciana de Montefio",
-      "character": "Luciana de Montefio"
+      "character": "Luciana de Montefio",
+      "auto": false
     },
     {
       "id": 43311,
       "gameBananaName": "Nangong Yu",
-      "character": "Nangong Yu"
+      "character": "Nangong Yu",
+      "auto": false
     },
     {
       "id": 30345,
       "gameBananaName": "Nekomiya Mana",
-      "character": "Nekomiya Mana"
+      "character": "Nekomiya Mana",
+      "auto": false
     },
     {
       "id": 30346,
       "gameBananaName": "Nicole Demara",
-      "character": "Nicole Demara"
+      "character": "Nicole Demara",
+      "auto": false
     },
     {
       "id": 46552,
       "gameBananaName": "Norma Hollowell",
-      "character": "Norma Hollowell"
+      "character": "Norma Hollowell",
+      "auto": false
     },
     {
       "id": 39946,
       "gameBananaName": "Orphie Magnusson",
-      "character": "Orphie Magnusson"
+      "character": "Orphie Magnusson",
+      "auto": false
     },
     {
       "id": 37308,
       "gameBananaName": "Pan Yinhu",
-      "character": "Pan Yinhu"
+      "character": "Pan Yinhu",
+      "auto": false
     },
     {
       "id": 50547,
       "gameBananaName": "Phoenix Reffaella",
-      "character": "Phoenix Reffaella"
+      "character": "Phoenix Reffaella",
+      "auto": false
     },
     {
       "id": 30347,
       "gameBananaName": "Piper Wheel",
-      "character": "Piper Wheel"
+      "character": "Piper Wheel",
+      "auto": false
     },
     {
       "id": 45448,
       "gameBananaName": "Promeia",
-      "character": "Promeia"
+      "character": "Promeia",
+      "auto": false
     },
     {
       "id": 35673,
       "gameBananaName": "Pulchra Fellini",
-      "character": "Pulchra Fellini"
+      "character": "Pulchra Fellini",
+      "auto": false
     },
     {
       "id": 46646,
       "gameBananaName": "Pyrois",
-      "character": "Pyrois"
+      "character": "Pyrois",
+      "auto": false
     },
     {
       "id": 30578,
       "gameBananaName": "Qingyi",
-      "character": "Qingyi"
+      "character": "Qingyi",
+      "auto": false
     },
     {
       "id": 47714,
       "gameBananaName": "Remielle Dan",
-      "character": "Remielle Dan"
+      "character": "Remielle Dan",
+      "auto": false
     },
     {
       "id": 52088,
       "gameBananaName": "Robin",
-      "character": null
+      "character": "Robin",
+      "auto": true
     },
     {
       "id": 49002,
       "gameBananaName": "Roxy Ifrita Pryce",
-      "character": "Roxy Ifrita Pryce"
+      "character": "Roxy Ifrita Pryce",
+      "auto": false
     },
     {
       "id": 39338,
       "gameBananaName": "Seed",
-      "character": "Seed"
+      "character": "Seed",
+      "auto": false
     },
     {
       "id": 30577,
       "gameBananaName": "Seth Lowell",
-      "character": "Seth Lowell"
+      "character": "Seth Lowell",
+      "auto": false
     },
     {
       "id": 50548,
       "gameBananaName": "Severian Lowell",
-      "character": "Severian Lowell"
+      "character": "Severian Lowell",
+      "auto": false
     },
     {
       "id": 47715,
       "gameBananaName": "Sigrid de L'Azur",
-      "character": "Sigrid de L'Azur"
+      "character": "Sigrid de L'Azur",
+      "auto": false
     },
     {
       "id": 35835,
       "gameBananaName": "Soldier 0 Anby",
-      "character": "Soldier 0 Anby"
+      "character": "Soldier 0 Anby",
+      "auto": false
     },
     {
       "id": 30348,
       "gameBananaName": "Soldier 11",
-      "character": "Soldier 11"
+      "character": "Soldier 11",
+      "auto": false
     },
     {
       "id": 30349,
       "gameBananaName": "Soukaku",
-      "character": "Soukaku"
+      "character": "Soukaku",
+      "auto": false
     },
     {
       "id": 46113,
       "gameBananaName": "Starlight Billy",
-      "character": "Starlight Billy"
+      "character": "Starlight Billy",
+      "auto": false
     },
     {
       "id": 52084,
       "gameBananaName": "Sunbringer",
-      "character": null
+      "character": "Sunbringer",
+      "auto": true
     },
     {
       "id": 43003,
       "gameBananaName": "Sunna",
-      "character": "Sunna"
+      "character": "Sunna",
+      "auto": false
     },
     {
       "id": 36133,
       "gameBananaName": "Trigger",
-      "character": "Trigger"
+      "character": "Trigger",
+      "auto": false
     },
     {
       "id": 46553,
       "gameBananaName": "Velina Airgid",
-      "character": "Velina Airgid"
+      "character": "Velina Airgid",
+      "auto": false
     },
     {
       "id": 36560,
       "gameBananaName": "Vivian Banshee",
-      "character": "Vivian Banshee"
+      "character": "Vivian Banshee",
+      "auto": false
     },
     {
       "id": 30309,
       "gameBananaName": "Von Lycaon",
-      "character": "Von Lycaon"
+      "character": "Von Lycaon",
+      "auto": false
     },
     {
       "id": 30316,
       "gameBananaName": "Wise",
-      "character": "Wise"
+      "character": "Wise",
+      "auto": false
     },
     {
       "id": 33018,
       "gameBananaName": "Yanagi Tsukishiro",
-      "character": "Yanagi Tsukishiro"
+      "character": "Yanagi Tsukishiro",
+      "auto": false
     },
     {
       "id": 42116,
       "gameBananaName": "Ye Shunguang",
-      "character": "Ye Shunguang"
+      "character": "Ye Shunguang",
+      "auto": false
     },
     {
       "id": 40880,
       "gameBananaName": "Yidhari Murphy",
-      "character": "Yidhari Murphy"
+      "character": "Yidhari Murphy",
+      "auto": false
     },
     {
       "id": 37289,
       "gameBananaName": "Yixuan",
-      "character": "Yixuan"
+      "character": "Yixuan",
+      "auto": false
     },
     {
       "id": 38177,
       "gameBananaName": "Yuzuha Ukinami",
-      "character": "Yuzuha Ukinami"
+      "character": "Yuzuha Ukinami",
+      "auto": false
     },
     {
       "id": 42118,
       "gameBananaName": "Zhao",
-      "character": "Zhao"
+      "character": "Zhao",
+      "auto": false
     },
     {
       "id": 30350,
       "gameBananaName": "Zhu Yuan",
-      "character": "Zhu Yuan"
+      "character": "Zhu Yuan",
+      "auto": false
     }
   ]
 }

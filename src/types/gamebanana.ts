@@ -41,11 +41,9 @@ export interface ModSummary {
   author: string | null;
   category: string | null;
   subCategory: string | null;
-  /** Canonical roster name for the subcategory, or the GameBanana name kept
-   *  visible while the category is unmapped. */
+  /** The category the subcategory resolves to: a roster display name, or
+   *  GameBanana's own name for a category the roster does not name. */
   character: string | null;
-  /** True when a character subcategory has no roster match yet. */
-  characterUnmapped: boolean;
   likes: number;
   views: number;
   version: string | null;
@@ -109,11 +107,14 @@ export interface CategoryChip {
   count: number;
 }
 
-/** One GameBanana subcategory and the roster name it resolved to. */
+/** One GameBanana subcategory and the category it resolved to. */
 export interface CategoryMapping {
   id: number;
   gameBananaName: string;
-  character: string | null;
+  character: string;
+  /** True when the roster does not name this category, so it keeps the
+   *  GameBanana name. Diagnostic only. */
+  auto: boolean;
 }
 
 /** Snapshot of the persisted GameBanana -> roster mapping. */
@@ -127,13 +128,14 @@ export interface CharacterMapStatus {
   stale: boolean;
   endpoint: string;
   subcategories: number;
-  mapped: number;
-  unmapped: number;
+  /** Subcategories whose category name the roster supplies. */
+  roster: number;
+  /** Subcategories the roster does not name. They are ordinary categories
+   *  under GameBanana's own name; this is diagnostic only. */
+  auto: number;
+  autoNames: string[];
   /** Last refresh failure; the mapping itself is unchanged. */
   error: string | null;
-  /** GameBanana names with no roster match yet, kept visible as their own
-   *  category and marked unmapped. */
-  unmappedNames: string[];
   /** True when the last refresh replaced the mapping. */
   updated: boolean;
 }

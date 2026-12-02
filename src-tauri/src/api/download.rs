@@ -124,12 +124,13 @@ pub async fn install_mod(
 
 /// Map GameBanana's root category to the app's grouping label.
 ///
-/// `Character Skins` resolves the leaf through the synced category mapping, so
-/// a mapped category stores the canonical roster name and an unmapped one keeps
-/// the GameBanana name (visible, never folded into `Uncategorized`). `UI` and
-/// `Bangboo Skins` are the two non-character targets and use their root names
-/// exactly as the Browse category filter displays them. Any other root returns
-/// `None` so the scanner's own name-based guess decides.
+/// `Character Skins` resolves the leaf through the synced category mapping, so a
+/// leaf the roster names stores the roster name and one the roster does not name
+/// stores GameBanana's own name as an auto-registered category (never folded
+/// into `Uncategorized`). `UI` and `Bangboo Skins` are the two non-character
+/// targets and use their root names exactly as the Browse category filter
+/// displays them. Any other root returns `None` so the scanner's own name-based
+/// guess decides.
 fn category_character(super_category: Option<&str>, leaf: Option<&str>) -> Option<String> {
     let root = super_category?.trim();
 
@@ -147,9 +148,9 @@ fn category_character(super_category: Option<&str>, leaf: Option<&str>) -> Optio
             return None;
         }
 
-        // A mapped category stores its canonical roster name. An unmapped one
-        // stores GameBanana's own name, so the new character stays visible and
-        // a later roster alias can still resolve it.
+        // A category the roster names stores the roster display name; an
+        // auto-registered one stores GameBanana's own name, so a brand-new
+        // character is grouped like any other.
         return character_map::resolve_subcategory(leaf).character;
     }
 

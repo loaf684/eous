@@ -292,9 +292,9 @@ fn matches_filters(
         let resolved = crate::mods::character_map::resolve_subcategory(sub_category);
         let mapped = resolved.character.as_deref().unwrap_or_default().to_lowercase();
 
-        // Match the resolved roster name and the raw GameBanana label: the
-        // suggestion list uses canonical names, while an unmapped category is
-        // only searchable by the name GameBanana shows.
+        // Match the resolved category name and the raw GameBanana label: the
+        // suggestion list uses category names, and an auto-registered category
+        // keeps GameBanana's own spelling anyway.
         if !mapped.contains(&wanted) && !sub_category.to_lowercase().contains(&wanted) {
             return false;
         }
