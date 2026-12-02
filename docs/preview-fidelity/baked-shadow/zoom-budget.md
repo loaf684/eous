@@ -1,14 +1,15 @@
 # Preview: split zoom floors, and a bounded supersampled target
 
-Two problems the previous round's own numbers exposed: the docked preview was
-strangled by an absolute 320 CSS px floor (2-3.6% of dolly travel on a ~400 px
-stage), and the supersampled target cost 382 MB at a large expanded window. Both
-are fixed in `src/features/preview/ModelViewer.tsx`.
+Shipping configuration for v1.0.13. Two problems the previous rounds' own numbers
+exposed: the docked preview was strangled by an absolute 320 CSS px floor (2-3.6%
+of dolly travel on a ~400 px stage), and the supersampled target cost 382 MB at a
+large expanded window. The floors are split, the target is bounded to 6 Mpx, and
+this document records what each configuration measures.
 
 ## The split floor
 
-The absolute floor now applies only to the expanded preview; docked keeps the
-stage share alone.
+The absolute floor applies only to the expanded preview; docked keeps the stage
+share alone.
 
 ```
 smallest = stage >= EXPANDED_MIN_STAGE_HEIGHT (600 CSS px)
@@ -17,105 +18,137 @@ smallest = stage >= EXPANDED_MIN_STAGE_HEIGHT (600 CSS px)
 maxDistance = max(framedDistance, modelHeight * stage / (2 * tan(fov/2) * smallest))
 ```
 
-The `ResizeObserver` and the smooth wheel stop are unchanged, and the close
-limit for inspecting the face is untouched.
+`ResizeObserver` and the smooth wheel stop are unchanged, and the close limit for
+inspecting the face is untouched: 17 (Qingyimod), 16 (Roxymod) and 12 (Ellen)
+wheel steps from the opening view to the stop at a 650x405 panel, all reported
+`stopped: true`. At every measured size the character lands exactly on the 0.4
+share - 162 CSS px on the 405 px docked stage, 360 px on a 900 px stage, 464.4 px
+on a 1161 px stage - and the stop distances are identical to the previous commit
+(Qingyimod 5.1693, Roxymod 4.5878, Ellen 5.8686), so the raise changed no clamp.
 
-| configuration | expanded | clamp: model height | wheel travel |
-| --- | --- | --- | --- |
-| docked 650x405 (the app's panel), Qingyimod | no | **164.8 CSS px** | 16 steps (was 2) |
-| docked, Roxymod | no | 163.2 CSS px | 15 steps |
-| docked, Ellen | no | 184.0 CSS px | 11 steps |
-| expanded 1080x900, Qingyimod | yes | 365.6 CSS px | 16 steps |
-| expanded app window 2234x1161, Qingyimod | yes | 471.2 CSS px | 16 steps |
-
-On both stages the 0.4 share is the binding constraint at these sizes (the 320 px
-floor only bites on an expanded stage between 600 and 800 px tall), so the split
-shows up as the docked floor dropping from 331 px to 165 px - the artifact size
-the owner saw, now confined to the small docked panel and measured below.
+Docked, the previous absolute floor would have been 331 px of a 405 px stage:
+79% of the stage and about two wheel steps of travel. The artifact that comes
+with the relaxed floor is visible at 162 px and is recorded below rather than
+hidden.
 
 ## The bounded target
 
 The supersampled target is used **only in the expanded preview**, and only at the
-largest factor whose target stays inside `TARGET_PIXEL_BUDGET = 4,000,000`
-pixels: 2x, then 1.5x, then 1x. At 1x, and docked, the frame is drawn straight
-to the canvas as it always was and nothing extra is allocated - the target's
-storage is dropped rather than held.
+largest factor whose target stays inside `TARGET_PIXEL_BUDGET = 6,000,000`
+pixels: 2x, then 1.5x, then 1x. At 1x, and docked, the frame is drawn straight to
+the canvas as it always was and nothing extra is allocated - the target's storage
+is dropped rather than held.
 
-The resolve is now a single bilinear tap at the output pixel's centre rather than
-four nearest taps. With the source exactly twice the size that centre lands on
-the corner shared by four source texels, so bilinear returns their mean - the
-same box filter for one fetch - and at 1.5x it is a slightly wider tent, which
-only softens a little more. That is what lets one code path cover every factor.
+The resolve is a single bilinear tap at the output pixel's centre. With the source
+exactly twice the size that centre lands on the corner shared by four source
+texels, so bilinear returns their mean - the same box filter for one fetch - and
+at 1.5x it is a slightly wider tent, which only softens a little more.
 
-Measured factor and cost (memory computed from three's allocations: RGBA16F
-8 bytes/px for one resolve texture plus the multisampled colour, 24-bit depth at
-4 bytes/px):
+Memory is computed from three's allocations: RGBA16F colour at 8 bytes/px with two
+samples plus the resolve texture, so 24 bytes/px, plus a 24-bit depth buffer at 4
+bytes/px - 28 bytes per target pixel. The budget is therefore a 168 MB ceiling.
 
 | configuration | drawing buffer | expanded | factor | target | memory |
 | --- | --- | --- | --- | --- | --- |
-| docked 650x405 @ dpr 1.25 | 810x503 | no | **1x (direct)** | none | **0 MB** |
-| expanded 1080x900 @ dpr 1.25 | 1347x1122 | yes | **1.5x** | 2021x1683 = 3.4 Mpx | **95 MB** (27.2 resolve + 54.4 colour + 13.6 depth) |
-| expanded app window 2234x1161 @ dpr 1.25 | 2790x1448 | yes | **1x (direct)** | none | **0 MB** |
-| expanded 1080x900 @ dpr 1.5 | 1617x1347 | yes | **1x (direct)** | none | **0 MB** |
+| docked 650x405 (the app's panel) @ dpr 1.25 | 812x506 = 0.41 Mpx | no | **1x (direct)** | none | **0 MB** |
+| expanded 1080x900 @ dpr 1.25 | 1350x1125 = 1.52 Mpx | yes | **1.5x** | 2025x1688 = 3.42 Mpx | **95.7 MB** |
+| expanded 1080x900 @ dpr 1.5 | 1620x1350 = 2.19 Mpx | yes | **1.5x** | 2430x2025 = 4.92 Mpx | **137.8 MB** |
+| expanded window 2234x1161 @ dpr 1.25 | 2792x1451 = 4.05 Mpx | yes | **1x (direct)** | none | **0 MB** |
+| expanded window 2234x1161 @ dpr 1.0 | 2234x1161 = 2.59 Mpx | yes | **1.5x** | 3351x1742 = 5.84 Mpx | **163.5 MB** |
 
-The bound is therefore ~112 MB at worst - a buffer small enough for 2x, or
-1698x1057 for 1.5x, both of which land on the 4 Mpx budget - and zero whenever
-the factor falls to 1, which is the common case on a large window (the previous
-build allocated 382 MB there for the same 1x-equivalent result it renders now).
+The raise from 4 to 6 Mpx was chosen so the owner's 2234x1161 window gets 1.5x,
+and at 100% display scaling it does: the drawing buffer is 2.59 Mpx, so 1.5x is
+5.84 Mpx, just inside the budget. That arithmetic is exactly right for a buffer
+of that size. On a 125% display the *drawing buffer* is 4.05 Mpx - CSS pixels are
+not device pixels - so 1.5x would be 9.11 Mpx and the window renders direct at
+0 MB. Reaching 1.5x there would need a budget near 9.2 Mpx, roughly 255 MB, which
+is why the budget stands at 6 Mpx and the two rows are reported side by side.
 
-## Measured at the new floors
+## Measured at the clamp
 
-Expanded 1080x900 and the app window 2234x1161 at dpr 1.25, docked 650x405 at
-dpr 1.25, ink on, In-Game, camera driven out with the wheel until it stops.
-`smoothShare8` is the share of interior pixels over 8/255 restricted to pixels
-whose 3x3 window is smooth in the supersampled reference.
+Camera driven out with the wheel until it stops, ink on, In-Game, three mods, at
+dpr 1.25 unless stated. Protocol, defined here because the measurement harness is
+rebuilt per round: interior means the pixel and all eight neighbours are opaque;
+deviation is the largest per-channel difference from the median of the eight
+neighbours; the shares are over interior pixels with a threshold of 8 or 16 of
+255; the Laplacian is the mean over RGB of `4c - (up + down + left + right)`,
+averaged over interior pixels; the smooth-region share is the same deviation
+restricted to interior pixels whose 3x3 window has a range of at most 16 in a
+reference render at twice the stage size box-downsampled onto the output grid, so
+geometry edges - where any deviation is legitimate - are excluded. The close floor
+is the camera back at its opening distance (three times the bounding radius), the
+close end of the useful dolly; the ratio is the smooth-region share at the clamp
+over that at the opening view.
 
-| mod | configuration | model px | interior dev. share >8 / >16 | Laplacian mean | smoothShare8 | close-zoom smoothShare8 | ratio |
+| mod | configuration | model px | deviation >8 / >16 | Laplacian mean | smooth-region share | close floor | ratio |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Qingyimod | docked | 164.8 | 25.20% / 14.22% | 35.93 | 6.48% | 1.29% | 5.0x |
-| Qingyimod | expanded 1080x900 | 365.6 | 13.41% / 6.62% | 20.87 | 2.91% | 0.73% | 4.0x |
-| Qingyimod | expanded window | 471.2 | 11.83% / 5.88% | 17.52 | 1.99% | 0.74% | 2.7x |
-| Roxymod | docked | 163.2 | 21.42% / 19.61% | 39.11 | 0.43% | 0.34% | 1.3x |
-| Roxymod | expanded 1080x900 | 365.6 | 23.75% / 18.36% | 40.21 | 0.32% | 0.40% | 0.8x |
-| Roxymod | expanded window | 470.4 | 23.03% / 21.50% | 42.72 | 0.26% | 0.40% | 0.7x |
-| Ellen | docked | 184.0 | 24.00% / 16.22% | 39.25 | 3.75% | 0.57% | 6.6x |
-| Ellen | expanded 1080x900 | 406.4 | 14.33% / 8.35% | 23.69 | 2.14% | 0.27% | 7.9x |
-| Ellen | expanded window | 524.0 | 11.91% / 7.42% | 19.93 | 1.53% | 0.10% | 15.3x |
+| Qingyimod | docked | 162 | 29.77% / 18.54% | 34.03 | 1.37% | 0.65% | 2.1x |
+| Qingyimod | expanded 1080x900 | 360 | 14.69% / 8.05% | 18.26 | 0.36% | 0.12% | 3.0x |
+| Qingyimod | expanded window, dpr 1.25 | 464.4 | 13.56% / 7.67% | 16.01 | 0.36% | 0.11% | 3.3x |
+| Qingyimod | expanded window, dpr 1.0 | 464.4 | 13.59% / 7.49% | 17.00 | 0.46% | 0.13% | 3.5x |
+| Roxymod | docked | 162 | 24.20% / 21.47% | 41.02 | 0.88% | 0.34% | 2.6x |
+| Roxymod | expanded 1080x900 | 360 | 25.77% / 19.44% | 38.96 | 0.20% | 0.44% | 0.5x |
+| Roxymod | expanded window, dpr 1.25 | 464.4 | 24.65% / 22.68% | 43.55 | 0.28% | 0.42% | 0.7x |
+| Roxymod | expanded window, dpr 1.0 | 464.4 | 26.60% / 19.79% | 39.50 | 0.13% | 0.38% | 0.3x |
+| Ellen | docked | 162 | 25.44% / 17.17% | 34.92 | 0.67% | 0.43% | 1.6x |
+| Ellen | expanded 1080x900 | 360 | 14.85% / 8.77% | 20.24 | 0.38% | 0.23% | 1.7x |
+| Ellen | expanded window, dpr 1.25 | 464.4 | 12.91% / 8.38% | 18.68 | 0.40% | 0.20% | 2.0x |
+| Ellen | expanded window, dpr 1.0 | 464.4 | 13.96% / 8.29% | 18.96 | 0.38% | 0.20% | 1.9x |
 
-### The tradeoff, stated rather than chosen silently
+Where each lands relative to the close floor: Roxymod is at or below it everywhere
+expanded (0.3-0.7x) and 2.6x docked; Ellen is 1.6-2.0x, at the target; Qingyimod
+is 2.1-3.5x, above it. Ellen's residual does not move with the raise - 13.96%
+interior deviation and 0.38% smooth-region share at the window against 13.59% and
+0.46% for the budget-free direct render at the same size, and the same 0.38%
+whether or not the 5.84 Mpx target is allocated. That residual is 1024 px atlas
+minification plus one-to-two-pixel strands and the ink hairline at 360-464 px, not
+aliasing, and it is not presented as an anti-aliasing win.
 
-- The memory target is met: 95 MB at the worst expanded configuration tested,
-  ~112 MB is the global bound, and 0 MB docked and on a large window.
-- The "expanded floor within about twice the close-zoom floor" target is **not**
-  met for two of the three mods: Qingyimod lands at 4.0x (1080x900) and 2.7x (the
-  window), Ellen at 7.9x and 15.3x, while Roxymod is at or below the floor
-  (0.8x, 0.7x). The absolute numbers are 1.5-2.9% against 0.1-0.7%.
-- What is left at 366-524 px is not geometry aliasing, and the evidence is an A/B
-  rather than an argument: with the budget forced to 1 so the frame renders
-  straight to the canvas at the same clamped distance, the same three mods
-  measure 13.90% / 23.43% / 14.34% interior deviation and 2.86% / 0.30% / 1.89%
-  smooth-region share against 13.41% / 23.75% / 14.33% and 2.91% / 0.32% / 2.14%
-  with 1.5x supersampling - a difference inside run-to-run noise (repeating the
-  app-window configuration reproduced 11.83 -> 11.83% and 1.99 -> 1.99%). The
-  residual is texture minification of the 1024 px atlases plus one-to-two-pixel
-  strands and the ink hairline at those sizes; supersampling cannot take it
-  further, and the ratios are inflated by how small the close-zoom floor is
-  (0.10% for Ellen) rather than by an artifact at the clamp.
-- Docked, the artifact is back on purpose: 164.8 CSS px with 25.20% interior
-  deviation and 6.48% smooth-region share on Qingyimod, 5.0x its close floor.
-  That is the price of the dolly travel the docked preview needs, and it is
-  confined to the docked panel; `budget-docked-qingyimod-noise.png` shows it.
+The absolute numbers are not directly comparable to the earlier revision's table:
+the harness is rebuilt per round (its files are deleted with the report), so this
+round measures a 900 px stage rather than 898, which moves the clamp to exactly
+360 px instead of 365.6 px. The interior deviation column is the closest
+comparable one and reads 3-8% higher for that reason; the factor table, the clamp
+values and the docked/expanded split are unchanged.
+
+### What the budget buys, measured as an A/B
+
+Same scene and camera, target on and off, only the budget constant changed:
+
+| configuration | mod | 1.5x target | direct | delta |
+| --- | --- | --- | --- | --- |
+| 1080x900 @ dpr 1.5 (4.92 Mpx, 138 MB) | Qingyimod | 13.18% / 0.27% / 4.213 | 14.35% / 0.31% / 4.470 | -8.2% deviation, -5.7% mean abs |
+| 1080x900 @ dpr 1.5 | Roxymod | 25.09% / 0.15% / 9.395 | 24.45% / 0.24% / 11.234 | +2.6% deviation, -16.4% mean abs |
+| 1080x900 @ dpr 1.5 | Ellen | 13.03% / 0.31% / 4.541 | 14.17% / 0.37% / 5.063 | -8.0% deviation, -10.3% mean abs |
+| window 2234x1161 @ dpr 1.0 (5.84 Mpx, 163.5 MB) | Qingyimod | 13.59% / 0.46% / 4.507 | 14.60% / 0.40% / 4.745 | -6.9% deviation, -5.0% mean abs |
+| window 2234x1161 @ dpr 1.0 | Roxymod | 26.60% / 0.13% / 9.644 | 26.04% / 0.28% / 11.462 | +2.2% deviation, -15.9% mean abs |
+| window 2234x1161 @ dpr 1.0 | Ellen | 13.96% / 0.38% / 4.943 | 14.75% / 0.33% / 5.387 | -5.4% deviation, -8.2% mean abs |
+
+Cells are interior deviation share / smooth-region share / mean absolute
+deviation. With 6 Mpx the extra samples are measurable where they engage: 5-8%
+fewer interior deviations and 5-16% lower mean absolute deviation, at a cost of
+95.7-163.5 MB. The smooth-region share is small enough there to be
+noise-dominated, so it is not the column to read.
 
 ## Guarantees
 
-- **0 model pixels at or above 245 and 250** in every configuration measured
-  (peak 173-203).
-- Frame interval unchanged: 200-frame median **9.5-9.6 ms** (p90 10.0-10.2) at
-  the clamp, docked and expanded, with and without the target.
-- The close limit is untouched (43 wheel steps to `minDistance`), so face
-  inspection is unaffected; ramp, shading, AO strength, light/material maps,
-  camera-relative rig, ink width, backdrop and all four view modes unchanged; no
-  panel, toggle or fixer change and no new UI switch.
-- Crops: `budget-docked-qingyimod-noise.png` (the docked floor, artifact on
-  record), `budget-expanded-window-qingyimod.png`,
-  `budget-expanded-window-roxymod.png`, `budget-expanded-1080-ellen.png`.
+- **0 pixels at or above 245 and at or above 250** in every configuration and in
+  all four view modes (peak 187-239; the diffuse and outline modes reach 239, so
+  nothing clips or halos).
+- **Frame interval, 300 frames at the clamp**: median 9.5-9.7 ms and p90
+  10.1-10.2 ms in every configuration, against 9.5-9.6 / 10.1 for the
+  budget-free direct render at the same window (the target adds nothing
+  measurable); p99 10.6-11.1 ms. One frame in 300 hit 17.9 ms in the heaviest
+  case (Ellen, the 5.84 Mpx target) - a single outlier, with the direct render at
+  the same size showing 10.8 ms.
+- Clamp values, close limit, ramp, shading, AO strength, light and material maps,
+  camera-relative rig, dark leather form, continuous outline, ink width, backdrop
+  and all four view modes untouched: the change is one constant. Modes render at
+  both sizes (interior pixels 10242-67741, Laplacian mean flat to 21.7 across
+  ingame, diffuse, outline and wire).
+- No panel, toggle or fixer change and no new UI switch.
+
+Crops: `budget-6mpx-window-100-full.png` (the 1.5x window at the clamp),
+`budget-6mpx-1080-head.png` (hair and outline at 1.5x, 3x nearest),
+`budget-6mpx-1080-outline-head.png` (outline mode, same view),
+`budget-6mpx-docked-hair.png` (the docked floor's artifact, 4x nearest).

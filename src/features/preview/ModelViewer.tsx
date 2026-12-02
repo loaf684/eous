@@ -375,12 +375,13 @@ const CAMERA_FOV = 38;
  */
 const EXPANDED_MIN_STAGE_HEIGHT = 600;
 /**
- * The most pixels the supersampled target may hold, colour only: at eight bytes
- * per pixel and two samples plus a resolve texture and a 24-bit depth buffer,
- * four megapixels is roughly 110 MB, where the uncapped 2x target at a large
- * window wanted 382 MB.
+ * The most pixels the supersampled target may hold, colour only. At eight bytes
+ * per pixel with two samples plus a resolve texture and a 24-bit depth buffer,
+ * six megapixels is roughly 168 MB and four was roughly 112 MB; the owner chose
+ * the larger budget so a window whose drawing buffer fits within it still gets
+ * 1.5x, where the uncapped 2x target at a large window wanted 382 MB.
  */
-const TARGET_PIXEL_BUDGET = 4_000_000;
+const TARGET_PIXEL_BUDGET = 6_000_000;
 /** Supersample steps, in order; 1 renders straight to the canvas instead. */
 const SUPERSAMPLE_STEPS = [2, 1.5, 1] as const;
 /**
