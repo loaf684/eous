@@ -124,7 +124,7 @@ function textureFromDataUrl(
  * How the preview should read. `ingame` is the reference-matched shaded look;
  * `diffuse` is the colour-accurate pass - the mod's own texel, unlit, with no
  * tint, ramp or shadow lift; `outline` is that same pass with ink around it;
- * `wire` is the shaded surface with the part topology drawn over it.
+ * `wire` draws the triangle edges only, coloured by the albedo at each edge.
  */
 export type PreviewMode = "ingame" | "diffuse" | "outline" | "wire";
 
@@ -436,9 +436,6 @@ const OUTLINE_ALPHA_TEST = 0.5;
 const UNTEXTURED_COLOR = "#9aa3ad";
 /** Restrained: cloth and skin stay matte, only metal catches a highlight. */
 const SPECULAR_STRENGTH = 0.09;
-/** The wire overlay: the shipped light line, drawn on top of the surface. */
-const WIRE_COLOR = "#c8d2dc";
-const WIRE_OPACITY = 0.85;
 /** Kept dark enough that a black outfit still separates from the backdrop. */
 const BACKDROP =
   "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(120%_105%_at_34%_24%,#5a6165_0%,#454c50_30%,#2b3135_64%,#14181b_100%)]";
@@ -686,9 +683,26 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
   // surface and the ink shell that shares its mask.
   const alphaTest = part.hasAlpha && usesMap ? OUTLINE_ALPHA_TEST : 0;
 
-  // The surface. In-Game and Wire both shade the albedo; Diffuse and Outline
-  // are the unlit pass that hands the authored texel through untouched.
+  // The pass. In-Game shades the albedo; Diffuse and Outline hand the authored
+  // texel through untouched; Wire draws the triangle edges only, each edge
+  // taking the albedo's colour at its UV, so the gaps stay see-through.
   const material = useMemo(() => {
+    if (mode === "wire") {
+      // Edges only: nothing fills the triangles, so the model reads as wires
+      // over the backdrop, and every edge is the texture's colour where it runs
+      // instead of one flat line colour. A part with no map keeps the neutral
+      // clay. No alpha test: the topology pass shows every triangle, including
+      // the cutout cards' quads.
+      return new THREE.MeshBasicMaterial({
+        map: usesMap ? texture ?? undefined : undefined,
+        color: usesMap ? "#ffffff" : UNTEXTURED_COLOR,
+        wireframe: true,
+        side: THREE.DoubleSide,
+        // The line's colour is the texture's own, as in Diffuse.
+        toneMapped: false,
+      });
+    }
+
     if (mode === "diffuse" || mode === "outline") {
       // Unlit: the raw albedo, no ramp or rim, for checking what the mod ships.
       return new THREE.MeshBasicMaterial({
@@ -742,36 +756,8 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
 
   useEffect(() => () => material.dispose(), [material]);
 
-  // Wire only: a light overlay of raw triangle edges onto the shaded surface
-  // above, so the texture's colour stays visible between and under the lines.
-  // A wireframe cannot sample the albedo itself, which is why it rides on the
-  // shaded pass instead of replacing it. Transparent, no depth write, so the
-  // lines blend with the surface and the far side stays hidden behind it - and
-  // the ink shell is skipped in this mode, since it would cover the surface the
-  // colour is meant to show through. Nothing is allocated unless Wire is on.
-  const wireMaterial = useMemo(
-    () =>
-      mode === "wire"
-        ? new THREE.MeshBasicMaterial({
-            color: WIRE_COLOR,
-            wireframe: true,
-            transparent: true,
-            opacity: WIRE_OPACITY,
-            side: THREE.DoubleSide,
-            toneMapped: false,
-            depthWrite: false,
-          })
-        : null,
-    [mode],
-  );
-
-  useEffect(() => () => wireMaterial?.dispose(), [wireMaterial]);
-
   return (
     <mesh geometry={geometry} material={material} visible={visible}>
-      {wireMaterial ? (
-        <mesh geometry={geometry} material={wireMaterial} />
-      ) : null}
       {ink ? (
         <PartOutline
           geometry={geometry}
@@ -1063,8 +1049,9 @@ export function ModelViewer({
   const activeMode: PreviewMode =
     mode ?? (wireframe ? "wire" : "ingame");
 
-  // The ink shell is a *filled* back-face surface. In wire mode it would cover
-  // the shaded surface the wires are meant to show, so Wire never inks it.
+  // The ink shell is a *filled* back-face surface, and Wire draws edges only:
+  // an ink shell would fill the gaps the wireframe exists to show. Wire never
+  // inks it.
   //
   // The panel's Outline switch still gates ink in the reference-matched mode;
   // the explicit `outline` mode always inks.

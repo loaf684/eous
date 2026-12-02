@@ -1,9 +1,10 @@
-# Preview: colour-accurate Diffuse, texture under Wire, and dead code removed
+# Preview: colour-accurate Diffuse, coloured Wire, and dead fields removed
 
-Round for the 2.0.0 release. Three things: the preview must show the mod's real
-colours in an accurate view, Wire must keep the texture visible under its lines,
-and the renderer's dead weight is removed. The shipping In-Game look is
-byte-identical before and after, which is the regression test for the removals.
+Round for the 2.0.0 release, on top of #73 (per-mod toggle persistence). Three
+things: the preview must show the mod's real colours in an accurate view, Wire
+must keep its see-through topology while taking its colour from the texture, and
+the preview DTO must stop carrying what nothing reads. The shipping In-Game look
+is byte-identical before and after on both the synthetic fixture and real mods.
 
 ## 1. The colour path, end to end
 
@@ -11,22 +12,19 @@ byte-identical before and after, which is the regression test for the removals.
 | --- | --- |
 | Rust `texture::decode_dds_capped` (`src-tauri/src/texture/mod.rs`) | Decodes BCn (or unpacked RGBA/BGRA/masked) to RGBA8. No transfer function is applied: bytes are the authored ones. Oversized atlases are box-downscaled, alpha-weighted so cutout edges do not pull transparent black in. `png` writes no colour chunk, so the data URL carries the mod's sRGB bytes. |
 | `textureFromDataUrl(url, aniso, true)` | Diffuse gets `colorSpace = SRGBColorSpace`; three uploads it as `SRGB8_ALPHA8`, so the GPU decodes sRGB to linear on sample. `lightMap` and `materialMap` get `NoColorSpace`: they are linear masks, read through `.g` only. `flipY = false` matches D3D/3DMigoto. |
-| `diffuse` / `outline` material | `MeshBasicMaterial` with the map, `color = #ffffff` (multiply by exactly 1), `toneMapped: false`, `alphaTest` for cutouts. No light, ramp, rim or shadow lift touches the albedo. |
-| renderer | `outputColorSpace = SRGB`. No renderer tone curve: every material turns tone mapping off, and the shaded shaders call `NeutralToneMapping()` from their own include. `toneMappingExposure = 0.85` is still the renderer's; three hands that uniform to those shaders. |
+| `diffuse` / `outline` / `wire` materials | `MeshBasicMaterial` with the map, `color = #ffffff` (multiply by exactly 1), `toneMapped: false`; `alphaTest` for cutouts in Diffuse/Outline. No light, ramp, rim or shadow lift touches the albedo. Wire is the same unlit read, rasterised as edges only. |
+| renderer | `outputColorSpace = SRGB`. No renderer tone curve: every material turns tone mapping off, and the shaded shaders call `NeutralToneMapping()` from their own include. `toneMappingExposure = 0.85` is still supplied by the renderer to those shaders. |
 | direct path (docked) | The shader writes linear, `colorspace_fragment` encodes sRGB once. |
 | 8-bit sRGB target (expanded) | three forces a render target's shader output transfer to linear, so the shader writes linear and the `SRGB8_ALPHA8` hardware encodes once on the write; the resolve samples it (hardware decodes) and re-encodes once for the canvas. |
 
 Net: decode (hardware) → work in linear → encode (once) is an identity round trip
-for the unlit pass, so a texel in must be the same byte out.
+for the unlit passes, so a texel in must be the same byte out.
 
-## 2. Measured, not asserted
+## 2. Measured on the synthetic fixture
 
-The harness rendered the real `ModelViewer` with a synthetic fixture: a UV-mapped
-ellipsoid carrying a 256 px atlas of eight flat 32 px cells. Each sample is the
-mean of a 5x5 window at the projection of the cell's UV centre, so the source
-byte and the rendered byte are the same texel. Stage 650x405, dpr 1, docked
-(direct) path. "Decoded source" is the authored sRGB byte: decode→linear→encode
-is exactly that byte, so the expected rendered value is the source.
+The fixture is a UV-mapped ellipsoid carrying a 256 px atlas of eight flat 32 px
+cells. Each sample is the mean of a 5x5 window at the projection of the cell's UV
+centre. Stage 650x405, dpr 1, docked (direct) path.
 
 | texel | source sRGB | rendered | ΔR, ΔG, ΔB |
 | --- | --- | --- | --- |
@@ -39,137 +37,186 @@ is exactly that byte, so the expected rendered value is the source.
 | dark | 20, 22, 26 | 19.92, 21.72, 26.00 | −0.08, −0.28, 0.00 |
 | slate | 85, 96, 107 | 84.96, 95.72, 106.96 | −0.04, −0.28, −0.04 |
 
-**Mean |Δ| 0.17/255, max |Δ| 0.56/255**, all 25/25 windows fully opaque, and the
-nearest patch colour is always the sample's own. The same protocol through the
-expanded 2x target path gives mean |Δ| 0.15/255 and max 0.72/255: the resolve is
-as exact as the direct draw.
+Mean |Δ| **0.17/255**, max **0.56/255** (expanded 2x target: mean 0.15, max
+0.72). Every window is fully opaque and the nearest patch is always the sample's
+own. The residual is sub-LSB bilinear sampling and sRGB encode round-off: this
+pass is unlit, so **no ambient term applies**. The ambient/ramp/lift terms live
+only in In-Game, where the same texels move by −19…−73.
 
-The residual is bilinear sampling plus the sRGB encode round-off (sub-LSB), not a
-tint, ramp or lift term: **no ambient term applies to this pass, because it is
-unlit**. The ambient/ramp/lift terms live only in In-Game, and the same texels
-measure this far off there (2x target, same stage) — that is the stylised
-distortion the accurate view exists to avoid:
+## 3. Measured on real mods
 
-| texel | source | In-Game | Δ |
-| --- | --- | --- | --- |
-| skin | 230, 181, 150 | 158.56, 119.44, 93.04 | −71.4, −61.6, −57.0 |
-| cloth red | 181, 50, 47 | 134.04, 12.96, 6.00 | −47.0, −37.0, −41.0 |
-| bright | 244, 244, 244 | 180.52, 180.60, 181.96 | −63.5, −63.4, −62.0 |
-| dark | 20, 22, 26 | 0.84, 4.84, 13.00 | −19.2, −17.2, −13.0 |
+The harness also renders real installed mods, loaded by the real Rust
+`build_preview` and fed to the real component: `EllenMod_merge` (2 parts, 1
+toggle), `Roxymod` (1 part, 6 toggles), `Qingyimod` (3 parts, 0 toggles) and
+`AstraYaoMod` (4 parts, 1 toggle; two of its hair parts ship no texture and render
+in the neutral clay). The comparison uses a UV pass rendered through the same
+camera and geometry, so the reference is the rasterizer's own UV, not a raycast:
+four UV-pass samples per rendered pixel must agree (edges and UV seams excluded),
+and only magnification pixels are compared (minified pixels average the mip
+chain, so one texel is not the right reference). The source reference is the
+texture the loader produced, sampled at that UV.
 
-The accurate pass was already exact in the shipped renderer; this round proves it
-and keeps it so (0 differing subpixels before/after, see below). The work in
-`diffuse`/`outline` was documentation and making the wire overlay stop replacing
-it.
+3D Diffuse, 650x405, dpr 1, direct; per-channel |Δ| over all sampled texels:
 
-## 3. Wire over the texture
+| mod | part | samples | mean |Δ| | median | p99 | max | ≤2 LSB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Ellen | EllenBody | 25 | 0.37 | 0 | 4 | 4 | 98.7% |
+| Ellen | EllenHair | 98 | 0.54 | 0 | 3 | 3 | 98.3% |
+| Roxy | RoxyBody | 70 | 1.35 | 0 | 50 | 52 | 95.7% |
+| Qingyi | QingyiHairA | 96 | 0.54 | 0 | 3 | 5 | 97.2% |
+| Qingyi | QingyiHairB | 6 | 0.94 | 1 | 4 | 4 | 94.4% |
+| Qingyi | QingyiBody | 112 | 0.37 | 0 | 2 | 3 | 99.7% |
+| Astra | Body1 | 6 | 0.44 | 0 | 1 | 1 | 100% |
+| Astra | Body2 | 266 | 0.50 | 0 | 2 | 75 | 99.1% |
 
-Wire now draws the shaded surface (the In-Game material) and, on top of it, the
-same light wire overlay as before: `#c8d2dc` at 0.85 opacity, no depth write, far
-side hidden by the surface, no ink shell. It is the only mode that allocates the
-extra material, and only while Wire is on.
+679 samples across 8 textured parts; median 0–1 LSB. Two outliers (about 0.7% of
+samples, on Roxy and Astra) render a *different texel of the same part* than the
+UV pass names - the value is a valid texel of that atlas, which is what two
+coincident surfaces produce when the passes disagree on a depth tie
+[INFERENCE]. They are the only samples above 5 LSB; every other sample on every
+part is within 5, and 94–100% are within 2. The remaining ~1 LSB spread is the
+8-bit UV lookup, BC7 block noise and mip/filter rounding, not a colour term.
 
-Peak measurement is the composited frame (the page screenshot of the stage, i.e.
-what the panel shows), not the unpremultiplied canvas readback:
+The two untextured Astra hair parts render exactly `UNTEXTURED_COLOR`
+(`#9aa3ad` = 154, 163, 173; 4,848 opaque pixels of that value, no other dominant
+colour), which is the clay fallback the panel already badges as "no diffuse".
 
-| mode | stage | drawing buffer | display peak | ≥ 245 | ≥ 250 |
-| --- | --- | --- | --- | --- | --- |
-| In-Game | docked 650x405 | 649x404 | 200 | 0 | 0 |
-| In-Game | expanded 1080x900 | 1079x899 | 201 | 0 | 0 |
-| Wire | docked 650x405 | 649x404 | 222 | 0 | 0 |
-| Wire | expanded 1080x900 | 1079x899 | 216 | 0 | 0 |
-| Diffuse (unlit) | docked | 649x404 | 255 | 4756 | 4401 |
-| Diffuse (unlit) | expanded | 1079x899 | 255 | 23851 | 22019 |
-| Outline (unlit) | docked | 649x404 | 255 | 1123 | 848 |
+## 4. Wire: the edges, in the texture's colours
 
-The unlit modes pass authored values through, as expected; the shaded modes stay
-at or below 222.
+Wire rasterises the triangle edges only - the gaps between them stay see-through,
+exactly as before - and each edge now samples the diffuse at its own UV instead of
+using one flat line colour. Untextured parts keep the neutral clay. There is no
+alpha test in this pass, so the topology still shows every triangle including
+cutout cards' quads, and no ink shell is drawn (it would fill the holes).
 
-Note the target-vs-direct blend-space difference the shipped wire material was
-exposed to: with the wire the only transparent material, the expanded path's
-*raw* target readback bloomed to 255 (35922 subpixels) while the displayed frame
-was 222, because the blend runs on encoded bytes on the canvas and on linear
-values in the sRGB target. With the wire over an opaque surface the lines no
-longer create transparent pixels over the model (alpha 1), so the displayed and
-raw values agree; the 228 raw-readback 255s left in expanded Wire are the model's
-antialiased silhouette (alpha < 1), and the displayed frame is 0 ≥ 245.
+Before/after on real mods: `real-before-ellen-wire-expanded.png` (shipped: flat
+light lines, no colour) against `real-after-ellen-wire-expanded.png`, with close
+and mid crops; the same pair for Roxymod at the docked size.
 
-## 4. Removed
+Peaks are measured on the composited frame (page screenshot of the stage), which
+is what the panel shows. Wire is now an authored-colour pass, like Diffuse, so its
+peak follows the texture:
 
-| removed | why |
-| --- | --- |
-| `gl.toneMapping = THREE.NeutralToneMapping` | Inert since the 8-bit target round. three reads `renderer.toneMapping` only for `toneMapped: true` materials, and every material here is `toneMapped: false` (the shaded shaders call `NeutralToneMapping()` from their own include). The line implied the renderer applied the curve; it did nothing. `toneMappingExposure` is kept - it is the uniform those shaders read. |
-| Wire's own surface material (`MeshBasicMaterial` wireframe instead of the albedo) | It replaced the textured surface with lines, which is the bug; Wire now overlays the shaded surface. |
-| the duplicated `useMaterialMap` guard and the `metal` local in the fragment shader | `metal` was only read inside a second guard testing the same uniform; one ternary now samples the mask and applies it. |
-| the literal cutout threshold `0.5` on the surface | the surface and the ink shell share the mask, so both read `OUTLINE_ALPHA_TEST`. |
+| mod | mode | stage | drawing buffer | peak | ≥245 | ≥250 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ellen | In-Game | docked 650x405 | 649x404 | 202 | 0 | 0 |
+| Ellen | In-Game | expanded 1080x900 | 1079x899 | 202 | 0 | 0 |
+| Roxy | In-Game | docked | 649x404 | 174 | 0 | 0 |
+| Roxy | In-Game | expanded | 1079x899 | 197 | 0 | 0 |
+| Ellen | Wire | docked | 649x404 | 253 | 2,895 | 1,019 |
+| Ellen | Wire | expanded | 1079x899 | 253 | 1,617 | 123 |
+| Roxy | Wire | docked | 649x404 | 221 | 0 | 0 |
+| Roxy | Wire | expanded | 1079x899 | 249 | 1 | 0 |
+| Ellen | Diffuse (unlit) | docked / expanded | 649x404 / 1079x899 | 252 / 253 | authored | authored |
+| Roxy | Diffuse (unlit) | docked / expanded | 649x404 / 1079x899 | 221 / 251 | authored | authored |
 
-Considered and kept (with evidence, not by habit): the four modes; the soft wide
-ramp, ambient floor, ramp floor and shadow lift (dark leather keeps its form);
-the LightMap `G` occlusion and MaterialMap `G` specular mask; the camera-relative
-rig; the ink outline and its alpha test; the zoom clamp (untouched, see below);
-the 9.5 Mpx supersample budget and its steps; the legacy `wireframe`/`outline`
-props (the current panel still passes them; the in-flight view-mode picker
-supersedes them, so removing them here would break the build - reported, not
-removed); `toneMappingExposure`; the clay fallback for parts with no diffuse.
+Ellen's white dress is authored 252–253, so its wire lines reach that value;
+Roxymod's atlas tops out at ~249. **The 0 ≥245/250 guarantee now covers In-Game
+only**: Wire, Diffuse and Outline are unlit passes that show the authored colour,
+which is the point of colouring the lines. The In-Game numbers are unchanged from
+the shipped build.
 
 ## 5. No regression
 
-**Pixel equality before/after** (same stage, same dpr, same fixture, page
-screenshots diffed channel by channel):
+**Pixel equality on real mods** (same stage, dpr, camera; before is the shipped
+`ModelViewer`, after is this branch):
 
-| frame | differing subpixels | max | mean abs |
-| --- | --- | --- | --- |
-| In-Game docked 650x405 | 0 / 789,750 | 0 | 0 |
-| In-Game expanded 1080x900 | 0 / 2,916,000 | 0 | 0 |
-| Diffuse docked | 0 / 789,750 | 0 | 0 |
-| Diffuse expanded | 0 / 2,916,000 | 0 | 0 |
-| Outline docked | 0 / 789,750 | 0 | 0 |
-| Wire docked | 133,624 (16.9%) | 219 | 10.95 |
-| Wire expanded | 654,451 (22.4%) | 212 | 14.20 |
+| frame | differing subpixels | max |
+| --- | --- | --- |
+| Ellen In-Game docked 650x405 | 0 / 789,750 | 0 |
+| Ellen In-Game expanded 1080x900 | 0 / 2,916,000 | 0 |
+| Roxymod In-Game docked | 0 / 789,750 | 0 |
+| Roxymod In-Game expanded | 0 / 2,916,000 | 0 |
 
-Wire is the feature change. Everything else is byte-identical, so the removals
-changed no pixel of the shipping look.
+The synthetic fixture was also byte-identical before/after on In-Game, Diffuse
+and Outline when the renderer change landed; this round changes only the Wire
+branch of the material.
 
-**Supersample factor and memory** (dpr 1; target size is what the renderer's
-`setSize` was called with, not the arithmetic prediction):
+**Supersample factor and memory** (Ellen, dpr 1; target size is what the
+renderer's `setSize` was called with):
 
 | configuration | drawing buffer | factor | target | notes convention (16 B/px) | exact (20 B/px) |
 | --- | --- | --- | --- | --- | --- |
 | docked 650x405 | 649x404 = 0.26 Mpx | **1x direct** | none | **0 MB** | **0 MB** |
 | expanded 1080x900 | 1079x899 = 0.97 Mpx | **2x** | 2158x1798 = 3.88 Mpx | 62.1 MB | 77.6 MB |
-| expanded 2234x1161 | 2559x1330 = 3.40 Mpx | **1.5x** | 3839x1995 = 7.66 Mpx | 122.5 MB | 153.2 MB |
+| expanded 2234x1161 | 2233x1160 = 2.59 Mpx | **1.5x** | 3350x1740 = 5.83 Mpx | 93.3 MB | 116.6 MB |
 | expanded 3000x1700 | 2999x1699 = 5.10 Mpx | **1x direct** | none | 0 MB | 0 MB |
 
-2x is refused where 2x would exceed 9.5 Mpx (3.40 × 4 = 13.6) and 1.5x fits
-(3.40 × 2.25 = 7.66); a 5.10 Mpx buffer fits neither and draws direct. Docked is
+2x is refused where 2x would exceed 9.5 Mpx (2.59 × 4 = 10.36) and 1.5x fits
+(2.59 × 2.25 = 5.83); a 5.10 Mpx buffer fits neither and draws direct. Docked is
 still direct and allocates nothing.
 
-**Clamp** unchanged: driving the wheel out to the stop gives
-`10.164737898760917` model units at both the 405 px and the 900 px stage (14
-wheel steps), identical before and after. (The fixture's rounded model gives the
-same share-based limit at both stages by construction; the point is pre == post,
-and the clamp code is not in the diff.)
+**Clamp**: driving the wheel out to the stop on Ellen gives `5.868594699355505`
+at both the 405 px and the 900 px stage (13 wheel steps, start
+`3.602678647094658`). That is the same 5.8686 the shipped zoom-budget notes
+recorded for Ellen; the clamp code is not in the diff.
 
-**Frame interval**: rAF median 8.3 ms (p90 8.4-8.6, p99 8.7-10.8) at 1080x900
-and 2234x1161 in both In-Game and Wire — the harness browser's 120 Hz cadence,
-not the owner's display. The In-Game frame is byte-identical, so the change
-cannot move it; Wire adds one wireframe draw per part (draw calls 958 → 1912 over
-299 frames, ~3.2 → ~6.4 per frame), and draw-call CPU time stays 0.002-0.005 ms
-per call.
+**Frame interval**: rAF median 8.3 ms (p90 8.4–8.6, p99 8.7–10.8) at 1080x900 and
+2234x1161 on the fixture, In-Game and Wire — the harness browser's 120 Hz
+cadence, not the owner's display. The In-Game frame is byte-identical on the
+fixture and on real mods, so the change cannot move it. Wire draws one edge pass
+per part and allocates nothing extra.
 
-## Checks
+## 6. Removed
 
-`pnpm typecheck`, `pnpm build` and `cargo test --lib` are clean (results in the
-PR). The diff is `src/features/preview/ModelViewer.tsx` plus this folder.
+Renderer (previous round, kept): the inert `gl.toneMapping`, Wire's flat line
+material, a duplicated MaterialMap guard in the fragment shader, the duplicated
+cutout threshold literal.
+
+DTO fields with no reader anywhere in the preview path (frontend or Rust), removed
+from both `src/types/preview.ts` and `src-tauri/src/mesh_loader/model.rs`:
+
+| removed | kind | why it was dead |
+| --- | --- | --- |
+| `MeshPart.textureError` / `texture_error` | string | only assigned; the same failure already becomes a `warnings` entry |
+| `MeshPart.material` / `material` | file name | only assigned; the loader keeps the name on its `TextureMatch` for the side-map lookup |
+| `MeshPart.lightMapMaterial` / `light_map_material` | file name | only assigned; `TextureMatch` keeps it |
+| `MeshPart.materialMapMaterial` / `material_map_material` | file name | only assigned; `TextureMatch` keeps it |
+| `MeshPart.sourceFiles` / `source_files` | string list | only assigned from buffers the loader already holds |
+| `MeshPreview.modName` / `mod_name` | string | only assigned; the panel shows the installed-mod record's display name |
+| `MeshPreview.iniFile` / `ini_file` | string | only assigned; the `ini_used` tracker existed only to fill it |
+| `MeshPreview.usedDefaultLayout` / `used_default_layout` | bool | only assigned; the `&mut` plumbing through `resolve_indices` existed only to fill it |
+
+Readers found and kept: `MeshPreview.modFolder` (panel routing and the store),
+`.parts`, `.togglesApplied`, `.toggles`, and `MeshPart.name` / `.vertexCount` /
+`.triangleCount` (framing, keys, hidden parts), `.positions` / `.normals` / `.uvs`
+/ `.indices`, `.texture`, `.lightMap`, `.materialMap`, `.hasAlpha` (the renderer).
+`MeshPreview.warnings` has no UI reader today but is kept: it is the loader's only
+diagnostic channel and removing it would delete the messages themselves - wiring
+it into the panel is a follow-up outside this change.
+
+Four Rust tests asserted the removed file-name fields; they now assert the decoded
+map instead (`part.texture.is_some()`, `part.light_map.is_some()`,
+`part.material_map.is_some()`), and the exact-name matching coverage lives on the
+`TextureMatch` tests that remain.
+
+## 7. Checks
+
+- `pnpm typecheck` - clean.
+- `pnpm build` - clean.
+- `cargo test --lib` - 324 passed, 0 failed, 1 ignored.
+
+## 8. Found outside this change (reported, not fixed)
+
+- `BelleStars_Toggles` panics inside `texture2ddecoder`'s BC6 decoder under a
+  debug build (`attempt to shift left with overflow`, `bc6.rs:678`) while the
+  preview is built, so that mod cannot be dumped with `cargo test`. In a release
+  build the same overflow wraps instead of panicking, so the shipped app would
+  decode a wrong block rather than crash. The dependency is outside the preview
+  renderer; noted rather than patched.
 
 ## Crops
 
-`wire-before-docked.png` / `wire-after-docked.png` and
-`wire-before-expanded.png` / `wire-after-expanded.png` are the full docked and
-expanded frames; `wire-after-docked-close.png`, `wire-after-docked-mid.png`,
-`wire-after-expanded-close.png`, `wire-after-expanded-mid.png` are the close and
-mid crops with the texture visible under the lines;
-`wire-before-docked-close.png` / `wire-before-docked-mid.png` are the same view
-before. `mode-ingame-docked.png`, `mode-diffuse-docked.png`,
-`mode-outline-docked.png`, `mode-ingame-expanded.png` and
-`mode-diffuse-expanded.png` are the other modes after the change.
+Real mods: `real-before-ellen-wire-expanded.png` (shipped wire silhouette, no
+colour) against `real-after-ellen-wire-expanded.png`, with
+`real-after-ellen-wire-expanded-close.png` / `-mid.png` and
+`real-after-ellen-wire-docked.png`; `real-before-roxy-wire-docked.png` against
+`real-after-roxy-wire-docked.png`, with
+`real-after-roxy-wire-expanded-close.png` / `-mid.png` and
+`real-after-roxy-wire-expanded.png`. Other modes on real mods:
+`real-after-ellen-ingame-expanded.png`, `real-after-ellen-diffuse-expanded.png`,
+`real-after-roxy-ingame-docked.png`.
+
+Synthetic fixture: `mode-ingame-docked.png`, `mode-diffuse-docked.png`,
+`mode-outline-docked.png`, `mode-ingame-expanded.png`,
+`mode-diffuse-expanded.png`.
