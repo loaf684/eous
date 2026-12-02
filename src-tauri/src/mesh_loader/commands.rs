@@ -463,7 +463,6 @@ fn build_preview(
     let mut warnings = Vec::new();
     let mut buffers: Vec<IniResource> = Vec::new();
     let mut textures: Vec<IniResource> = Vec::new();
-    let mut ini_used: Option<String> = None;
 
     // Read each INI once: resource sections and the `if`/`endif` command lists
     // that choose between variants come from the same lines.
@@ -539,7 +538,7 @@ fn build_preview(
 
     let mut harvest = Harvest::default();
 
-    for (relative, path, lines) in &parsed {
+    for (_relative, path, lines) in &parsed {
         // `base_dir` keeps the INI *file* spelling: ranking (`in_root`,
         // `root_rank`) and the texture-scope comparisons read it. Resolution
         // uses `IniResource::resolve_dir`, which `scan_lines` derives from this
@@ -554,21 +553,15 @@ fn build_preview(
         harvest.absorb(variants::harvest(lines, &toggle_state));
 
         if !found.buffers.is_empty() {
-            if ini_used.is_none() {
-                ini_used = Some(relative.clone());
-            }
             buffers.extend(found.buffers);
         }
     }
-
-    let mut used_default_layout = buffers.iter().any(|buffer| buffer.stride.is_none());
 
     if buffers.is_empty() {
         warnings.push(
             "No [Resource*] buffers were found in the INI; scanning the mod folder for .buf files."
                 .to_string(),
         );
-        used_default_layout = true;
 
         let fallback = resources::scan_folder(&root);
         if fallback.buffers.is_empty() {
@@ -740,14 +733,9 @@ fn build_preview(
             continue;
         };
 
-        if position.stride.is_none() {
-            used_default_layout = true;
-        }
-
         let vertices = decode::read_positions(&bytes, stride, vertex_count);
 
         // UVs are only accepted when they line up with the position count.
-        let mut source_files = vec![file_label(position)];
         let mut uvs: Option<Vec<[f32; 2]>> = None;
 
         if let Some(texcoord) = find_sibling(&buffers, &key, IniResource::is_texcoord, &harvest) {
@@ -757,7 +745,6 @@ fn build_preview(
                         match decode::read_uvs(&uv_bytes, texcoord.stride, vertex_count) {
                             Some((_, decoded)) => {
                                 uvs = Some(decoded);
-                                source_files.push(file_label(&texcoord));
                             }
                             None => warnings.push(format!(
                                 "{label}: texcoord buffer does not match the vertex count; rendering without UVs."
@@ -791,7 +778,6 @@ fn build_preview(
                 vertex_count,
                 &harvest,
                 &mut warnings,
-                &mut used_default_layout,
                 &label,
             );
             if let Some(indices) = indices {
@@ -829,9 +815,6 @@ fn build_preview(
                     ));
                     continue;
                 };
-                if plan.resource.format.is_none() {
-                    used_default_layout = true;
-                }
                 let Some(indices) = decode::decode_indices(
                     &index_bytes,
                     vertex_count,
@@ -1055,13 +1038,6 @@ fn build_preview(
                 (None, None)
             };
 
-            let mut files = source_files.clone();
-            if let Some(resource) = &piece.index_resource {
-                files.push(file_label(resource));
-            }
-            files.sort();
-            files.dedup();
-
             parts.push(MeshPart {
                 name: piece.label,
                 vertex_count: vertex_count as u32,
@@ -1085,14 +1061,9 @@ fn build_preview(
                     .unwrap_or_default(),
                 indices: encode_u32(&indices),
                 texture: texture_match.url,
-                texture_error: texture_match.error,
-                material: texture_match.material,
                 light_map: light_map.as_ref().and_then(|map| map.url.clone()),
-                light_map_material: light_map.and_then(|map| map.material),
                 material_map: material_map.as_ref().and_then(|map| map.url.clone()),
-                material_map_material: material_map.and_then(|map| map.material),
                 has_alpha: texture_match.has_alpha,
-                source_files: files,
             });
         }
     }
@@ -1128,11 +1099,8 @@ fn build_preview(
 
     Ok(MeshPreview {
         mod_folder: folder_name.to_string(),
-        mod_name,
-        ini_file: ini_used,
         parts,
         warnings,
-        used_default_layout,
         toggles_applied: hidden_parts > 0 || culled_tris > 0 || saved.from_user_config,
         toggles,
     })
@@ -1348,13 +1316,6 @@ fn part_label(resource: &IniResource) -> String {
     } else {
         stem
     }
-}
-
-fn file_label(resource: &IniResource) -> String {
-    resource
-        .filename
-        .clone()
-        .unwrap_or_else(|| resource.section.clone())
 }
 
 /// Find a matching buffer by shared component key. Falls back to a loose
@@ -1620,7 +1581,6 @@ fn resolve_indices(
     vertex_count: usize,
     harvest: &Harvest,
     warnings: &mut Vec<String>,
-    used_default_layout: &mut bool,
     label: &str,
 ) -> (Option<Vec<u32>>, Option<IniResource>) {
     let Some(index_resource) = find_sibling(buffers, key, IniResource::is_index, harvest) else {
@@ -1628,7 +1588,6 @@ fn resolve_indices(
             warnings.push(format!(
                 "{label}: no index buffer; assuming sequential triangles."
             ));
-            *used_default_layout = true;
             return (Some(decode::sequential_indices(vertex_count)), None);
         }
         return (None, None);
@@ -1649,10 +1608,6 @@ fn resolve_indices(
         ));
         return (None, None);
     };
-
-    if index_resource.format.is_none() {
-        *used_default_layout = true;
-    }
 
     match decode::decode_indices(
         &bytes,
@@ -2103,8 +2058,9 @@ fn finish_texture(
             has_alpha: preview.has_alpha,
         },
         Err(error) => {
+            // Same stable prefix as `finish_texture_path`: the panel counts it.
             warnings.push(format!(
-                "Could not decode {}: {error}",
+                "texture could not be decoded and is shown untextured: {} ({error})",
                 chosen.filename.clone().unwrap_or_default()
             ));
             TextureMatch {
@@ -2161,7 +2117,14 @@ fn finish_texture_path(
             has_alpha: preview.has_alpha,
         },
         Err(error) => {
-            warnings.push(format!("Could not decode {}: {error}", path.display()));
+            // A stable, user-facing prefix: the preview panel counts these to
+            // say "N textures could not be decoded and are shown untextured".
+            // `TEXTURE_WARNING_PREFIX` in ModDetailPanel.tsx matches it, and the
+            // pipeline test below pins the wording.
+            warnings.push(format!(
+                "texture could not be decoded and is shown untextured: {} ({error})",
+                path.display()
+            ));
             TextureMatch {
                 error: Some(error),
                 material,
@@ -2742,7 +2705,6 @@ drawindexed = 3, 0, 0
         let part = &preview.parts[0];
         assert_eq!(part.vertex_count, 3);
         assert_eq!(part.triangle_count, 1);
-        assert_eq!(part.material.as_deref(), Some("MyPropDiffuse.dds"));
         assert!(part.texture.is_some(), "diffuse was not decoded");
         assert!(!part.has_alpha);
         assert!(!preview.toggles_applied);
@@ -2791,12 +2753,7 @@ drawindexed = 3, 0, 0
         let preview = scratch.build().expect("preview");
         let part = &preview.parts[0];
         assert!(part.light_map.is_some(), "LightMap was not decoded");
-        assert_eq!(part.light_map_material.as_deref(), Some("MyPropLightMap.dds"));
         assert!(part.material_map.is_some(), "MaterialMap was not decoded");
-        assert_eq!(
-            part.material_map_material.as_deref(),
-            Some("MyPropMaterialMap.dds")
-        );
     }
 
     #[test]
@@ -2811,9 +2768,48 @@ drawindexed = 3, 0, 0
         scratch.write("MissingLightMap.dds", &bgra_dds(&[[10, 10, 10, 255]; 4]));
 
         let preview = scratch.build().expect("preview");
-        assert!(preview.parts[0].material.is_some());
+        // Nothing decoded from the declared-but-missing diffuse, so the maps
+        // beside it must stay unused too.
+        assert!(preview.parts[0].texture.is_none());
         assert!(preview.parts[0].light_map.is_none());
         assert!(preview.parts[0].material_map.is_none());
+    }
+
+    /// A BC6H DDS in mode 15 (16-bit endpoints), the mode the decoder rejects.
+    fn bc6_mode_fifteen_dds() -> Vec<u8> {
+        let mut bytes = vec![0u8; 128];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
+        bytes[84..88].copy_from_slice(b"DX10");
+        bytes.extend(95u32.to_le_bytes()); // DXGI_FORMAT_BC6H_UF16
+        bytes.extend(vec![0u8; 16]);
+        let mut block = [0u8; 16];
+        block[0] = 0b0000_1111;
+        bytes.extend(block);
+        bytes
+    }
+
+    #[test]
+    fn reports_a_texture_that_cannot_be_decoded() {
+        // The part must still build (drawn untextured) and the warning must say
+        // why, instead of the preview failing or the texture being applied as if
+        // it decoded.
+        let scratch = basic_mod();
+        scratch.write("MyPropDiffuse.dds", &bc6_mode_fifteen_dds());
+
+        let preview = scratch.build().expect("preview");
+        assert_eq!(preview.parts.len(), 1);
+        assert!(preview.parts[0].texture.is_none(), "texture was applied");
+        assert!(
+            preview
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("texture could not be decoded")),
+            "{:?}",
+            preview.warnings
+        );
     }
 
     #[test]
@@ -3456,7 +3452,6 @@ drawindexed = 3, 0, 0
             .find(|part| part.name.starts_with("BodyA"))
             .expect("body part");
         assert!(body.texture.is_some(), "the bound slice keeps its atlas");
-        assert_eq!(body.material.as_deref(), Some("BodyADiffuse.dds"));
 
         let bag = preview
             .parts
@@ -4868,4 +4863,3 @@ mod resource_path_tests {
         let _ = std::fs::remove_dir_all(&mods);
     }
 }
-

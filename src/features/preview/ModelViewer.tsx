@@ -122,8 +122,9 @@ function textureFromDataUrl(
 
 /**
  * How the preview should read. `ingame` is the reference-matched shaded look;
- * `diffuse` is the unlit base colour (for checking a texture), `outline` is
- * that same flat pass with ink around it, and `wire` is the part topology.
+ * `diffuse` is the colour-accurate pass - the mod's own texel, unlit, with no
+ * tint, ramp or shadow lift; `outline` is that same pass with ink around it;
+ * `wire` draws the triangle edges only, coloured by the albedo at each edge.
  */
 export type PreviewMode = "ingame" | "diffuse" | "outline" | "wire";
 
@@ -299,13 +300,14 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     // from collapsing (dark leather keeps the form the shadow-lift gives it).
     float ambientScale = mix(${AMBIENT_FLOOR}, 1.0, baked);
     float floorScale = mix(${RAMP_FLOOR}, 1.0, baked);
-    float metal = useMaterialMap > 0.5 ? texture2D(materialMap, vUv).g : 0.0;
     // Cloth and skin stop sharing the trim's highlight: the mask leaves a
     // tenth of it where the material is matte (0.10) and 2.3x the old single
     // strength on metal trim. The highlight is still a multiplier on the
     // albedo, so it cannot add light of its own, and the measured peak stays
-    // under the ceiling (see docs/preview-fidelity/baked-shadow).
-    float materialMask = useMaterialMap > 0.5 ? 0.10 + 2.20 * metal : 1.0;
+    // under the ceiling (see docs/preview-fidelity/baked-shadow). With no map
+    // the mask is exactly 1.0 and the highlight keeps its old strength.
+    float materialMask =
+      useMaterialMap > 0.5 ? 0.10 + 2.20 * texture2D(materialMap, vUv).g : 1.0;
 
     float ndlKey = dot(normal, keyDirection);
     // The ramp's floor is its ambient side. Scaling it per texel is what makes
@@ -677,20 +679,26 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
   const usesMap = hasUvs && texture !== null;
   const usesLightMap = hasUvs && lightTexture !== null;
   const usesMaterialMap = hasUvs && materialTexture !== null;
-  const alphaTest = part.hasAlpha && usesMap ? 0.5 : 0;
+  // A cutout mod drops transparent texels with one threshold everywhere: the
+  // surface and the ink shell that shares its mask.
+  const alphaTest = part.hasAlpha && usesMap ? OUTLINE_ALPHA_TEST : 0;
 
+  // The pass. In-Game shades the albedo; Diffuse and Outline hand the authored
+  // texel through untouched; Wire draws the triangle edges only, each edge
+  // taking the albedo's colour at its UV, so the gaps stay see-through.
   const material = useMemo(() => {
     if (mode === "wire") {
-      // A wireframe cannot sample the albedo: three draws raw triangle edges,
-      // so the wires are a light line on the dark backdrop rather than the
-      // texture's colours. The ink shell is skipped in this mode (it would
-      // cover the gaps between the wires).
+      // Edges only: nothing fills the triangles, so the model reads as wires
+      // over the backdrop, and every edge is the texture's colour where it runs
+      // instead of one flat line colour. A part with no map keeps the neutral
+      // clay. No alpha test: the topology pass shows every triangle, including
+      // the cutout cards' quads.
       return new THREE.MeshBasicMaterial({
-        color: "#c8d2dc",
+        map: usesMap ? texture ?? undefined : undefined,
+        color: usesMap ? "#ffffff" : UNTEXTURED_COLOR,
         wireframe: true,
-        transparent: true,
-        opacity: 0.85,
         side: THREE.DoubleSide,
+        // The line's colour is the texture's own, as in Diffuse.
         toneMapped: false,
       });
     }
@@ -1041,11 +1049,9 @@ export function ModelViewer({
   const activeMode: PreviewMode =
     mode ?? (wireframe ? "wire" : "ingame");
 
-  // Wireframe draws the surface as edges only, so it writes depth along those
-  // edges and nowhere else. The back-face shell is a *filled* surface: with the
-  // outline on, everything between the wires is covered by near-opaque ink and
-  // the model reads as a solid silhouette. Skip the shell in wireframe mode so
-  // the wires stay see-through; the `outline` preference itself is untouched.
+  // The ink shell is a *filled* back-face surface, and Wire draws edges only:
+  // an ink shell would fill the gaps the wireframe exists to show. Wire never
+  // inks it.
   //
   // The panel's Outline switch still gates ink in the reference-matched mode;
   // the explicit `outline` mode always inks.
@@ -1079,9 +1085,12 @@ export function ModelViewer({
         }}
         onCreated={({ gl }) => {
           gl.outputColorSpace = THREE.SRGBColorSpace;
-          // Neutral keeps saturated cloth (reds, pinks) from bleaching out the
-          // way ACES does; the key ramp already sets the contrast.
-          gl.toneMapping = THREE.NeutralToneMapping;
+          // No renderer tone curve is set: every material turns tone mapping off
+          // and the shaded shaders apply `NeutralToneMapping` themselves, so the
+          // renderer's curve would be read by nothing (saturated cloth keeps its
+          // colour instead of bleaching out the way ACES would, and the key ramp
+          // already sets the contrast). The exposure is still the renderer's -
+          // three hands `toneMappingExposure` to those shaders.
           // 0.85 keeps lit cloth near the reference's highlight level instead
           // of clipping: with the whole rig's sum under 1.33 for a white
           // albedo, the tone mapper's shoulder tops out around 245, so no
