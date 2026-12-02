@@ -204,16 +204,28 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 - Detects the ZZMI `DISABLED_` prefix case-insensitively; enabling removes it.
 - Enable/disable, delete (with confirmation), and open-in-Explorer per mod, plus
   a button to open the Mods folder itself.
-- Groups mods by character: `.zzmm.json` first, then a best-effort ZZZ roster,
-  then a meaningful `[Character]` folder prefix, otherwise **Uncategorized**. UI
-  and Bangboo mods are recognized as the non-character targets they are —
-  **UI** and **Bangboo Skins**, GameBanana's own root-category names — using the
-  game's root category when it is known and otherwise only safe folder/display
-  name hints (never INI names, since character skins routinely ship a `ui.ini`).
-  A UI token beats a character name (`UI Reskin Phoenix` is a UI mod); a Bangboo
-  token beside a confident character name is ambiguous and keeps the character.
-  The character can be overridden from the detail panel, and an explicit label
-  is never replaced by automatic detection.
+- Groups mods by character, strongest evidence first: the `.zzmm.json` label,
+  GameBanana's `UI` / `Bangboo Skins` targets, the fixer database via the mod's
+  `hash =` lines, the folder/display/INI names, the names of the resources the
+  mod ships (`.ib` / `.buf` / `.dds` / `.png`, e.g. `GracebodyA.ib`), then
+  bounded free text from INI bodies/comments and `readme` / `.txt` / `.md` /
+  `.json` files in the root and one level down. A weaker source only suggests a
+  name; it never overrides a stronger one. UI and Bangboo mods are recognized as
+  the non-character targets they are — **UI** and **Bangboo Skins**,
+  GameBanana's own root-category names — using the game's root category when it
+  is known and otherwise only safe folder/display name hints (never INI names,
+  since character skins routinely ship a `ui.ini`). A UI token beats a character
+  name (`UI Reskin Phoenix` is a UI mod); a Bangboo token beside a confident
+  character name is ambiguous and keeps the character.
+- Every source is matched on whole tokens against the roster and the GameBanana
+  character map, with the roster's longest-alias rule — never a bare substring,
+  so the audit's `contains` trap cannot repeat. Generic words (`body`, `hair`,
+  `suit`, `normal`, …) never name a character on their own, and two different
+  candidates that tie on the longest match in one source resolve to
+  **Uncategorized** rather than a coin flip. A name found only in the mod's
+  contents is flagged in the UI (a `content` badge) instead of being presented
+  as certain. The character can be overridden from the detail panel, and an
+  explicit label is never replaced by automatic detection.
 - The sidebar owns the primary library filters: search (`q`), enabled state
   (`state=all|enabled|disabled`) and character (`character`). The page mirrors
   them as URL params, so the sidebar, the compact toolbar and deep links stay in
