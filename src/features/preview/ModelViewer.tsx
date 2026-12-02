@@ -258,6 +258,14 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vViewOffset;
 
+  // The exposure and the neutral curve are applied in this pass, not in the
+  // resolve: the render target is an 8-bit sRGB buffer, so the scene pass has
+  // to write display values (see PreviewRenderer). Three only injects this
+  // chunk when the material is tone mapped *and* the frame is drawn straight to
+  // the canvas, which is exactly the case this shader no longer wants - the
+  // material turns tone mapping off and the curve is called explicitly below.
+  #include <tonemapping_pars_fragment>
+
   void main() {
     vec4 texel = useMap > 0.5 ? texture2D(map, vUv) : vec4(baseColor, 1.0);
     // Masks on hair, lace and leaves are binary in the game's shader; a cutout
@@ -359,7 +367,17 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     float shadowLift = 1.0 - shadowLiftStrength * (darkWeight * sky * shape);
 
     gl_FragColor = vec4(color, 1.0);
-    #include <tonemapping_fragment>
+    // The display transform: the exposure and the neutral curve, then the shadow
+    // lift - the order the shipped direct render used, and the order the lift's
+    // own note above assumes ("applied after the curve", as a gamma that raises
+    // the crushed floor of the *display* image). Running it here instead of in
+    // the resolve is what keeps the target and the canvas paths identical: the
+    // shipped build ran the lift before the curve when a target was in play, so
+    // the same scene could read two different ways depending on the window size.
+    // The output encode is left to the colorspace chunk, which the renderer
+    // compiles as the sRGB transfer for the canvas and as the identity for the
+    // target - whose sRGB format encodes on the write, exactly as the canvas does.
+    gl_FragColor.rgb = NeutralToneMapping(gl_FragColor.rgb);
     gl_FragColor.rgb = pow(gl_FragColor.rgb, vec3(shadowLift));
     #include <colorspace_fragment>
   }
@@ -375,13 +393,21 @@ const CAMERA_FOV = 38;
  */
 const EXPANDED_MIN_STAGE_HEIGHT = 600;
 /**
- * The most pixels the supersampled target may hold, colour only. At eight bytes
- * per pixel with two samples plus a resolve texture and a 24-bit depth buffer,
- * six megapixels is roughly 168 MB and four was roughly 112 MB; the owner chose
- * the larger budget so a window whose drawing buffer fits within it still gets
- * 1.5x, where the uncapped 2x target at a large window wanted 382 MB.
+ * The most pixels the supersampled target may hold, colour only. The target is
+ * an 8-bit sRGB buffer, so three allocates a four-byte resolve texture, a
+ * four-byte-per-sample colour renderbuffer for the two samples, and a 24-bit
+ * depth renderbuffer (four bytes per pixel, two samples on this path) - twenty
+ * bytes per target pixel, against thirty-two for the RGBA16F it replaces. At
+ * nine and a half megapixels that is a 190 MB ceiling, or 152 MB by the release
+ * notes' convention, which counts the depth buffer once; the old half-float
+ * 6 Mpx budget cost 168 MB the same way.
+ *
+ * The raise from 6 Mpx is what lets the owner's window - 2234x1161 CSS at 125%
+ * display scaling, so a 2792x1451 = 4.05 Mpx drawing buffer - take 1.5x:
+ * 4.05 * 2.25 = 9.11 Mpx of target, inside the budget, where the old budget
+ * skipped straight to a direct 1x render. 2x there would be 16.2 Mpx.
  */
-const TARGET_PIXEL_BUDGET = 6_000_000;
+const TARGET_PIXEL_BUDGET = 9_500_000;
 /** Supersample steps, in order; 1 renders straight to the canvas instead. */
 const SUPERSAMPLE_STEPS = [2, 1.5, 1] as const;
 /**
@@ -445,13 +471,20 @@ const OUTLINE_FRAGMENT_SHADER = /* glsl */ `
   uniform float alphaTest;
   varying vec2 vUv;
 
+  // Same reason as the toon shader: the ink is drawn into the 8-bit sRGB
+  // target as well, so it has to carry its own display transform.
+  #include <tonemapping_pars_fragment>
+
   void main() {
     // Cutout parts must drop the shell's transparent texels too, otherwise the
     // outline would trace every hair card's quad instead of the hair.
     if (hasMap > 0.5 && texture2D(map, vUv).a < alphaTest) discard;
 
     gl_FragColor = vec4(color, 1.0);
-    #include <tonemapping_fragment>
+    // The ink is a flat colour with no shadow lift, so only the curve runs here.
+    // Same order as the surface: the ink cannot be lifted, and the lift could
+    // only be reached after the curve anyway.
+    gl_FragColor.rgb = NeutralToneMapping(gl_FragColor.rgb);
     #include <colorspace_fragment>
   }
 `;
@@ -482,6 +515,11 @@ function PartOutline({
         // Only the shell's far side is drawn, which is what turns the offset
         // copy into a rim instead of a silhouette around the whole model.
         side: THREE.BackSide,
+        // The ink carries its own exposure and curve (see the shader), so the
+        // renderer must not add a second one on the canvas path - the same
+        // shader source then serves the target and the canvas, and differs only
+        // in the output encode the renderer compiles in.
+        toneMapped: false,
         // Coplanar shells (a flat card facing the camera) must not fight the
         // surface for the same depth, and the rim of one part should never
         // occlude the rim of the next.
@@ -671,6 +709,10 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
 
     return new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
+      // See the fragment shader: the exposure and the curve are applied there,
+      // so the renderer must not add a second pass of them on the canvas path -
+      // which also stops three from injecting the tone mapping chunk twice.
+      toneMapped: false,
       uniforms: {
         map: { value: usesMap ? texture : null },
         useMap: { value: usesMap ? 1 : 0 },
@@ -740,10 +782,12 @@ const SUPERSAMPLE_FRAGMENT_SHADER = /* glsl */ `
     // twice the size, that centre lands on the corner shared by four source
     // texels, so bilinear returns their mean: the box filter, for one fetch.
     // At 1.5x it is a slightly wider tent, which only softens a little more.
+    // The source is an sRGB texture, so the hardware has already decoded it:
+    // the average happens in linear light, which is where a box filter belongs.
     gl_FragColor = texture2D(source, vUv);
-    // three applies neither the tone curve nor the output encode when drawing
-    // into a render target, so both belong here, after the filter.
-    #include <tonemapping_fragment>
+    // The scene pass applied the exposure and the curve before writing into the
+    // target, so only the output encode is left, and the renderer compiles that
+    // in for the canvas.
     #include <colorspace_fragment>
   }
 `;
@@ -768,9 +812,15 @@ function supersampleFactor(bufferPixels: number): number {
  * render loop as soon as a frame callback has a priority above zero, so this is
  * the only place a frame is drawn.
  *
- * The target is linear half-float. three applies neither the tone curve nor the
- * output encode when it draws into a render target, so the resolve pass applies
- * both - after the filter, which is where averaging belongs.
+ * The target is an 8-bit sRGB buffer, not the half-float it used to be: an
+ * sRGB8_ALPHA8 texture is four bytes per pixel rather than eight, and the
+ * hardware performs the same encode on the write that the canvas gets from
+ * `colorspace_fragment`, so the target holds display-referred bytes without a
+ * shader-side transfer. The scene pass therefore applies the exposure and the
+ * tone curve itself; the resolve is then a pure bilinear tap that samples the
+ * decoded (linear) value and re-encodes for the canvas - which is also what
+ * makes the target path bit-comparable with the direct one, including for the
+ * unlit modes, whose materials deliberately do not tone map.
  */
 function PreviewRenderer({ stageHeight }: { stageHeight: number }) {
   const gl = useThree((state) => state.gl);
@@ -779,7 +829,9 @@ function PreviewRenderer({ stageHeight }: { stageHeight: number }) {
 
   const { target, quadScene, quadCamera, quadMaterial } = useMemo(() => {
     const target = new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType,
+      // The 8-bit sRGB format: three picks SRGB8_ALPHA8 from this and the
+      // hardware encodes on the write and decodes on the resolve's sample.
+      colorSpace: THREE.SRGBColorSpace,
       depthBuffer: true,
       stencilBuffer: false,
       // Multisampling is free on this path: three resolves the samples when the
@@ -787,7 +839,6 @@ function PreviewRenderer({ stageHeight }: { stageHeight: number }) {
       // supersampled resolve.
       samples: 2,
     });
-    target.texture.colorSpace = THREE.NoColorSpace;
     // Bilinear is the whole resolve: at exactly 2x the output pixel centre
     // lands on the corner shared by four source texels and returns their mean.
     target.texture.minFilter = THREE.LinearFilter;
@@ -798,6 +849,9 @@ function PreviewRenderer({ stageHeight }: { stageHeight: number }) {
       uniforms: { source: { value: target.texture } },
       vertexShader: SUPERSAMPLE_VERTEX_SHADER,
       fragmentShader: SUPERSAMPLE_FRAGMENT_SHADER,
+      // The target already holds tone-mapped display values, so the resolve is
+      // only the filter plus the encode the renderer compiles in for the canvas.
+      toneMapped: false,
       depthTest: false,
       depthWrite: false,
     });
