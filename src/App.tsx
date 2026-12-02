@@ -11,12 +11,14 @@ import {
   onDownloadProgress,
   onInstallProgress,
   onModScanProgress,
+  onPreviewToggleSync,
   onUpdateProgress,
 } from "@/lib/api/events";
 import { useDownloadStore } from "@/store/download";
 import { useFixerStore } from "@/store/fixer";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
+import { usePreviewStore } from "@/store/preview";
 import { useSettingsStore } from "@/store/settings";
 import { useUpdaterStore } from "@/store/updater";
 
@@ -97,6 +99,30 @@ export default function App() {
 
     void onDownloadProgress((progress) => {
       useDownloadStore.getState().setProgress(progress);
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        // Browser-only preview: the Tauri event bridge is unavailable.
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Toggle watcher status: a saved value re-applied after the running game
+  // rewrote `d3dx_user.ini`, or why the watcher stopped. Global so the status
+  // survives closing and reopening the panel.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    void onPreviewToggleSync((status) => {
+      usePreviewStore.getState().setToggleSync(status);
     })
       .then((stop) => {
         if (disposed) stop();

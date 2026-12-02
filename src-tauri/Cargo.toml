@@ -64,6 +64,15 @@ minisign-verify = "0.3"
 sha2 = "0.10"
 tauri-plugin-window-state = "2.5.0"
 
+# Game-running detection for the toggle watcher. A Toolhelp process snapshot is
+# cheaper and less invasive than spawning `tasklist`, and Windows-only like the
+# app itself.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+] }
+
 [profile.release]
 codegen-units = 1
 lto = true

@@ -57,6 +57,29 @@ export interface PreviewToggleSave {
   written: string[];
   missing: string[];
   ambiguous: string[];
+  /**
+   * True when the game was running at save time. ZZMM then watches
+   * `d3dx_user.ini` and re-applies only its own keys after 3DMigoto rewrites
+   * the file, bounded so it cannot fight the game.
+   */
+  gameRunning: boolean;
+}
+
+/**
+ * One status from the backend watcher that keeps saved toggle values in
+ * `d3dx_user.ini` while the game runs. `applied` means a rewrite was repaired,
+ * `bound` means the watcher stopped after the re-application limit, `locked`
+ * means the file could not be written, and `done` means the game exited with
+ * the values in place.
+ */
+export interface PreviewToggleSync {
+  /** d3dx_user.ini (or 3DUser.ini) the watcher is looking after. */
+  file: string;
+  state: "applied" | "bound" | "locked" | "done";
+  /** How many times the watcher has re-applied the saved values. */
+  reapplications: number;
+  /** Human-readable explanation, used as the status tooltip. */
+  message: string;
 }
 
 /**
