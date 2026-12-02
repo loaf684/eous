@@ -60,7 +60,7 @@ pub struct PreviewToggle {
 
 /// A user-chosen toggle value sent from the viewer. Overrides the INI default
 /// and the saved `d3dx_user.ini` state for the lifetime of one preview build.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewToggleValue {
     /// Variable name without the `$`; compared case-insensitively.

@@ -237,18 +237,46 @@ is capped at 1024 px, so the extra source resolution could never be shown.
 
 ## Saving preview toggles
 
-`save_preview_toggles(folderName, values)` writes the chosen values into the
-loader's `d3dx_user.ini` (or `3DUser.ini`) so the game starts with the outfit
-the preview shows. Each value goes under the namespace of the INI that declares
-it — `$\mods\<folder>\<ini>\<variable> = <value>` — because the loader keys
-persisted variables by that path, not by name alone. Only variables the mod
-declares in `[Constants]` and only numeric values are written; anything else is
-reported back in `missing` rather than invented. A variable two INIs of the same
-mod both declare is reported in `ambiguous` and never written, because the
-loader's namespace would be a guess. The file keeps its own line endings (the
-loader writes CRLF) and every unrelated line, the first write keeps a
+Every toggle change is saved twice at once. The app's own record lives in
+`preview-toggles.json` in the app config folder, keyed by the mod folder (the
+`DISABLED_` prefix is dropped, so disabling and re-enabling keeps one key) and
+by the INI that declares the variable, so switching to another mod, disabling
+the folder or restarting the app cannot lose a value. The same change is written
+into the loader's `d3dx_user.ini` (or `3DUser.ini`) so the game starts on the
+variant the preview shows.
+
+Each value goes under the namespace of the INI that declares it —
+`$\mods\<folder>\<ini>\<variable> = <value>` — because the loader keys persisted
+variables by that path, not by name alone. Only variables the mod declares in
+`[Constants]` and only numeric values are written; anything else is reported
+back in `missing` rather than invented. A variable two INIs of the same mod both
+declare is reported in `ambiguous` and never written, because the loader's
+namespace would be a guess. The file keeps its own line endings (the loader
+writes CRLF) and every unrelated line, the first write keeps a
 `d3dx_user.ini.bak` beside it, and a save that changes nothing leaves the file
 untouched.
+
+Reset drops the mod's stored values and the matching keys from `d3dx_user.ini`,
+so the mod's own `[Constants]` defaults apply again in both the preview and the
+game. A stored value the mod no longer declares — a dropped toggle, or one that
+moved to another INI — is dropped from the store on the next read instead of
+being applied, so a removed control cannot resurface and a newly declared one
+starts from its own default.
+
+### Migrating existing state
+
+Before `preview-toggles.json` existed, the only persisted state was
+`d3dx_user.ini`. A mod whose values predate the change keeps working: the values
+are read from the game's file as before, and the first time the mod is opened
+they are adopted into the store, so the game rewriting its own file later cannot
+lose them.
+
+### The 3DMigoto caveat
+
+`d3dx_user.ini` is 3DMigoto's file, and the game rewrites it while it runs. A
+value saved from ZZMM can therefore be overwritten by the game until it is
+closed; the panel says so next to the toggle controls. The app's own store keeps
+the value either way, so the preview does not fall back to the default.
 
 ## Known limits
 

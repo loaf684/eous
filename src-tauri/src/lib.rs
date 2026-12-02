@@ -120,6 +120,8 @@ pub fn run() {
             ini_parser::commands::scan_hotkey_conflicts,
             mesh_loader::commands::load_mod_preview,
             mesh_loader::commands::save_preview_toggles,
+            mesh_loader::commands::get_preview_toggles,
+            mesh_loader::commands::reset_preview_toggles,
             fixer::commands::fixer_scan,
             fixer::commands::fixer_apply,
             fixer::commands::fixer_undo,
