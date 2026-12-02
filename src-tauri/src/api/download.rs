@@ -13,6 +13,7 @@ use crate::api::model::{DownloadOutcome, DownloadProgress, ModDetail, ModFile};
 use crate::error::{AppError, AppResult};
 use crate::installer::install;
 use crate::installer::model::InstallProgress;
+use crate::mods::character_map;
 use crate::mods::{actions, metadata};
 use crate::util::iso_utc_now;
 
@@ -119,7 +120,9 @@ pub async fn install_mod(
 
 /// Map GameBanana's root category to the app's grouping label.
 ///
-/// `Character Skins` keeps the leaf category (the character); `UI` and
+/// `Character Skins` resolves the leaf through the synced category mapping, so
+/// a mapped category stores the canonical roster name and an unmapped one keeps
+/// the GameBanana name (visible, never folded into `Uncategorized`). `UI` and
 /// `Bangboo Skins` are the two non-character targets and use their root names
 /// exactly as the Browse category filter displays them. Any other root returns
 /// `None` so the scanner's own name-based guess decides.
@@ -135,10 +138,15 @@ fn category_character(super_category: Option<&str>, leaf: Option<&str>) -> Optio
     }
 
     if root.eq_ignore_ascii_case("character skins") {
-        return leaf
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
+        let leaf = leaf?.trim();
+        if leaf.is_empty() {
+            return None;
+        }
+
+        // A mapped category stores its canonical roster name. An unmapped one
+        // stores GameBanana's own name, so the new character stays visible and
+        // a later roster alias can still resolve it.
+        return character_map::resolve_subcategory(leaf).character;
     }
 
     None

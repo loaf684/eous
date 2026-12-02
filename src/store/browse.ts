@@ -5,6 +5,7 @@ import { toUserMessage } from "@/lib/errors";
 import type {
   BrowseSort,
   CategoryChip,
+  CharacterMapStatus,
   ModDetail,
   ModSummary,
   NsfwFilter,
@@ -66,6 +67,10 @@ interface BrowseStore {
   categories: CategoryChip[];
   categoryError: string | null;
 
+  /** Last loaded GameBanana -> roster mapping, and the in-flight guard. */
+  characterMap: CharacterMapStatus | null;
+  characterMapLoading: boolean;
+
   rails: BrowseShelf[];
   railsLoading: boolean;
   railsError: string | null;
@@ -92,6 +97,9 @@ interface BrowseStore {
   refresh: () => void;
   loadMore: () => void;
   loadCategories: () => Promise<void>;
+  /** Load the character mapping and refresh it in the background when stale.
+   *  Never awaited by the page's first render. */
+  loadCharacterMap: (force?: boolean) => Promise<void>;
   loadDetail: (modId: number) => Promise<void>;
   /** The character `sort=trending` shelf, independent of the result feed. */
   loadRails: (force?: boolean) => Promise<void>;
@@ -181,6 +189,9 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
     categories: [],
     categoryError: null,
 
+    characterMap: null,
+    characterMapLoading: false,
+
     rails: [],
     railsLoading: false,
     railsError: null,
@@ -268,6 +279,34 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
         set({ categories, categoryError: null });
       } catch (error) {
         set({ categoryError: toUserMessage(error) });
+      }
+    },
+
+    loadCharacterMap: async (force = false) => {
+      if (get().characterMapLoading) return;
+      set({ characterMapLoading: true });
+
+      try {
+        const current = await api.gamebanana.characterMap();
+        set({ characterMap: current });
+
+        // A fresh mapping needs no network round trip; the sync command is
+        // still the only place the file is refreshed, so the throttle lives
+        // server-side too.
+        if (!force && !current.stale) return;
+
+        const synced = await api.gamebanana.syncCharacterMap(force);
+        set({ characterMap: synced });
+
+        // Browse rows carry the resolved character, so a mapping that actually
+        // changed needs one reload. A failed sync keeps the rows as they are.
+        if (synced.updated) void get().refresh();
+      } catch {
+        // Browse still works from the last good mapping. The Settings
+        // diagnostic reports a recorded sync failure; a status read failure
+        // stays quiet rather than replacing the catalog with an error.
+      } finally {
+        set({ characterMapLoading: false });
       }
     },
 

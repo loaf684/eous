@@ -3,6 +3,7 @@ import type {
   BrowsePage,
   BrowseParams,
   CategoryChip,
+  CharacterMapStatus,
   DownloadOutcome,
   ModDetail,
   UpdateCheckResult,
@@ -19,6 +20,16 @@ export const gamebananaApi = {
 
   categories(): Promise<CategoryChip[]> {
     return call<CategoryChip[]>("get_gamebanana_categories");
+  },
+
+  /** The current GameBanana -> roster mapping, without network access. */
+  characterMap(): Promise<CharacterMapStatus> {
+    return call<CharacterMapStatus>("get_character_map");
+  },
+
+  /** Refresh the mapping; `force` bypasses the once-a-day throttle. */
+  syncCharacterMap(force = false): Promise<CharacterMapStatus> {
+    return call<CharacterMapStatus>("sync_character_map", { force });
   },
 
   install(

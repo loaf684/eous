@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod asset_scope;
+pub mod character_map;
 pub mod characters;
 pub mod commands;
 pub mod loadouts;

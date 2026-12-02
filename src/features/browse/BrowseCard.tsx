@@ -30,7 +30,7 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
 
   const showImage = Boolean(mod.thumbnailUrl) && !imageFailed;
   const fresh = isFresh(mod.dateAdded);
-  const label = mod.subCategory ?? mod.category;
+  const label = mod.character ?? mod.subCategory ?? mod.category;
 
   const thumbnail = showImage ? (
     <img
@@ -104,6 +104,14 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
             {label ? (
               <span className="rounded border border-hot-500/30 bg-hot-500/[0.1] px-1.5 py-0.5 font-display uppercase tracking-[0.14em] text-hot-300">
                 {label}
+              </span>
+            ) : null}
+            {mod.characterUnmapped ? (
+              <span
+                title="New GameBanana category with no roster match yet"
+                className="rounded border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-display uppercase tracking-[0.14em] text-zinc-400"
+              >
+                unmapped
               </span>
             ) : null}
             {mod.category && mod.category !== label ? (
@@ -187,6 +195,14 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
           {label ? (
             <span className="whitespace-nowrap rounded border border-hot-500/30 bg-hot-500/[0.1] px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-hot-300">
               {label}
+            </span>
+          ) : null}
+          {mod.characterUnmapped ? (
+            <span
+              title="New GameBanana category with no roster match yet"
+              className="whitespace-nowrap rounded border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-zinc-400"
+            >
+              unmapped
             </span>
           ) : null}
           {mod.category && mod.category !== label ? (
