@@ -115,6 +115,17 @@ export interface CategoryMapping {
   /** True when the roster does not name this category, so it keeps the
    *  GameBanana name. Diagnostic only. */
   auto: boolean;
+  /** GameBanana's own portrait for this category, when it publishes one. */
+  iconUrl: string | null;
+  /** True when GameBanana files only categories under this one, so it is not a
+   *  character itself (its children are). Diagnostic only. */
+  container: boolean;
+}
+
+/** One category's GameBanana portrait, for the sidebar to draw. */
+export interface CharacterIcon {
+  character: string;
+  url: string;
 }
 
 /** Snapshot of the persisted GameBanana -> roster mapping. */
@@ -127,13 +138,20 @@ export interface CharacterMapStatus {
   fetchedAt: number | null;
   stale: boolean;
   endpoint: string;
+  /** Character categories: every subcategory, minus the containers. */
   subcategories: number;
   /** Subcategories whose category name the roster supplies. */
   roster: number;
   /** Subcategories the roster does not name. They are ordinary categories
    *  under GameBanana's own name; this is diagnostic only. */
   auto: number;
+  /** Subcategories that only hold further categories, so they are not
+   *  characters themselves. */
+  containers: number;
   autoNames: string[];
+  /** GameBanana's portrait for every category, keyed by the name it resolves
+   *  to. Empty until a sync has carried icons. */
+  icons: CharacterIcon[];
   /** Last refresh failure; the mapping itself is unchanged. */
   error: string | null;
   /** True when the last refresh replaced the mapping. */

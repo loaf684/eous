@@ -457,8 +457,17 @@ archive.
 - Normals are computed in Rust (area-weighted) because the position buffer does
   not carry usable ones.
 - DDS textures are decoded in Rust: BC1/BC2/BC3/BC4/BC5/BC6/BC7 plus
-  uncompressed RGBA/BGRA/masked layouts. Only the base mip is read; previews are
-  box-downscaled to 1024 px and sent as PNG data URLs.
+  uncompressed RGBA/BGRA/masked layouts. Only the base mip is read, and a source
+  larger than 2048 px is decoded from every second (or Nth) block first, so a
+  4K atlas costs a quarter of the decoder work for a preview that cannot show
+  the difference; the result is box-downscaled to 1024 px. Decoded previews are
+  cached for the life of the process, keyed by the file's path, length and
+  modification time, so switching a mod's in-game toggle (which rebuilds the
+  preview) or opening the same mod again re-decodes nothing.
+- Each colour map crosses the IPC bridge once: `MeshPreview.textures` holds the
+  data URL by key and every part points at it, so a mod that binds one atlas to
+  six parts sends it six times less than it used to. The viewer uploads one GPU
+  texture per key too, and releases whatever the current model no longer uses.
 - Vertex data crosses the IPC bridge as base64 little-endian buffers and is
   rehydrated into typed arrays, so a 50k-vertex mesh stays around 600 KB rather
   than megabytes of JSON numbers.
@@ -467,51 +476,38 @@ archive.
   window with the stage (Escape or the restore button docks it back), and
   automatic camera framing from the mesh bounds.
 - **Shading**: the surface pass is a viewer-owned shader, not a PBR light sum:
-  one wide, smooth key ramp (`0.54 + 0.48 * smoothstep(-0.62, 0.62, ndl)`, a
-  1.24-wide window on `normal · light`, 1.89:1 bright-to-shadow), a cool fill
-  from the right, a cool rim opposite the view, a low-contrast highlight for
-  metal trim, and per-part diffuse with alpha-tested cut-outs (hair, lace). The
-  ramp is smooth on purpose: the reference shades skin and cloth as a brightness
-  gradient with no band edge, so there is no terminator line and no flat tone
-  plateau to read as "hard". The shadow floor (0.54) keeps the shadow side only
-  slightly darker than the lit side, which is what gives skin its roundness, and
-  keeps dark cloth off black.
-  The rim and the highlight **multiply the albedo** instead of being added to
-  it. Added terms ignore what the surface is, so the old additive Fresnel glow
-  lifted every silhouette — black cloth, hair, metal trim — towards white at the
-  grazing angles where it peaked, which is the white halo the owner reported;
-  measured, it lifted up to 162 of 255 luminance levels on a single pixel and
-  more than 20 levels on 16 % of the model. Scaled by the albedo, the same rig
-  keeps a cool edge on skin and metal and leaves dark cloth dark, and the whole
-  rig's sum stays under the tone mapper's white (no model pixel reaches 250 in
-  any channel on the test mods).
-  Black leather needs one more thing, and it cannot be light: the neutral tone
-  map subtracts the darkest channel, which cancels a small fill on saturated
-  near-black material (+0.02 of linear light moved a stocking pixel by 1/255).
-  So the floor is raised *after* the curve instead — a gamma of
-  `1 - 0.18 * darkness * sky` on the mapped colour, where `darkness` is how dark
-  the albedo is and `sky` is the world-space up-facing term. It cannot clip a
-  highlight (1.0 is a fixed point), it moves a bright pixel by nothing at all,
-  and neither factor depends on the view, so it cannot bring the grazing-angle
-  halo back. Measured against the additive-fill build: boot and stocking leather
-  pixels gain 1.7x and 1.5x in standard deviation — the folds, seams and the
-  cylinder of a leg read again — while no pixel anywhere moves by 18/255 or more.
-  The rig is a three-light studio — warm key from the upper left, cool fill from
-  the right, cool rim from behind — and `NeutralToneMapping` keeps saturated
-  cloth from bleaching the way ACES does. Its three aim directions are authored
-  in camera space and rotated by the camera's orientation once per frame (three
-  quaternion rotations, no allocation), so the lit side follows the orbit the
-  way the game lights the character relative to the view; pinned to the world,
-  the visible half fell into shadow and the shading read as baked.
+  the mod's own texel (after the mod's recolour pass, below) multiplied by one
+  ambient term and one soft key, `ambient + key * smoothstep(-0.35, 0.75, ndl)`
+  with ambient `0.5` and key `0.5`. The two sum to exactly 1 on a surface facing
+  the light, so a lit texel is reproduced unchanged and only the shadow side is
+  a fraction of it: the preview shows the colour the mod means, from black
+  leather to pale skin, with no exposure or tone curve of its own and therefore
+  no darkening or bleaching the mod did not ask for. The key is aimed from the
+  viewer's upper left and rotated by the camera's orientation once per frame
+  (one quaternion rotation, no allocation), so the lit side follows the orbit
+  the way the game lights the character relative to the view; pinned to the
+  world, the visible half fell into shadow and the shading read as baked.
+  There is no cel ramp, no rim, no highlight and no per-texel "shadow lift":
+  each of those moved the authored colour (the rim and the lift had to be
+  gated and measured against each other to stop halos and flat black), and the
+  owner asked for the mod's own render instead of the viewer's.
   There is no ground plane and no shadow map, so the preview casts **no**
-  shadow at all: what reads as a shadow is the ramp's shadow on the surface
-  plus the ink shell, and both follow the view with the rig.
+  shadow at all: what reads as a shadow is the ramp above plus the ink shell,
+  and both follow the view with the light.
   Normals flip on back faces because mod meshes are not consistently wound.
-  - View modes on the renderer: **In-Game** (the shaded look), **3D Diffuse**
-    (unlit albedo, no ink — for checking what the mod ships), **Outline** (the
-    flat pass with ink), **Wire** (triangle edges). The panel's existing Outline
-    and Wire switches drive In-Game/Outline/Wire today, and a `mode` prop
-    overrides them when the picker lands.
+  - **The mod's own recolour**: a Modding Studio mod ships a compute shader
+    (`StudioSliders/recolor.hlsl`) that it runs over a diffuse before the game
+    shades it, driven by `$ms_color_<id>_*` constants and one
+    `run = CommandListMSColor_<id>` per recoloured object. The loader records the
+    id per draw range (the same range split that already tracks the colour map),
+    turns the constants into a spec, and the viewer applies the same transform to
+    the sampled texel — including the mod's own gate, so a pass with `strength 0`
+    or the untouched reset triple is left off. Without it a mod whose atlas is
+    red but whose pass paints it black (`Eldreda Sunbringer Black Dress`) showed
+    the raw red texture in the preview and black in game.
+  - The Outline switch inks the shaded pass (a back-face shell); the Wire switch
+    draws the same shaded material as triangle edges. There is no separate
+    unlit/diffuse mode: the shaded pass already is the mod's own colour.
   - Ink is a back-face shell pushed in clip space, so its thickness is a
     constant number of CSS pixels at any zoom or window size; cut-out parts drop
     the shell over transparent texels so hair cards are not traced.
@@ -539,11 +535,15 @@ archive.
   a direct override of a derived guard wins); only names the mod gates on and
   numeric values are accepted. Each change rebuilds the preview, keeping the
   last mesh visible until the new one lands and pruning hidden parts that the
-  new mesh no longer contains. The chosen values are persisted per mod — keyed
-  by the mod folder and the INI that declares each variable, in
-  `preview-toggles.json` in the app config folder — and written to the loader's
-  `d3dx_user.ini` at the same time, so switching to another mod, disabling the
-  folder, or restarting does not drop back to the INI default.
+  new mesh no longer contains. A change is **staged**: the preview shows it and
+  the game keeps loading the saved values, so a variant can be tried on without
+  touching `d3dx_user.ini`. **Save** writes the staged values to the loader's
+  `d3dx_user.ini` and to the app's own store
+  (`preview-toggles.json` in the app config folder, keyed by the mod folder and
+  the INI that declares each variable); **Reset** drops both so the mod's own
+  `[Constants]` defaults apply again. The panel marks staged values the game
+  does not have yet ("Not saved", an amber badge on the stage) and disables Save
+  while nothing differs.
 - **Applying a toggle while the game runs**: 3DMigoto restores every
   `global persist $var` from `d3dx_user.ini` at start and writes the file back
   from its in-memory values on exit and on F10 (`config_reload`), so a value

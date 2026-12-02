@@ -6,8 +6,10 @@
 
 pub mod dds;
 
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -22,10 +24,10 @@ const PREVIEW_MAX_SIDE: usize = 1024;
 /// Sources above this are decoded from a sampled block grid instead of the whole
 /// base mip. The pure-Rust decoders cost roughly a minute per 8192x8192 BC7
 /// atlas, and some installed mods ship three of them, which makes the preview
-/// look hung. Keeping every second block at this size still leaves the box
-/// filter below averaging real pixels, and a 1024 px thumbnail cannot show the
-/// rest.
-const MAX_DECODE_SIDE: usize = 4096;
+/// look hung. Two times the preview side keeps the box filter below averaging
+/// real decoded pixels, so a 1024 px thumbnail shows everything the viewer can
+/// resolve while the decoder touches a quarter of a 4K atlas's blocks.
+const MAX_DECODE_SIDE: usize = 2 * PREVIEW_MAX_SIDE;
 
 #[derive(Debug, Clone)]
 pub struct DecodedTexture {
@@ -373,6 +375,10 @@ fn encode_png(width: usize, height: usize, rgba: &[u8]) -> AppResult<Vec<u8>> {
 /// the game does.
 #[derive(Debug, Clone)]
 pub struct PreviewTexture {
+    /// Identity of the decoded pixels: file name, source path, byte length and
+    /// modification time. The loader cache below and the viewer's GPU-texture
+    /// cache are both keyed by it, so one file is decoded and uploaded once.
+    pub key: String,
     /// `data:image/png;base64,...`, ready for three.js.
     pub data_url: String,
     /// True when any pixel is meaningfully transparent. Cutout hair, leaves and
@@ -381,14 +387,77 @@ pub struct PreviewTexture {
     pub has_alpha: bool,
 }
 
+/// Decoded previews, kept for the life of the process.
+///
+/// Switching a mod's in-game toggle rebuilds the preview and rebinds the same
+/// atlases, and a 4096x2048 BC7 decode costs tens of megabytes and a visible
+/// pause, so a rebuild must not decode anything it already decoded. Bounded by
+/// the total size of the encoded previews, evicting the oldest first.
+static CACHE: LazyLock<Mutex<DecodeCache>> = LazyLock::new(|| Mutex::new(DecodeCache::default()));
+
+const CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+#[derive(Default)]
+struct DecodeCache {
+    entries: HashMap<String, Arc<PreviewTexture>>,
+    /// Keys in insertion order, oldest first.
+    order: VecDeque<String>,
+    bytes: usize,
+}
+
+impl DecodeCache {
+    fn insert(&mut self, texture: Arc<PreviewTexture>) {
+        self.bytes += texture.data_url.len();
+        self.order.push_back(texture.key.clone());
+        self.entries.insert(texture.key.clone(), texture);
+
+        while self.bytes > CACHE_MAX_BYTES && self.order.len() > 1 {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(dropped) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(dropped.data_url.len());
+            }
+        }
+    }
+}
+
+/// A file's identity: its name, the whole path, its length and its modification
+/// time. A rewritten or replaced texture gets a new key, so a stale decode can
+/// never be served to the viewer.
+fn cache_key(path: &Path, metadata: &fs::Metadata) -> String {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path.to_string_lossy().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    format!("{name}@{hash:x}-{}-{modified:x}", metadata.len())
+}
+
 /// True when the RGBA buffer has at least one partially transparent pixel.
 /// Fully-opaque textures (alpha 255 everywhere) stay in the opaque render pass.
 fn uses_alpha(rgba: &[u8]) -> bool {
     rgba.chunks_exact(4).any(|pixel| pixel[3] < 245)
 }
 
-/// Decode a DDS file to a preview texture, keeping the alpha usage flag.
-pub fn load_preview_texture(path: &Path) -> AppResult<PreviewTexture> {
+/// Decode a DDS file to a preview texture, keeping the alpha usage flag. The
+/// result is cached for the life of the process (see [`CACHE`]), so a rebuild,
+/// another part binding the same atlas, or another mod shipping the same file
+/// decodes nothing twice.
+pub fn load_preview_texture(path: &Path) -> AppResult<Arc<PreviewTexture>> {
     let metadata = fs::metadata(path)
         .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
 
@@ -400,9 +469,20 @@ pub fn load_preview_texture(path: &Path) -> AppResult<PreviewTexture> {
         )));
     }
 
+    let key = cache_key(path, &metadata);
+    {
+        let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.entries.get(&key) {
+            return Ok(cached.clone());
+        }
+    }
+
     let bytes = fs::read(path)
         .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
     let decoded = decode_dds_capped(&bytes, MAX_DECODE_SIDE)?;
+    // The file bytes are read only to decode; releasing them before the box
+    // filter keeps the peak of a 4K atlas to the decoded pixels alone.
+    drop(bytes);
     if decoded.stride > 1 {
         // Say so in the log: a subsampled atlas explains a softer preview than
         // the file itself would give, without pretending the file was broken.
@@ -410,7 +490,7 @@ pub fn load_preview_texture(path: &Path) -> AppResult<PreviewTexture> {
             "{}: decoded every {}th block for the preview ({})",
             path.display(),
             decoded.stride,
-            "source above the 4096 px decode cap"
+            "source above the decode cap"
         );
     }
     let (width, height, rgba) = downscale(
@@ -422,10 +502,18 @@ pub fn load_preview_texture(path: &Path) -> AppResult<PreviewTexture> {
     let has_alpha = uses_alpha(&rgba);
     let png = encode_png(width, height, &rgba)?;
 
-    Ok(PreviewTexture {
+    let texture = Arc::new(PreviewTexture {
+        key,
         data_url: format!("data:image/png;base64,{}", STANDARD.encode(png)),
         has_alpha,
-    })
+    });
+
+    CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(texture.clone());
+
+    Ok(texture)
 }
 
 #[cfg(test)]

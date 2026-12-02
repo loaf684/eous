@@ -13,14 +13,23 @@
 //! Settings diagnostic surface, and drives the whole-token, roster-loses-never
 //! matching in [`super::characters`].
 //!
+//! Some subcategories hold further subcategories rather than mods of their own
+//! (GameBanana files Eldreda, Lindverne and Dracaene under `Sunbringer`). Those
+//! are stored as *containers*: the characters are the children, so the sidebar
+//! never grows a category that is really a folder, and the container itself
+//! stays resolvable for a mod filed straight on it.
+//!
+//! Every category carries GameBanana's own icon URL, which is what lets the
+//! sidebar draw a character added upstream without a new release of the app.
+//!
 //! The bundled baseline (generated from a live fetch, see
 //! `assets/character-map.baseline.json`) is the offline fallback and carries the
-//! auto entries too, so a machine that has never synced groups them identically.
-//! A sync never destroys a good mapping: fetch errors, unknown payload shapes and
-//! empty responses leave the current entries in place and only record a
-//! diagnostic.
+//! auto entries and icons too, so a machine that has never synced groups them
+//! identically. A sync never destroys a good mapping: fetch errors, unknown
+//! payload shapes and empty responses leave the current entries in place and
+//! only record a diagnostic.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
@@ -42,7 +51,17 @@ pub const MAP_FILE: &str = "character-map.json";
 
 /// Bumped whenever the persisted shape changes; an older file is replaced by the
 /// bundled baseline instead of being misread.
-pub const MAP_VERSION: u32 = 2;
+///
+/// 3: every category carries GameBanana's own icon, and a category that only
+/// holds character categories (GameBanana's `Sunbringer` holds Eldreda,
+/// Lindverne and Dracaene) is kept as a container row rather than as a
+/// character of its own.
+pub const MAP_VERSION: u32 = 3;
+
+/// How many container categories one refresh will ask for children. Today the
+/// ZZZ tree has two or three; the bound keeps a pathological category tree from
+/// turning a background refresh into a crawl of the public API.
+const MAX_CONTAINER_FETCHES: usize = 12;
 
 /// How long a mapping is trusted before a background refresh is attempted.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -58,13 +77,17 @@ fn endpoint(category_id: u64) -> String {
 // ---------------------------------------------------------------------------
 
 /// One child of the Character Skins category. The endpoint returns a bare JSON
-/// array; `_sUrl` carries the category id (`.../mods/cats/30309`).
+/// array; `_sUrl` carries the category id (`.../mods/cats/30309`) and
+/// `_sIconUrl` the portrait GameBanana draws for it, which is the icon the
+/// sidebar shows for a character the bundled roster does not have yet.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawSubCategory {
     #[serde(rename = "_sName", default)]
     pub name: String,
     #[serde(rename = "_sUrl", default)]
     pub url: Option<String>,
+    #[serde(rename = "_sIconUrl", default)]
+    pub icon_url: Option<String>,
 }
 
 fn category_id_from_url(url: Option<&str>) -> Option<u64> {
@@ -92,6 +115,19 @@ pub struct CategoryMapping {
     /// GameBanana name.
     #[serde(default)]
     pub auto: bool,
+    /// GameBanana's own portrait for this category
+    /// (`https://images.gamebanana.com/img/ico/ModCategory/*.png`). The sidebar
+    /// prefers it over the letter placeholder for a character the bundled
+    /// roster does not have, so a category added upstream needs no app update.
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    /// True when GameBanana files only *categories* under this one: it holds the
+    /// real characters (`Sunbringer` holds Eldreda, Lindverne and Dracaene), so
+    /// it is not a character itself and never joins the sidebar's own list. It
+    /// is still resolvable - a mod filed on the container keeps the container's
+    /// name - and its icon is kept for exactly those mods.
+    #[serde(default)]
+    pub container: bool,
 }
 
 /// Versioned on-disk mapping. `error` is in-memory only (a failed refresh is not
@@ -146,6 +182,17 @@ impl ResolvedCharacter {
     }
 }
 
+/// One category's GameBanana portrait, so the sidebar can draw a character the
+/// bundled roster has no image for without an app update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterIcon {
+    /// The category a mod is filed under: a roster name, a GameBanana name, or a
+    /// container's own name.
+    pub character: String,
+    pub url: String,
+}
+
 /// Serialized snapshot for the Settings diagnostic surface.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,13 +203,20 @@ pub struct CharacterMapStatus {
     pub fetched_at: Option<i64>,
     pub stale: bool,
     pub endpoint: String,
+    /// Character categories: every subcategory, minus the containers.
     pub subcategories: u32,
     /// Subcategories whose category name the roster supplies.
     pub roster: u32,
     /// Subcategories the roster does not name. They are first-class categories
     /// all the same; this is diagnostic only.
     pub auto: u32,
+    /// Subcategories that only hold further categories, so they are not
+    /// characters themselves.
+    pub containers: u32,
     pub auto_names: Vec<String>,
+    /// GameBanana's portrait for every category, keyed by the name it resolves
+    /// to. Empty until a sync has carried icons.
+    pub icons: Vec<CharacterIcon>,
     pub error: Option<String>,
     /// True when the last refresh replaced the mapping.
     pub updated: bool,
@@ -189,42 +243,42 @@ impl CharacterMap {
         }
     }
 
-    /// Build a map from one API response. Every subcategory becomes a real
-    /// category: the roster name when the roster has one, GameBanana's own name
-    /// (auto-registered) otherwise. Returns `Err` when the payload has no usable
-    /// categories (an API shape change or a temporary outage serialized as
-    /// `[]`), so callers keep the previous mapping.
+    /// Build a map from one API response plus the children of the categories
+    /// that hold further categories.
+    ///
+    /// Every character category becomes a real category: the roster name when
+    /// the roster has one, GameBanana's own name (auto-registered) otherwise. A
+    /// category whose children are themselves categories is stored as a
+    /// *container* instead of as a character, and its children take its place:
+    /// GameBanana's `Sunbringer` is the folder for Eldreda, Lindverne and
+    /// Dracaene, so those three are the characters, not a fourth `Sunbringer`.
+    /// Returns `Err` when the payload has no usable categories (an API shape
+    /// change or a temporary outage serialized as `[]`), so callers keep the
+    /// previous mapping.
     pub fn build(
         category_id: u64,
         raw: &[RawSubCategory],
+        children: &HashMap<u64, Vec<RawSubCategory>>,
         fetched_at: i64,
     ) -> Result<Self, String> {
         let mut entries = Vec::with_capacity(raw.len());
         let mut seen = HashSet::new();
 
         for item in raw {
-            let name = item.name.trim();
-            if name.is_empty() {
-                continue;
+            let id = category_id_from_url(item.url.as_deref()).unwrap_or(0);
+            let nested = children.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+
+            if nested.iter().any(|child| !child.name.trim().is_empty()) {
+                push_mapping(&mut entries, &mut seen, item, true);
+                for child in nested {
+                    push_mapping(&mut entries, &mut seen, child, false);
+                }
+            } else {
+                push_mapping(&mut entries, &mut seen, item, false);
             }
-
-            // Two GameBanana names that differ only by case or punctuation are
-            // one category.
-            if !seen.insert(category_key(name)) {
-                continue;
-            }
-
-            let roster = characters::category_character(name);
-
-            entries.push(CategoryMapping {
-                id: category_id_from_url(item.url.as_deref()).unwrap_or(0),
-                game_banana_name: name.to_string(),
-                character: roster.map(str::to_string).unwrap_or_else(|| name.to_string()),
-                auto: roster.is_none(),
-            });
         }
 
-        if entries.is_empty() {
+        if entries.iter().all(|entry| entry.container) {
             return Err("GameBanana returned no character subcategories.".to_string());
         }
 
@@ -296,11 +350,26 @@ impl CharacterMap {
     }
 
     /// The categories the roster does not name, under their GameBanana spelling.
+    /// Containers are not categories of their own, so they stay out.
     pub fn auto_names(&self) -> Vec<String> {
         self.entries
             .iter()
-            .filter(|entry| entry.auto)
+            .filter(|entry| entry.auto && !entry.container)
             .map(|entry| entry.character.clone())
+            .collect()
+    }
+
+    /// GameBanana's portrait for every category it publishes one for, containers
+    /// included: a mod filed straight on a container still gets its icon.
+    pub fn icons(&self) -> Vec<CharacterIcon> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                entry.icon_url.as_ref().map(|url| CharacterIcon {
+                    character: entry.character.clone(),
+                    url: url.clone(),
+                })
+            })
             .collect()
     }
 
@@ -312,6 +381,8 @@ impl CharacterMap {
     pub fn status(&self, updated: bool) -> CharacterMapStatus {
         let auto_names = self.auto_names();
         let auto = auto_names.len() as u32;
+        let containers = self.entries.iter().filter(|entry| entry.container).count() as u32;
+        let subcategories = (self.entries.len() as u32).saturating_sub(containers);
 
         CharacterMapStatus {
             version: self.version,
@@ -320,14 +391,48 @@ impl CharacterMap {
             fetched_at: self.fetched_at,
             stale: is_stale(self),
             endpoint: endpoint(self.category_id),
-            subcategories: self.entries.len() as u32,
-            roster: (self.entries.len() as u32).saturating_sub(auto),
+            subcategories,
+            roster: subcategories.saturating_sub(auto),
             auto,
+            containers,
             auto_names,
+            icons: self.icons(),
             error: self.error.clone(),
             updated,
         }
     }
+}
+
+/// One API category as a mapping row, deduplicated by name. `container` marks a
+/// category that only holds further categories.
+fn push_mapping(
+    entries: &mut Vec<CategoryMapping>,
+    seen: &mut HashSet<String>,
+    item: &RawSubCategory,
+    container: bool,
+) {
+    let name = item.name.trim();
+    // Two GameBanana names that differ only by case or punctuation are one
+    // category.
+    if name.is_empty() || !seen.insert(category_key(name)) {
+        return;
+    }
+
+    let roster = characters::category_character(name);
+
+    entries.push(CategoryMapping {
+        id: category_id_from_url(item.url.as_deref()).unwrap_or(0),
+        game_banana_name: name.to_string(),
+        character: roster.map(str::to_string).unwrap_or_else(|| name.to_string()),
+        auto: roster.is_none(),
+        icon_url: item
+            .icon_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string),
+        container,
+    });
 }
 
 /// Fold a GameBanana subcategory name to its identity: lowercase, punctuation
@@ -475,6 +580,42 @@ pub async fn fetch_live() -> AppResult<Vec<RawSubCategory>> {
     fetch_subcategories().await
 }
 
+/// The categories a refresh should ask for children: the ones the roster does
+/// not name. A roster character is a leaf in GameBanana's ZZZ tree, so this is
+/// the two or three crossover or brand-new categories, not the whole list.
+fn container_candidates(categories: &[RawSubCategory]) -> Vec<u64> {
+    categories
+        .iter()
+        .filter(|category| {
+            let name = category.name.trim();
+            !name.is_empty() && characters::category_character(name).is_none()
+        })
+        .filter_map(|category| category_id_from_url(category.url.as_deref()))
+        .take(MAX_CONTAINER_FETCHES)
+        .collect()
+}
+
+/// Fetch the children of [`container_candidates`]. A category that cannot be
+/// read simply has none: the parent then stays a category of its own, exactly
+/// as it was before this level existed, and the next refresh can try again.
+async fn fetch_container_children(ids: Vec<u64>) -> HashMap<u64, Vec<RawSubCategory>> {
+    let mut children = HashMap::new();
+
+    for id in ids {
+        match get_json::<Vec<RawSubCategory>>(&endpoint(id)).await {
+            Ok(nested) if !nested.is_empty() => {
+                children.insert(id, nested);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                log::debug!("No subcategories under GameBanana category {id}: {error}");
+            }
+        }
+    }
+
+    children
+}
+
 /// Refresh the mapping from GameBanana, at most once per [`REFRESH_INTERVAL`]
 /// unless `force` is set.
 ///
@@ -490,35 +631,44 @@ pub async fn refresh(config_dir: &Path, force: bool) -> CharacterMapStatus {
         return current.status(false);
     }
 
-    refresh_with(config_dir, fetch_live).await
+    refresh_with(config_dir, fetch_live, fetch_container_children).await
 }
 
-/// [`refresh`] with an injectable fetch, so tests can exercise the failure path
-/// without touching the network.
-async fn refresh_with<F, Fut>(config_dir: &Path, fetch: F) -> CharacterMapStatus
+/// [`refresh`] with injectable fetches, so tests can exercise the failure and
+/// container paths without touching the network.
+async fn refresh_with<F, Fut, C, CFut>(
+    config_dir: &Path,
+    fetch: F,
+    fetch_children: C,
+) -> CharacterMapStatus
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = AppResult<Vec<RawSubCategory>>>,
+    C: FnOnce(Vec<u64>) -> CFut,
+    CFut: Future<Output = HashMap<u64, Vec<RawSubCategory>>>,
 {
     let current = snapshot();
 
     match fetch().await {
-        Ok(raw) => match CharacterMap::build(SKINS_CATEGORY_ID, &raw, now_secs()) {
-            Ok(mut next) => {
-                next.merge_previous(&current);
-                save(config_dir, &next);
-                publish(&next);
-                next.status(true)
+        Ok(raw) => {
+            let children = fetch_children(container_candidates(&raw)).await;
+            match CharacterMap::build(SKINS_CATEGORY_ID, &raw, &children, now_secs()) {
+                Ok(mut next) => {
+                    next.merge_previous(&current);
+                    save(config_dir, &next);
+                    publish(&next);
+                    next.status(true)
+                }
+                Err(message) => {
+                    // Unknown shape: keep the last good entries and say why the
+                    // refresh was skipped.
+                    let mut failed = current;
+                    failed.apply_failure(message);
+                    publish(&failed);
+                    failed.status(false)
+                }
             }
-            Err(message) => {
-                // Unknown shape: keep the last good entries and say why the
-                // refresh was skipped.
-                let mut failed = current;
-                failed.apply_failure(message);
-                publish(&failed);
-                failed.status(false)
-            }
-        },
+        }
         Err(error) => {
             log::warn!("Character map refresh failed, keeping the previous mapping: {error}");
             let mut failed = current;
@@ -546,7 +696,7 @@ mod tests {
     }
 
     fn fixture_map() -> CharacterMap {
-        CharacterMap::build(SKINS_CATEGORY_ID, &raw(FIXTURE), 1_700_000_000).expect("fixture map")
+        CharacterMap::build(SKINS_CATEGORY_ID, &raw(FIXTURE), &HashMap::new(), 1_700_000_000).expect("fixture map")
     }
 
     #[test]
@@ -596,6 +746,80 @@ mod tests {
     }
 
     #[test]
+    fn a_container_category_yields_its_children_as_the_characters() {
+        // GameBanana's `Sunbringer` holds the three characters rather than being
+        // one, so the map has to offer them - with their own icons - and not a
+        // fourth `Sunbringer` category.
+        let root = r#"[
+            {"_sName": "Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52084",
+             "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/sunbringer.png"}
+        ]"#;
+        let mut nested = HashMap::new();
+        nested.insert(
+            52084,
+            raw(r#"[
+                {"_sName": "Eldreda Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52085",
+                 "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/eldreda.png"},
+                {"_sName": "Lindverne Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52086",
+                 "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/lindverne.png"},
+                {"_sName": "Dracaene Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52087"}
+            ]"#),
+        );
+
+        let map =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(root), &nested, 1_700_000_000).expect("map");
+        let status = map.status(false);
+
+        assert_eq!(status.subcategories, 3);
+        assert_eq!(status.roster, 0);
+        assert_eq!(status.auto, 3);
+        assert_eq!(status.containers, 1);
+        assert_eq!(
+            status.auto_names,
+            vec![
+                "Dracaene Sunbringer".to_string(),
+                "Eldreda Sunbringer".to_string(),
+                "Lindverne Sunbringer".to_string(),
+            ]
+        );
+
+        // The children are the categories, with the ids their mods carry.
+        assert_eq!(
+            map.entry("Eldreda Sunbringer").map(|entry| entry.id),
+            Some(52085)
+        );
+        // The container stays resolvable - a mod filed on it keeps its name - but
+        // is not one of the categories the app registers.
+        assert_eq!(
+            map.entry("Sunbringer").map(|entry| entry.container),
+            Some(true)
+        );
+        assert_eq!(
+            map.resolve("Sunbringer").character.as_deref(),
+            Some("Sunbringer")
+        );
+
+        // GameBanana's portraits reach the app, the container's included.
+        let icon = |character: &str| {
+            status
+                .icons
+                .iter()
+                .find(|icon| icon.character == character)
+                .map(|icon| icon.url.as_str())
+        };
+        assert_eq!(
+            icon("Eldreda Sunbringer"),
+            Some("https://images.gamebanana.com/img/ico/ModCategory/eldreda.png")
+        );
+        assert_eq!(
+            icon("Sunbringer"),
+            Some("https://images.gamebanana.com/img/ico/ModCategory/sunbringer.png")
+        );
+        // A category GameBanana publishes no icon for falls back to the letter.
+        assert_eq!(icon("Dracaene Sunbringer"), None);
+    }
+
+    #[test]
     fn case_and_punctuation_variants_are_one_entry() {
         let variants = r#"[
             {"_sName": "Nova Quill", "_sUrl": "https://gamebanana.com/mods/cats/99999"},
@@ -605,7 +829,7 @@ mod tests {
         ]"#;
 
         let map =
-            CharacterMap::build(SKINS_CATEGORY_ID, &raw(variants), 1_700_000_000).expect("map");
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(variants), &HashMap::new(), 1_700_000_000).expect("map");
 
         assert_eq!(map.entries.len(), 2);
         assert_eq!(
@@ -629,7 +853,7 @@ mod tests {
         // The next sync re-evaluates every GameBanana name against the current
         // roster, so a name the roster gained stops being auto.
         let mut second =
-            CharacterMap::build(SKINS_CATEGORY_ID, &raw(FIXTURE), 1_700_100_000).expect("second");
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(FIXTURE), &HashMap::new(), 1_700_100_000).expect("second");
         let nova = second
             .entries
             .iter_mut()
@@ -655,7 +879,7 @@ mod tests {
             {"_sName": "Nova Quill Reborn", "_sUrl": "https://gamebanana.com/mods/cats/99999"}
         ]"#;
         let mut merged =
-            CharacterMap::build(SKINS_CATEGORY_ID, &raw(renamed), 1_700_100_000).expect("renamed");
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(renamed), &HashMap::new(), 1_700_100_000).expect("renamed");
         merged.merge_previous(&first);
 
         assert_eq!(
@@ -696,11 +920,15 @@ mod tests {
         save(&config, &base);
         publish(&base);
 
-        let status = tauri::async_runtime::block_on(refresh_with(&config, || async {
-            Err(AppError::GameBanana(
-                "offline: could not reach gamebanana.com".to_string(),
-            ))
-        }));
+        let status = tauri::async_runtime::block_on(refresh_with(
+            &config,
+            || async {
+                Err(AppError::GameBanana(
+                    "offline: could not reach gamebanana.com".to_string(),
+                ))
+            },
+            |_| async { HashMap::new() },
+        ));
 
         assert_eq!(
             status.error.as_deref(),
@@ -711,6 +939,7 @@ mod tests {
         let reloaded = CharacterMap::build(
             SKINS_CATEGORY_ID,
             &raw(FIXTURE),
+            &HashMap::new(),
             1_700_000_000,
         )
         .expect("fixture map");
@@ -722,13 +951,14 @@ mod tests {
 
     #[test]
     fn empty_or_unknown_payloads_are_rejected() {
-        assert!(CharacterMap::build(SKINS_CATEGORY_ID, &[], 0).is_err());
+        assert!(CharacterMap::build(SKINS_CATEGORY_ID, &[], &HashMap::new(), 0).is_err());
         assert!(CharacterMap::build(
             SKINS_CATEGORY_ID,
             &[RawSubCategory {
                 name: "  ".to_string(),
                 ..RawSubCategory::default()
             }],
+            &HashMap::new(),
             0
         )
         .is_err());
@@ -737,21 +967,26 @@ mod tests {
     #[test]
     fn bundled_baseline_covers_every_live_roster_category() {
         // Generated from https://gamebanana.com/apiv11/ModCategory/30305/SubCategories
-        // on 2026-12-02: 67 subcategories, 64 named by the roster, 3
-        // auto-registered under their GameBanana names.
+        // and the children of every category the roster does not name, on
+        // 2026-12-03: 70 categories, 64 named by the roster, 5 auto-registered
+        // under their GameBanana names, and `Sunbringer` kept as the container
+        // of Eldreda, Lindverne and Dracaene.
         let baseline = CharacterMap::baseline();
         let status = baseline.status(false);
 
         assert_eq!(status.category_id, SKINS_CATEGORY_ID);
-        assert_eq!(status.subcategories, 67);
+        assert_eq!(status.subcategories, 69);
         assert_eq!(status.roster, 64);
-        assert_eq!(status.auto, 3);
+        assert_eq!(status.auto, 5);
+        assert_eq!(status.containers, 1);
         assert_eq!(
             status.auto_names,
             vec![
+                "Dracaene Sunbringer".to_string(),
+                "Eldreda Sunbringer".to_string(),
                 "Kafka".to_string(),
+                "Lindverne Sunbringer".to_string(),
                 "Robin".to_string(),
-                "Sunbringer".to_string()
             ]
         );
         assert_eq!(
@@ -762,6 +997,28 @@ mod tests {
         let kafka = baseline.resolve("Kafka");
         assert_eq!(kafka.character.as_deref(), Some("Kafka"));
         assert!(kafka.auto);
+        // The brand-new Sunbringer characters come from the live tree with their
+        // own GameBanana portraits, so a machine that has never synced draws them
+        // without waiting for a release.
+        for character in [
+            "Eldreda Sunbringer",
+            "Lindverne Sunbringer",
+            "Dracaene Sunbringer",
+        ] {
+            assert_eq!(
+                baseline.resolve(character).character.as_deref(),
+                Some(character)
+            );
+            assert!(
+                status
+                    .icons
+                    .iter()
+                    .any(|icon| icon.character == character && !icon.url.is_empty()),
+                "{character} has no GameBanana icon in the baseline"
+            );
+        }
+        // The container is not a character of its own.
+        assert!(!status.auto_names.iter().any(|name| name == "Sunbringer"));
     }
 
     #[test]
@@ -781,7 +1038,11 @@ mod tests {
     #[ignore = "network: regenerates assets/character-map.baseline.json"]
     fn regenerate_baseline_from_live_api() {
         let raw = tauri::async_runtime::block_on(fetch_live()).expect("live GameBanana fetch");
-        let mut map = CharacterMap::build(SKINS_CATEGORY_ID, &raw, now_secs()).expect("live map");
+        let children = tauri::async_runtime::block_on(fetch_container_children(container_candidates(
+            &raw,
+        )));
+        let mut map =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw, &children, now_secs()).expect("live map");
         // The bundled copy is a fallback, not a fresh sync: no timestamp, so a
         // machine that has never synced refreshes on first launch.
         map.fetched_at = None;

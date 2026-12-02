@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { characterIcon } from "@/lib/characterIcons";
+import { characterIcon, characterIconFrom } from "@/lib/characterIcons";
 import { cn } from "@/lib/cn";
+import { useBrowseStore } from "@/store/browse";
 
 interface CharacterAvatarProps {
   character: string;
@@ -11,7 +12,11 @@ interface CharacterAvatarProps {
   className?: string;
 }
 
-/** Circular character portrait; falls back to the name's initial. */
+/**
+ * Circular character portrait. The bundled roster image comes first; a character
+ * only GameBanana knows (a category added after this build) uses the portrait
+ * from the daily category sync; with neither, the name's initial.
+ */
 export function CharacterAvatar({
   character,
   active = false,
@@ -19,14 +24,18 @@ export function CharacterAvatar({
   className,
 }: CharacterAvatarProps) {
   const [failed, setFailed] = useState(false);
+  const categoryIcons = useBrowseStore((state) => state.characterMap?.icons);
 
   useEffect(() => {
     setFailed(false);
   }, [character]);
 
   const src = useMemo(
-    () => (failed ? null : characterIcon(character)),
-    [character, failed],
+    () =>
+      failed
+        ? null
+        : characterIcon(character) ?? characterIconFrom(categoryIcons, character),
+    [character, categoryIcons, failed],
   );
 
   return (

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
@@ -15,20 +17,45 @@ pub struct MeshPart {
     pub uvs: String,
     /// base64 of little-endian u32 indices.
     pub indices: String,
-    /// `data:image/png;base64,...` for the matched DDS, when one decoded.
+    /// Key into [`MeshPreview::textures`] for the matched DDS, when one decoded.
+    /// Parts that bind one file share its entry instead of carrying a copy of
+    /// the image each.
     pub texture: Option<String>,
-    /// `data:image/png;base64,...` for the baked LightMap matched to this part,
-    /// if one decoded. In game the map is a `this =` texture replacement, not a
-    /// draw binding, so the loader finds it beside the diffuse instead. The
-    /// viewer uses it as an ambient-occlusion term.
-    pub light_map: Option<String>,
-    /// `data:image/png;base64,...` for the MaterialMap matched to this part, if
-    /// one decoded. The viewer reads its channels as surface response masks.
-    pub material_map: Option<String>,
-    /// True when the matched texture carries a non-opaque alpha channel. The
-    /// viewer turns this into an alpha test so cutout hair/cloth renders the
-    /// way the game's masked shader draws it instead of as opaque cards.
+    /// The Modding Studio recolour pass this part's colour map goes through in
+    /// game, when it runs one. `None` means the mod shows the texel it ships.
+    pub recolor: Option<RecolorSpec>,
+}
+
+/// One decoded texture a part points at, shared by every part that binds it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTexture {
+    /// `data:image/png;base64,...`, ready for three.js.
+    pub url: String,
+    /// True when the texture has a non-opaque alpha channel (cutout
+    /// hair/cloth). The viewer turns this into an alpha test so those cards
+    /// render the way the game's masked shader draws them.
     pub has_alpha: bool,
+}
+
+/// One Modding Studio recolour pass (`StudioSliders/recolor.hlsl`), read from
+/// the `$ms_color_<id>_*` constants the tool writes. The mod runs it over a
+/// texture before the game shades it, so the preview applies the same transform
+/// and shows the colour the mod is meant to have rather than the raw file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecolorSpec {
+    /// 0 hue/saturation/lightness, 1 luminance × tint, 2 shadow→tint→highlight.
+    pub mode: f32,
+    pub hue: f32,
+    pub saturation: f32,
+    pub lightness: f32,
+    /// Blend between the source texel and the transformed one.
+    pub strength: f32,
+    pub contrast: f32,
+    /// Ramp ends the shadow/highlight modes interpolate between.
+    pub shadow: [f32; 3],
+    pub highlight: [f32; 3],
 }
 
 /// One mod toggle the preview can change: a `[Key*]`-bound `$variable` that
@@ -65,6 +92,9 @@ pub struct PreviewToggleValue {
 pub struct MeshPreview {
     pub mod_folder: String,
     pub parts: Vec<MeshPart>,
+    /// Every decoded texture the parts point at, keyed by [`MeshPart::texture`].
+    /// One entry per file, however many parts bind it.
+    pub textures: BTreeMap<String, PreviewTexture>,
     pub warnings: Vec<String>,
     /// True when the preview was filtered by the in-game toggle state (INI
     /// defaults or the values saved in 3DMigoto's `d3dx_user.ini`).

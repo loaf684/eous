@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::State;
@@ -9,7 +10,9 @@ use crate::error::{AppError, AppResult};
 use crate::ini_parser::commands::collect_ini_files;
 use crate::ini_parser::{parser, text};
 use crate::mesh_loader::decode;
-use crate::mesh_loader::model::{MeshPart, MeshPreview, PreviewToggle, PreviewToggleValue};
+use crate::mesh_loader::model::{
+    MeshPart, MeshPreview, PreviewTexture, PreviewToggle, PreviewToggleValue, RecolorSpec,
+};
 use crate::mesh_loader::resources::{self, IniResource};
 use crate::mesh_loader::sync::{self, TogglePlan};
 use crate::mesh_loader::toggles;
@@ -839,6 +842,7 @@ fn build_preview(
                     indices,
                     index_resource,
                     texture: None,
+                    recolor: None,
                 });
             }
         } else {
@@ -914,23 +918,32 @@ fn build_preview(
                         ));
                     }
 
-                    // Group the sub-draws by the colour map bound at each draw.
-                    // A section that swaps the diffuse mid-list (a merged hair +
-                    // cape) then yields one piece per material instead of
-                    // painting every range with the first draw's texture.
-                    let mut groups: Vec<(Option<String>, Vec<u32>)> = Vec::new();
+                    // Group the sub-draws by the material bound at each draw:
+                    // the colour map *and* the Modding Studio recolour the mod
+                    // runs over it. A section that swaps the diffuse mid-list (a
+                    // merged hair + cape) then yields one piece per material
+                    // instead of painting every range with the first draw's
+                    // texture, and two objects that only differ by the *id* of
+                    // an identical pass stay one material, exactly as they draw
+                    // the same colours in game.
+                    let mut groups: Vec<(Option<String>, Option<RecolorSpec>, Vec<u32>)> = Vec::new();
                     let mut kept = 0usize;
                     for range in ranges {
                         let from = (range.start as usize).min(indices.len());
                         let to = (from + range.count as usize).min(indices.len());
                         kept += to - from;
                         let slice = &indices[from..to];
+                        let recolor = range
+                            .recolor
+                            .as_deref()
+                            .and_then(|id| recolor_spec(&toggle_state, id));
                         match groups
                             .iter_mut()
-                            .find(|(texture, _)| texture == &range.texture)
-                        {
-                            Some((_, buffer)) => buffer.extend_from_slice(slice),
-                            None => groups.push((range.texture.clone(), slice.to_vec())),
+                            .find(|(texture, spec, _)| {
+                                texture == &range.texture && spec == &recolor
+                            }) {
+                            Some((_, _, buffer)) => buffer.extend_from_slice(slice),
+                            None => groups.push((range.texture.clone(), recolor, slice.to_vec())),
                         }
                     }
                     if kept < indices.len() {
@@ -938,10 +951,13 @@ fn build_preview(
                     }
 
                     let multiple = groups.len() > 1;
-                    for (texture, group_indices) in groups {
+                    for (texture, recolor, group_indices) in groups {
                         if group_indices.is_empty() {
                             continue;
                         }
+                        // Two materials of one section can still share a tag (one
+                        // atlas, two passes); the preview's own pass over the
+                        // names keeps the chips apart.
                         let piece_label = if multiple {
                             let tag = match texture.as_deref() {
                                 Some(resource) => short_texture_tag(resource),
@@ -956,6 +972,7 @@ fn build_preview(
                             indices: group_indices,
                             index_resource: Some(plan.resource.clone()),
                             texture,
+                            recolor,
                         });
                     }
                     continue;
@@ -966,6 +983,7 @@ fn build_preview(
                     indices,
                     index_resource: Some(plan.resource),
                     texture: None,
+                    recolor: None,
                 });
             }
         }
@@ -1017,7 +1035,7 @@ fn build_preview(
             // A part with no colour map in its own mod can still be painted when
             // another installed mod ships the same character's atlas (a skin mod
             // that leaves the body to the game, while a sibling mod provides it).
-            if texture_match.url.is_none() && texture_match.error.is_none() {
+            if texture_match.key.is_none() && texture_match.error.is_none() {
                 let mut characters: Vec<String> = Vec::new();
                 for candidate in [&key, &mod_name] {
                     if let Some(character) = character_token(candidate) {
@@ -1045,7 +1063,7 @@ fn build_preview(
             // A component with UVs and no colour map at all is usually a mod
             // that expects the game's original texture. Say so explicitly
             // instead of silently painting it with the neutral clay colour.
-            if texture_match.url.is_none()
+            if texture_match.key.is_none()
                 && texture_match.error.is_none()
                 && piece.texture.is_none()
                 && ships_diffuse
@@ -1056,41 +1074,10 @@ fn build_preview(
                 ));
             }
 
-            // The baked LightMap/MaterialMap sit beside the chosen diffuse in
-            // the same folder. They are found from the diffuse the part ended
-            // up with, so a part left neutral (or painted from the library)
-            // simply has none and keeps the previous look. A diffuse that did
-            // not decode gives no maps either: there is nothing to shade.
-            let (light_map, material_map) = if texture_match.url.is_some() {
-                texture_match
-                    .material
-                    .as_deref()
-                    .and_then(|name| resource_named(&textures, name, piece_scope))
-                    .map(|diffuse| {
-                        (
-                            find_side_map(
-                                &root,
-                                &textures,
-                                diffuse,
-                                LIGHT_MAP_KIND,
-                                &mut warnings,
-                                &mut texture_cache,
-                            ),
-                            find_side_map(
-                                &root,
-                                &textures,
-                                diffuse,
-                                MATERIAL_MAP_KIND,
-                                &mut warnings,
-                                &mut texture_cache,
-                            ),
-                        )
-                    })
-                    .unwrap_or((None, None))
-            } else {
-                (None, None)
-            };
-
+            // The colour transform the mod itself runs over this part's atlas
+            // (Modding Studio's recolour pass) travelled with the draw ranges it
+            // was resolved from, so two ranges that share an atlas and a
+            // transform are already one part.
             parts.push(MeshPart {
                 name: piece.label,
                 vertex_count: vertex_count as u32,
@@ -1113,11 +1100,21 @@ fn build_preview(
                     })
                     .unwrap_or_default(),
                 indices: encode_u32(&indices),
-                texture: texture_match.url,
-                light_map: light_map.as_ref().and_then(|map| map.url.clone()),
-                material_map: material_map.as_ref().and_then(|map| map.url.clone()),
-                has_alpha: texture_match.has_alpha,
+                texture: texture_match.key,
+                recolor: piece.recolor,
             });
+        }
+    }
+
+    // Part names label the viewer's chips and key its per-part visibility, so
+    // two chunks of one mesh that happen to share a component and colour map
+    // must not share a name: clicking one chip would hide both.
+    let mut seen_names: HashMap<String, usize> = HashMap::new();
+    for part in &mut parts {
+        let count = seen_names.entry(part.name.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            part.name = format!("{} #{}", part.name, *count);
         }
     }
 
@@ -1153,6 +1150,7 @@ fn build_preview(
     Ok(MeshPreview {
         mod_folder: folder_name.to_string(),
         parts,
+        textures: texture_cache.used.clone(),
         warnings,
         toggles_applied: hidden_parts > 0 || culled_tris > 0 || saved.from_user_config,
         toggles,
@@ -1431,6 +1429,10 @@ struct RenderPiece {
     /// Colour-map resource bound for this specific sub-draw range. `None` keeps
     /// the section-level matching for pieces that were not split by texture.
     texture: Option<String>,
+    /// The Modding Studio recolour the range's colour map goes through, already
+    /// resolved from the mod's constants. Two ranges with the same colour map
+    /// and the same transform are one material.
+    recolor: Option<RecolorSpec>,
 }
 
 struct IndexPlan {
@@ -1685,14 +1687,13 @@ fn resolve_indices(
     }
 }
 
-/// One resolved colour map: the PNG data URL, any diagnostic, the source file,
-/// and whether the texture uses alpha (for alpha-tested cutout rendering).
+/// One resolved colour map: the key of the decoded preview, any diagnostic, and
+/// the source file.
 #[derive(Debug, Default)]
 struct TextureMatch {
-    url: Option<String>,
+    key: Option<String>,
     error: Option<String>,
     material: Option<String>,
-    has_alpha: bool,
 }
 
 /// Decoded colour maps, keyed by the file they were read from. A mod that binds
@@ -1701,17 +1702,28 @@ struct TextureMatch {
 /// every draw, which made a single preview take over seven minutes.
 #[derive(Default)]
 struct TextureCache {
-    entries: HashMap<PathBuf, Result<texture::PreviewTexture, String>>,
+    entries: HashMap<PathBuf, Result<Arc<texture::PreviewTexture>, String>>,
+    /// The textures this build actually painted with, one entry per file: the
+    /// payload carries each preview once and parts point at it by key.
+    used: BTreeMap<String, PreviewTexture>,
 }
 
 impl TextureCache {
-    fn load(&mut self, path: &Path) -> Result<texture::PreviewTexture, String> {
+    fn load(&mut self, path: &Path) -> Result<Arc<texture::PreviewTexture>, String> {
         let key = path.to_path_buf();
         if let Some(cached) = self.entries.get(&key) {
             return cached.clone();
         }
 
         let loaded = texture::load_preview_texture(path).map_err(|error| error.to_string());
+        if let Ok(texture) = &loaded {
+            self.used
+                .entry(texture.key.clone())
+                .or_insert_with(|| PreviewTexture {
+                    url: texture.data_url.clone(),
+                    has_alpha: texture.has_alpha,
+                });
+        }
         self.entries.insert(key, loaded.clone());
         loaded
     }
@@ -1975,87 +1987,59 @@ fn is_diffuse(stem: &str) -> bool {
             || stem.contains("base_color"))
 }
 
-/// Kind words a diffuse file name ends with. Stripping one leaves the component
-/// the atlas paints, which is how a baked map beside it is recognised:
-/// `EllenBodyADiffuse` and `EllenBodyALightMap` both read as `ellenbodya`.
-const DIFFUSE_KINDS: &[&str] = &["diffuse", "albedo", "basecolor"];
-/// The baked ambient-occlusion/light atlas the game's shader samples.
-const LIGHT_MAP_KIND: &str = "lightmap";
-/// The per-texel surface-response atlas (smoothness/metalness masks).
-const MATERIAL_MAP_KIND: &str = "materialmap";
-
-/// Reduce a texture stem to the component it names: separators and case are
-/// dropped, then the map's kind word is removed wherever it appears.
-fn map_core(stem: &str, kinds: &[&str]) -> String {
-    let cleaned: String = stem
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .map(|character| character.to_ascii_lowercase())
-        .collect();
-
-    for kind in kinds {
-        if cleaned.contains(kind) {
-            return cleaned.replace(kind, "");
-        }
-    }
-
-    cleaned
-}
-
-/// The declared/scanned resource a colour map came from, so its folder and stem
-/// can be read back. Prefers the definition in the drawing INI's folder, the
-/// same tiebreak the colour-map resolution uses.
-fn resource_named<'a>(
-    textures: &'a [IniResource],
-    name: &str,
-    scope: Option<&Path>,
-) -> Option<&'a IniResource> {
-    let matches = |texture: &&IniResource| {
-        texture
-            .filename
-            .as_deref()
-            .is_some_and(|filename| filename.eq_ignore_ascii_case(name))
+/// The colour transform a Modding Studio recolour pass applies to its diffuse,
+/// read from the `$ms_color_<id>_<field>` constants the tool writes (and, when
+/// the game saved its own values, from `d3dx_user.ini` through the toggle
+/// state).
+///
+/// The pass is inert unless the mod's own gate inside `CommandListMSColor_<id>`
+/// is open — a strength of 0, or the untouched HSL triple the tool's *reset*
+/// writes, leaves the texel alone — so a mod that ships a recolour but has it
+/// switched off previews exactly as the game draws it.
+fn recolor_spec(state: &ToggleState, id: &str) -> Option<RecolorSpec> {
+    let value = |field: &str| {
+        state
+            .value(&format!("ms_color_{id}_{field}"))
+            .and_then(|raw| raw.trim().parse::<f32>().ok())
     };
 
-    if let Some(scope) = scope {
-        if let Some(found) = textures
-            .iter()
-            .find(|texture| matches(&texture) && texture.scope_dir() == Some(scope))
-        {
-            return Some(found);
-        }
+    // Every field the shader reads must be declared; a mod that writes only some
+    // of them has no usable transform and is left alone.
+    let mode = value("mode")?;
+    let hue = value("hue")?;
+    let saturation = value("saturation")?;
+    let lightness = value("lightness")?;
+    let strength = value("strength")?;
+    let contrast = value("contrast")?;
+
+    if strength == 0.0
+        || (mode == 0.0
+            && contrast == 0.5
+            && hue == 0.5
+            && saturation == 0.5
+            && lightness == 0.5)
+    {
+        return None;
     }
 
-    textures.iter().find(|texture| matches(&texture))
-}
-
-/// The baked map of `kind` that pairs with a chosen diffuse atlas.
-///
-/// A mod ships these as `this =` replacements for the game's own LightMap /
-/// MaterialMap, never as a binding on the mod's draw (`ps-t3` carries the
-/// diffuse, `ps-t4` the normal), so the loader cannot learn them from the
-/// bindings. The rule mirrors the diffuse match: the same folder as the chosen
-/// diffuse, and a stem naming the same component once the kind word is
-/// stripped. A part with no such file gets nothing and keeps the previous look.
-fn find_side_map(
-    root: &Path,
-    textures: &[IniResource],
-    diffuse: &IniResource,
-    kind: &str,
-    warnings: &mut Vec<String>,
-    cache: &mut TextureCache,
-) -> Option<TextureMatch> {
-    let folder = diffuse.scope_dir();
-    let core = map_core(&diffuse.file_stem(), DIFFUSE_KINDS);
-
-    let chosen = textures
-        .iter()
-        .filter(|texture| texture.filename.is_some())
-        .filter(|texture| texture.lower_stem().contains(kind))
-        .filter(|texture| folder.is_none() || texture.scope_dir() == folder)
-        .find(|texture| map_core(&texture.file_stem(), &[kind]) == core)?;
-
-    Some(finish_texture(root, chosen, warnings, cache))
+    Some(RecolorSpec {
+        mode,
+        hue,
+        saturation,
+        lightness,
+        strength,
+        contrast,
+        shadow: [
+            value("shadow_r")?,
+            value("shadow_g")?,
+            value("shadow_b")?,
+        ],
+        highlight: [
+            value("highlight_r")?,
+            value("highlight_g")?,
+            value("highlight_b")?,
+        ],
+    })
 }
 
 /// Match a texture resource by its `[Resource…]` section name (cover names
@@ -2105,10 +2089,9 @@ fn finish_texture(
 
     match cache.load(&path) {
         Ok(preview) => TextureMatch {
-            url: Some(preview.data_url),
+            key: Some(preview.key.clone()),
             error: None,
             material,
-            has_alpha: preview.has_alpha,
         },
         Err(error) => {
             // Same stable prefix as `finish_texture_path`: the panel counts it.
@@ -2164,10 +2147,9 @@ fn finish_texture_path(
 
     match cache.load(path) {
         Ok(preview) => TextureMatch {
-            url: Some(preview.data_url),
+            key: Some(preview.key.clone()),
             error: None,
             material,
-            has_alpha: preview.has_alpha,
         },
         Err(error) => {
             // A stable, user-facing prefix: the preview panel counts these to
@@ -2287,7 +2269,17 @@ fn short_texture_tag(resource: &str) -> String {
         "basecolor",
     ] {
         if let Some(position) = tag.find(marker) {
+            // Tool-generated resource names put the distinguishing part *after*
+            // the kind word (`ResourceMSDiffuse_c9c78ea5...`): keep it, or every
+            // material of such a mod reads as the same `ms` chip.
+            let tail = tag[position + marker.len()..]
+                .trim_start_matches(|character: char| character == '_' || character == '-' || character == '.')
+                .to_string();
             tag.truncate(position);
+            if !tail.is_empty() {
+                tag = format!("{} {tail}", tag.trim_end_matches(['_', '-', '.']));
+            }
+            break;
         }
     }
     let tag = tag
@@ -2748,7 +2740,6 @@ drawindexed = 3, 0, 0
         scratch
     }
 
-
     #[test]
     fn builds_one_textured_part_from_a_declared_mod() {
         let scratch = basic_mod();
@@ -2759,7 +2750,10 @@ drawindexed = 3, 0, 0
         assert_eq!(part.vertex_count, 3);
         assert_eq!(part.triangle_count, 1);
         assert!(part.texture.is_some(), "diffuse was not decoded");
-        assert!(!part.has_alpha);
+        assert!(
+            !preview.textures[part.texture.as_deref().expect("key")].has_alpha,
+            "an opaque diffuse is not an alpha cutout"
+        );
         assert!(!preview.toggles_applied);
 
         assert_eq!(
@@ -2788,44 +2782,55 @@ drawindexed = 3, 0, 0
         );
 
         let preview = scratch.build().expect("preview");
-        assert!(preview.parts[0].has_alpha);
-    }
-
-    #[test]
-    fn matches_baked_light_and_material_maps_beside_the_diffuse() {
-        let scratch = basic_mod();
-        scratch.write(
-            "MyPropLightMap.dds",
-            &bgra_dds(&[[10, 10, 10, 255]; 4]),
-        );
-        scratch.write(
-            "MyPropMaterialMap.dds",
-            &bgra_dds(&[[128, 200, 0, 255]; 4]),
-        );
-
-        let preview = scratch.build().expect("preview");
         let part = &preview.parts[0];
-        assert!(part.light_map.is_some(), "LightMap was not decoded");
-        assert!(part.material_map.is_some(), "MaterialMap was not decoded");
+        let key = part.texture.as_deref().expect("diffuse was not decoded");
+        assert!(preview.textures[key].has_alpha);
     }
 
     #[test]
-    fn leaves_baked_maps_empty_when_the_diffuse_did_not_decode() {
-        // The LightMap beside it names the same component, but the part has no
-        // colour map to shade: it renders neutral and must not pick up a map.
-        let scratch = basic_mod();
+    fn decodes_a_shared_atlas_once_and_lets_parts_point_at_it() {
+        // Two components painted from one file used to carry a copy of the image
+        // each: the payload now holds every decoded texture once, keyed, and the
+        // parts reference it.
+        let scratch = Scratch::new("Shared");
         scratch.write_text(
-            "MyProp.ini",
-            &BASIC_INI.replace("MyPropDiffuse.dds", "MissingDiffuse.dds"),
+            "Shared.ini",
+            "[ResourceSharedPosition]\nfilename = SharedPosition.buf\nstride = 40\n\n\
+             [ResourceSharedTexcoord]\nfilename = SharedTexcoord.buf\nstride = 20\n\n\
+             [ResourceSharedPosB]\nfilename = SharedPosB.buf\nstride = 40\n\n\
+             [ResourceSharedIBA]\nfilename = SharedA.ib\nformat = DXGI_FORMAT_R16_UINT\n\n\
+             [ResourceSharedIBB]\nfilename = SharedB.ib\nformat = DXGI_FORMAT_R16_UINT\n\n\
+             [ResourceSharedDiffuse]\nfilename = SharedDiffuse.dds\n\n\
+             [TextureOverrideSharedA]\nvb0 = ResourceSharedPosition\nib = ResourceSharedIBA\n\
+             ps-t0 = ResourceSharedDiffuse\ndrawindexed = 3, 0, 0\n\n\
+             [TextureOverrideSharedB]\nvb0 = ResourceSharedPosB\nib = ResourceSharedIBB\n\
+             ps-t0 = ResourceSharedDiffuse\ndrawindexed = 3, 0, 0\n",
         );
-        scratch.write("MissingLightMap.dds", &bgra_dds(&[[10, 10, 10, 255]; 4]));
+        scratch.write(
+            "SharedPosition.buf",
+            &position_buf(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        );
+        scratch.write(
+            "SharedPosB.buf",
+            &position_buf(&[[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]),
+        );
+        let mut texcoord = Vec::new();
+        for uv in [[0.0f32, 0.0f32], [0.5, 0.25], [1.0, 1.0]] {
+            for value in uv {
+                texcoord.extend_from_slice(&value.to_le_bytes());
+            }
+            texcoord.extend_from_slice(&[0u8; 12]);
+        }
+        scratch.write("SharedTexcoord.buf", &texcoord);
+        scratch.write("SharedA.ib", &u16_indices(&[0, 1, 2]));
+        scratch.write("SharedB.ib", &u16_indices(&[0, 1, 2]));
+        scratch.write("SharedDiffuse.dds", &bgra_dds(&[[255, 0, 0, 255]; 4]));
 
         let preview = scratch.build().expect("preview");
-        // Nothing decoded from the declared-but-missing diffuse, so the maps
-        // beside it must stay unused too.
-        assert!(preview.parts[0].texture.is_none());
-        assert!(preview.parts[0].light_map.is_none());
-        assert!(preview.parts[0].material_map.is_none());
+        assert_eq!(preview.parts.len(), 2);
+        assert_eq!(preview.textures.len(), 1, "the atlas must be carried once");
+        let key = preview.parts[0].texture.clone().expect("diffuse");
+        assert_eq!(preview.parts[1].texture.as_deref(), Some(key.as_str()));
     }
 
     /// A BC6H DDS in mode 15 (16-bit endpoints), the mode the decoder rejects.
@@ -2866,18 +2871,95 @@ drawindexed = 3, 0, 0
     }
 
     #[test]
-    fn ignores_a_light_map_from_another_folder() {
-        let scratch = basic_mod();
-        // Same component name, but in a sibling model's folder: a large mod
-        // keeps one atlas per sub-model, and borrowing another folder's map
-        // would shade this part with the wrong bake.
-        scratch.write(
-            "other/MyPropLightMap.dds",
-            &bgra_dds(&[[10, 10, 10, 255]; 4]),
+    fn applies_a_modding_studio_recolour_to_the_part_that_runs_it() {
+        // Shape of a Modding Studio mod: the tool declares the pass's constants
+        // and runs one command list per recoloured object. The preview must
+        // paint the part with the transformed texel, not the file's raw colour.
+        let scratch = Scratch::new("Recolor");
+        scratch.write_text(
+            "Recolor.ini",
+            "[Constants]\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_mode = 0\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_hue = 0.5\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_saturation = 0\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_lightness = 0.2\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_strength = 1\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_contrast = 0.5\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_shadow_r = 0.03\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_shadow_g = 0.03\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_shadow_b = 0.03\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_highlight_r = 1\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_highlight_g = 1\n\
+             global $ms_color_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_highlight_b = 1\n\n\
+             [CommandListMSColor_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n\
+             ResourceMSColorTarget = null\n\n\
+             [ResourceRecolorPosition]\nfilename = RecolorPosition.buf\nstride = 40\n\n\
+             [ResourceRecolorIB]\nfilename = Recolor.ib\nformat = DXGI_FORMAT_R16_UINT\n\n\
+             [ResourceRecolorDiffuse]\nfilename = RecolorDiffuse.dds\n\n\
+             [TextureOverrideRecolor]\nvb0 = ResourceRecolorPosition\nib = ResourceRecolorIB\n\
+             Resource\\ZZMI\\Diffuse = ref ResourceRecolorDiffuse\n\
+             run = CommandListMSColor_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+             drawindexed = 3, 0, 0\n",
         );
+        scratch.write(
+            "RecolorPosition.buf",
+            &position_buf(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        );
+        scratch.write("Recolor.ib", &u16_indices(&[0, 1, 2]));
+        scratch.write("RecolorDiffuse.dds", &bgra_dds(&[[255, 0, 0, 255]; 4]));
 
         let preview = scratch.build().expect("preview");
-        assert!(preview.parts[0].light_map.is_none());
+        let recolor = preview.parts[0].recolor.clone().expect("recolour pass");
+        assert_eq!(recolor.mode, 0.0);
+        assert_eq!(recolor.saturation, 0.0);
+        assert_eq!(recolor.lightness, 0.2);
+        assert_eq!(recolor.strength, 1.0);
+        assert_eq!(recolor.contrast, 0.5);
+        assert_eq!(recolor.shadow, [0.03, 0.03, 0.03]);
+        assert_eq!(recolor.highlight, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn leaves_the_texel_alone_when_the_recolour_gate_is_closed() {
+        // The pass only runs in game while its gate holds: strength 0 - or the
+        // untouched HSL triple the tool's reset writes - means the mod is not
+        // recolouring anything, so the preview must show the raw texture.
+        let scratch = Scratch::new("RecolorOff");
+        scratch.write_text(
+            "RecolorOff.ini",
+            "[Constants]\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_mode = 0\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_hue = 0.5\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_saturation = 0.5\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_lightness = 0.5\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_strength = 1\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_contrast = 0.5\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_shadow_r = 0\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_shadow_g = 0\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_shadow_b = 0\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_highlight_r = 1\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_highlight_g = 1\n\
+             global $ms_color_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_highlight_b = 1\n\n\
+             [CommandListMSColor_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb]\n\
+             ResourceMSColorTarget = null\n\n\
+             [ResourceRecolorOffPosition]\nfilename = RecolorOffPosition.buf\nstride = 40\n\n\
+             [ResourceRecolorOffIB]\nfilename = RecolorOff.ib\nformat = DXGI_FORMAT_R16_UINT\n\n\
+             [ResourceRecolorOffDiffuse]\nfilename = RecolorOffDiffuse.dds\n\n\
+             [TextureOverrideRecolorOff]\nvb0 = ResourceRecolorOffPosition\n\
+             ib = ResourceRecolorOffIB\n\
+             Resource\\ZZMI\\Diffuse = ref ResourceRecolorOffDiffuse\n\
+             run = CommandListMSColor_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\
+             drawindexed = 3, 0, 0\n",
+        );
+        scratch.write(
+            "RecolorOffPosition.buf",
+            &position_buf(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        );
+        scratch.write("RecolorOff.ib", &u16_indices(&[0, 1, 2]));
+        scratch.write("RecolorOffDiffuse.dds", &bgra_dds(&[[255, 0, 0, 255]; 4]));
+
+        let preview = scratch.build().expect("preview");
+        assert!(preview.parts[0].recolor.is_none());
     }
 
     #[test]
@@ -4057,7 +4139,7 @@ mod texture_tests {
             &mut TextureCache::default(),
         );
 
-        assert!(texture.url.is_none());
+        assert!(texture.key.is_none());
         assert!(texture.material.is_none());
     }
 

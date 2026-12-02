@@ -73,6 +73,11 @@ pub struct DrawRange {
     /// draw inherited no diffuse (the game's original texture, or a runtime
     /// capture that has no file on disk).
     pub texture: Option<String>,
+    /// Modding Studio recolour pass the draw runs over that colour map, as the
+    /// 32-hex id of its `CommandListMSColor_<id>`. The mod applies the transform
+    /// to the texture before the game shades it, so a part that carries one is
+    /// painted with the recoloured texel, not the file's own colours.
+    pub recolor: Option<String>,
 }
 
 /// Resource references classified by whether the binding line is active under
@@ -771,6 +776,12 @@ struct SectionRun {
     /// map between sub-draws (Seed paints the scooter with `che.dds`, then the
     /// body with `body.dds`) rely on this being captured at the draw itself.
     current_color: Option<(String, String)>,
+    /// Modding Studio recolour pass currently in effect: the id of the last
+    /// `run = CommandListMSColor_<id>` reached. Binding the next diffuse starts a
+    /// new material, so the recolor is cleared there and a draw only carries the
+    /// pass its own object ran (Dress, Dress2 and Heels share one atlas but are
+    /// recoloured by different command lists).
+    current_recolor: Option<String>,
     /// True when the last index binding was `ib = null`, so a draw submitted
     /// before a new index is bound draws nothing of ours.
     ib_cleared: bool,
@@ -799,6 +810,9 @@ struct Draw {
     /// Colour texture bound to a non-`ps-t0` slot (ZZZ's `ps-t3`) when this
     /// draw was submitted.
     color: Option<String>,
+    /// Modding Studio recolour pass in effect at this draw (see
+    /// [`DrawRange::recolor`]).
+    recolor: Option<String>,
     count: u32,
     start: u32,
     /// The index slot was explicitly cleared before this draw.
@@ -877,6 +891,15 @@ fn walk(
                 let Some(target) = command_list_name(rest) else {
                     continue;
                 };
+                // `CommandListMSColor_<id>` is Modding Studio's recolour pass:
+                // the mod runs the transform over the bound diffuse before the
+                // draw, so the id marks this material as recoloured. Recorded
+                // before the `visited` guard, which only stops the same command
+                // list being walked twice in one section: the game still calls
+                // it, so the recolour still applies.
+                if let Some(id) = ms_color_id(&target) {
+                    run.current_recolor = Some(id);
+                }
                 if !visited.insert(target.clone()) {
                     continue;
                 }
@@ -918,6 +941,7 @@ fn walk(
                                 .current_color
                                 .as_ref()
                                 .map(|(_, resource)| resource.clone()),
+                            recolor: run.current_recolor.clone(),
                             count,
                             start,
                             ib_cleared: run.ib_cleared,
@@ -964,6 +988,9 @@ fn walk(
                 if let Some(resource) = resource_name(value) {
                     run.diffuse.push(resource.clone());
                     run.current_diffuse = Some(resource.clone());
+                    // A new colour map starts a new material; whatever recolour
+                    // the previous object ran belongs to that one.
+                    run.current_recolor = None;
                     out.active.insert(resource);
                 }
             }
@@ -1207,7 +1234,10 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
             .push(DrawRange {
                 count: draw.count,
                 start: draw.start,
-                texture: draw_texture,
+                texture: draw_texture.clone(),
+                // The transform applies to the colour map the game shades with,
+                // so it travels with the range only when there is one.
+                recolor: draw_texture.and(draw.recolor.clone()),
             });
         out.index_first
             .entry(ib.to_string())
@@ -1381,6 +1411,19 @@ fn command_list_name(value: &str) -> Option<String> {
     }
 
     Some(lower)
+}
+
+/// `CommandListMSColor_<32 hex>` (Modding Studio's recolour pass) → its id. The
+/// name is already lower-cased by [`command_list_name`]; anything that is not a
+/// 32-hex suffix (`CommandListMSColorStartup`, a `_reset`/`_save` sibling) is not
+/// a transform and yields `None`.
+fn ms_color_id(target: &str) -> Option<String> {
+    let id = target.strip_prefix("commandlistmscolor_")?;
+    if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(id.to_string())
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2059,9 +2102,13 @@ pub fn harvest_signature(harvest: &Harvest) -> Vec<String> {
                 .as_deref()
                 .filter(|texture| !hidden(texture))
                 .unwrap_or("");
+            // The recolour a range runs is part of what it renders: two states
+            // that pick different passes over the same atlas do not look alike.
             out.push(format!(
-                "d:{index}:{}:{}:{texture}",
-                range.count, range.start
+                "d:{index}:{}:{}:{texture}:{}",
+                range.count,
+                range.start,
+                range.recolor.as_deref().unwrap_or("")
             ));
         }
     }
@@ -2113,7 +2160,55 @@ mod tests {
             count,
             start,
             texture: None,
+            recolor: None,
         }
+    }
+
+    #[test]
+    fn carries_the_modding_studio_recolour_of_each_draw() {
+        // Modding Studio wraps every object in a `CommandListMSColor_<id>` call.
+        // Dress, Dress2 and Heels can share one atlas and differ only by the
+        // pass, so the id has to travel with the draw itself.
+        let ini = lines(
+            "[CommandListMSColor_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\r\n\
+             ResourceMSColorTarget = null\r\n\
+             [TextureOverrideEldredaBodyA]\r\n\
+             ib = ResourceEldredaBodyAIB\r\n\
+             Resource\\ZZMI\\Diffuse = ref ResourceMSDiffuseDress\r\n\
+             run = CommandListMSColor_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n\
+             drawindexed = 3, 0, 60000\r\n\
+             Resource\\ZZMI\\Diffuse = ref ResourceMSDiffuseHeels\r\n\
+             run = CommandListMSColor_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n\
+             drawindexed = 3, 0, 70000\r\n\
+             Resource\\ZZMI\\Diffuse = ref ResourceMSDiffuseBody\r\n\
+             drawindexed = 3, 0, 80000\r\n",
+        );
+
+        let harvest = harvest(&ini, &ToggleState::default());
+        let ranges = harvest
+            .draws
+            .get("resourceeldredabodyaib")
+            .expect("draw ranges");
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(
+            ranges[0].recolor.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(
+            ranges[1].recolor.as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        // Binding the next diffuse starts a new material: the previous object's
+        // recolour must not leak onto the body's own draw.
+        assert_eq!(ranges[2].recolor, None);
+
+        // Only the transform itself carries an id; the tool's menu, reset and
+        // save siblings are ordinary command lists.
+        assert_eq!(ms_color_id("commandlistmscolorstartup"), None);
+        assert_eq!(
+            ms_color_id("commandlistmscolor_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_reset"),
+            None
+        );
     }
 
     #[test]

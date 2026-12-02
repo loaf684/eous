@@ -136,13 +136,17 @@ colour towards black (which read as a dark fringe on hair and lace).
 
 ## Decode cost
 
-One colour map is decoded and PNG-encoded once per preview, however many
-sub-draws bind it, and a source taller or wider than 4096 px is decoded from a
-sampled block grid (every second 4x4 block) before the box filter. Both matter
+One colour map is decoded and PNG-encoded once per process, however many
+sub-draws bind it and however often the preview is rebuilt: switching an in-game
+toggle rebuilds the preview around the same atlases, and the decoded preview is
+cached by the file's path, length and modification time. A source taller or
+wider than 2048 px is decoded from a sampled block grid (every second 4x4 block,
+and so on) before the box filter to the 1024 px preview, so a 4K atlas costs a
+quarter of the decoder work for detail the preview could never show. Both matter
 in practice: an 8192x8192 BC7 atlas costs about 29 s per full decode in the
 pure-Rust decoder, and one installed mod binds three of them plus 2048 px maps
-to twenty-one parts — 428 s per preview before, 23 s after. The preview itself
-is capped at 1024 px, so the extra source resolution could never be shown.
+to twenty-one parts — 428 s per preview before the sampling, and the cache keeps
+a later rebuild at zero.
 
 ## Compatibility behaviors
 
@@ -237,13 +241,25 @@ is capped at 1024 px, so the extra source resolution could never be shown.
 
 ## Saving preview toggles
 
-Every toggle change is saved twice at once. The app's own record lives in
+Changing a toggle in the preview only changes the preview. Nothing is written
+until **Save**, so a variant can be tried on without the game picking it up: an
+amber *Not saved* note (and the stage badge) says the preview is ahead of the
+game, and Save is disabled while the staged values already match what is saved.
+
+The save does two things at once. The app's own record lives in
 `preview-toggles.json` in the app config folder, keyed by the mod folder (the
 `DISABLED_` prefix is dropped, so disabling and re-enabling keeps one key) and
 by the INI that declares the variable, so switching to another mod, disabling
-the folder or restarting the app cannot lose a value. The same change is written
+the folder or restarting the app cannot lose a value. The same values are written
 into the loader's `d3dx_user.ini` (or `3DUser.ini`) so the game starts on the
-variant the preview shows.
+variant the preview showed.
+
+A mod's **Reset** drops both — the stored values and the matching keys in
+`d3dx_user.ini` — so its own `[Constants]` defaults apply again. A stored value
+the mod no longer declares — a dropped toggle, or one that moved to another INI
+— is dropped from the store on the next read instead of being applied, so a
+removed control cannot resurface and a newly declared one starts from its own
+default.
 
 Each value goes under the namespace of the INI that declares it —
 `$\mods\<folder>\<ini>\<variable> = <value>` — because the loader keys persisted
@@ -255,13 +271,6 @@ namespace would be a guess. The file keeps its own line endings (the loader
 writes CRLF) and every unrelated line, the first write keeps a
 `d3dx_user.ini.bak` beside it, and a save that changes nothing leaves the file
 untouched.
-
-Reset drops the mod's stored values and the matching keys from `d3dx_user.ini`,
-so the mod's own `[Constants]` defaults apply again in both the preview and the
-game. A stored value the mod no longer declares — a dropped toggle, or one that
-moved to another INI — is dropped from the store on the next read instead of
-being applied, so a removed control cannot resurface and a newly declared one
-starts from its own default.
 
 ### Migrating existing state
 
@@ -317,44 +326,45 @@ data:
 
 - A part with a diffuse texture uses **white** as the material base colour, so
   the texture's own colours are shown unmodified. A part that ships no colour
-  map is drawn in the darker neutral grey `#aeb5c0`, and the preview header
-  counts them (`n no diffuse`, with the reason on hover) so a grey model does
-  not read as a failed texture load.
+  map is drawn in the neutral grey `#9aa3ad`, and the preview header counts them
+  (`n no diffuse`, with the reason on hover) so a grey model does not read as a
+  failed texture load.
 - Textures use **repeat** wrapping on both axes because game shaders sample with
   wrap addressing; hair, cloth, and scaled surfaces legitimately use UVs outside
   `0..1`. Clamping them would smear the last texel across those triangles.
-- Alpha-tested parts (`has_alpha`) use `alphaTest = 0.5` only when UVs exist, so
-  opaque textures are not eroded.
+- Alpha-tested parts (`hasAlpha` on the decoded texture) use `alphaTest = 0.5`
+  only when UVs exist, so opaque textures are not eroded.
 - Meshes are rendered double-sided because ZZZ geometry is not consistently
   wound.
-- Tone mapping is ACES filmic at exposure `0.72`; the exposure is lowered to
-  compensate for removing the old grey material tint, which used to darken
-  every textured part by roughly a third.
+- **No tone mapping and no exposure curve.** The renderer writes the mod's
+  colour through: a texel on a surface facing the light is reproduced unchanged
+  (`albedo * (0.5 + 0.5 * smoothstep(-0.35, 0.75, ndl))`), so the viewer cannot
+  darken, bleach or tint what the mod ships. The one light is aimed from the
+  viewer's upper left and rotated by the camera each frame, so the lit side
+  follows the orbit.
+- **The mod's own recolour.** A Modding Studio mod ships a compute shader
+  (`StudioSliders/recolor.hlsl`) that it runs over a diffuse before the game
+  shades it, driven by `$ms_color_<id>_*` constants and one
+  `run = CommandListMSColor_<id>` per recoloured object. The loader records the
+  id per draw range, turns the constants into a per-part spec
+  (`MeshPart.recolor`), and the viewer applies the same transform to the sampled
+  texel — including the mod's own gate, so a pass with `strength 0` or the
+  untouched reset triple stays off. Without it, a mod whose atlas is red but
+  whose pass paints it black (`Eldreda Sunbringer Black Dress`) rendered red in
+  the preview and black in the game.
+- The **Outline** switch inks the shaded pass and the **Wire** switch draws that
+  same material as triangle edges. There is no separate unlit/diffuse mode: the
+  shaded pass already is the mod's own colour.
 - Normal maps are intentionally **not** applied. The correct tangent-space
   green-channel convention varies between exports, and guessing it would produce
   visibly inverted relief. The map is not silently treated as a colour either;
   it is ignored and the diffuse is used.
-- **Baked maps.** A mod that ships the game's `...LightMap.dds` and
-  `...MaterialMap.dds` beside its diffuse gets both sampled in the shaded view.
-  They are never bound to the draw (`ps-t3` carries the diffuse, `ps-t4` the
-  normal); the mod supplies them as `this =` replacements for the game's own
-  maps, so the loader pairs them with the diffuse by folder and by the stem left
-  after stripping the kind word (`EllenBodyADiffuse` ↔ `EllenBodyALightMap`).
-  Parts with neither map render exactly as before.
-  - The **LightMap's G channel** scales the shading. Where the bake is fully
-    dark, the ambient/fill terms keep 60% and the key ramp's shadow floor 55%;
-    a fully lit texel changes nothing. That darkens creases, under-arm, the
-    inner thigh and cloth folds without re-exposing a lit surface.
-  - The **MaterialMap's G channel** is the trim mask: high on buckles, chain
-    links, spikes and gold tips, near zero on cloth and skin. The highlight is a
-    tenth of its old strength on matte material and 2.3x on metal, so metal
-    stops sharing the cloth's response.
-  - Which channel carries what was measured, not assumed: R and A are constant
-    on the shipped atlases, B is a near-binary mask, and G is the only one that
-    varies continuously (LightMap) or selects trim (MaterialMap). The channel
-    isolations in `docs/preview-fidelity/baked-shadow` are that measurement.
-  - Alpha is not read from either map; `has_alpha` still describes the diffuse,
-    and stays the only source for the cutout test.
+- **Baked maps are not sampled.** The game's own `...LightMap.dds` and
+  `...MaterialMap.dds` are shadow/surface bakes for the game's shader; the
+  viewer renders the mod's colour with one light, so mixing a bake into the
+  shaded pass only moved the authored colour (it could not be checked against
+  the game either way). The loader no longer decodes them, which also keeps the
+  preview off two extra multi-megabyte atlases per part.
 - **Outline.** `PartOutline` draws a second, back-facing copy of every visible
   part pushed out along the vertex normals: the game's inked silhouette without a
   post-processing pass, and without touching the decoded mesh. It is on by

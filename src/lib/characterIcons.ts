@@ -91,3 +91,21 @@ export function characterIcon(character: string): string | null {
   const key = normalize(character);
   return ICONS.get(ALIASES[key] ?? key) ?? null;
 }
+
+/**
+ * GameBanana's portrait for a character the bundled set does not have, from the
+ * category map the app syncs daily. The bundled icon wins when there is one, so
+ * a character the app ships keeps its offline image; a category GameBanana adds
+ * later gets its own icon without waiting for a release.
+ */
+export function characterIconFrom(
+  icons: ReadonlyArray<{ character: string; url: string }> | null | undefined,
+  character: string,
+): string | null {
+  if (!icons || icons.length === 0) return null;
+  const key = normalize(character);
+  if (!key) return null;
+
+  const match = icons.find((icon) => normalize(icon.character) === key);
+  return match ? match.url : null;
+}

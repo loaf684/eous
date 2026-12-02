@@ -22,12 +22,18 @@ interface PreviewStore {
    */
   outline: boolean;
   /**
-   * Explicit `$variable` choices for the loaded mod, keyed by lower-cased
-   * variable name. Restored from the app's per-mod store on load, so switching
-   * to another mod, disabling the folder or restarting never drops back to the
-   * INI default. Sent with every build so a rebuild keeps the variant.
+   * Explicit `$variable` choices staged by the panel, keyed by lower-cased
+   * variable name. They change the preview only: the mod's `d3dx_user.ini` is
+   * written when the user saves, so a value the user is still trying on never
+   * reaches the game.
    */
   toggleValues: Record<string, string>;
+  /**
+   * The values already saved for this mod (the app's per-mod store, and the
+   * game's `d3dx_user.ini` when the save went through), so the panel can say
+   * whether the staged ones still differ.
+   */
+  savedValues: Record<string, string>;
   /**
    * The last save's outcome for the loaded mod, so the panel can say where the
    * values went and which toggles it could not place.
@@ -42,6 +48,7 @@ interface PreviewStore {
   load: (folderName: string) => Promise<void>;
   reload: () => Promise<void>;
   setToggle: (name: string, value: string) => Promise<void>;
+  saveToggles: () => Promise<void>;
   setToggleSync: (status: PreviewToggleSync) => void;
   resetToggles: () => Promise<void>;
   togglePart: (name: string) => void;
@@ -115,6 +122,7 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     wireframe: false,
     outline: true,
     toggleValues: {},
+    savedValues: {},
     toggleSave: null,
     toggleSync: null,
 
@@ -138,7 +146,11 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // A newer load already took over while the store was read.
       if (ticket !== loadRequest) return;
 
-      await build(folderName, stored, false);
+      // The saved values are what the game already loads; nothing is staged
+      // until the user changes a control, so the preview opens on the outfit
+      // the game is actually wearing.
+      set({ savedValues: stored });
+      await build(folderName, {}, false);
       if (failure) set({ error: failure });
     },
 
@@ -153,28 +165,36 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
 
       // The active value is not a change. Compare against the effective value
       // (an override, else the preview's in-game value) so a stale control
-      // cannot dirty the store or trigger a rebuild/save for a non-change.
+      // cannot dirty the store or trigger a rebuild for a non-change.
       const toggle = get().preview?.toggles.find((entry) => entry.name === name);
       const current = get().toggleValues[name] ?? toggle?.value;
       if (current === value) return;
 
-      const next = { ...get().toggleValues, [name]: value };
-      await build(folder, next, true);
+      // Preview only. The game's `d3dx_user.ini` is written when the user
+      // saves, so trying a variant out never changes what the game loads.
+      await build(folder, { ...get().toggleValues, [name]: value }, true);
+    },
 
-      // Persist to the game's `d3dx_user.ini` and to the app's own record in one
-      // step, so the preview and the game load the same value after a switch, a
-      // disable, a restart, or the game rewriting its file. The preview keeps
-      // the choice even when the write fails; the panel then says why.
+    saveToggles: async () => {
+      const folder = get().modFolder;
+      if (!folder) return;
+
+      const staged = get().toggleValues;
       try {
-        const saved = await api.preview.save(folder, next);
-        // A fresh save replaces the previous watcher status; the backend emits
-        // the next one when the game rewrites the file.
+        const saved = await api.preview.save(folder, staged);
         if (get().modFolder === folder) {
-          set({ toggleSave: saved, toggleSync: null });
+          // What the game now loads is what was staged; a fresh save replaces
+          // the previous watcher status, and the backend emits the next one when
+          // the game rewrites the file.
+          set({ toggleSave: saved, toggleSync: null, savedValues: staged });
         }
       } catch (error) {
         if (get().modFolder === folder) {
-          set({ toggleSave: null, toggleSync: null, error: toUserMessage(error) });
+          set({
+            toggleSave: null,
+            toggleSync: null,
+            error: toUserMessage(error),
+          });
         }
       }
     },
@@ -196,10 +216,10 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
         failure = toUserMessage(error);
       }
 
-      // Rebuild with nothing stored so the mod's own `[Constants]` default is
+      // Rebuild with nothing staged so the mod's own `[Constants]` default is
       // what both the preview and the game apply.
       await build(folder, {}, true);
-      set({ toggleSave: null, toggleSync: null });
+      set({ toggleSave: null, toggleSync: null, savedValues: {} });
       if (failure) set({ error: failure });
     },
 

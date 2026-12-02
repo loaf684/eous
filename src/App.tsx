@@ -14,6 +14,7 @@ import {
   onPreviewToggleSync,
   onUpdateProgress,
 } from "@/lib/api/events";
+import { useBrowseStore } from "@/store/browse";
 import { useDownloadStore } from "@/store/download";
 import { useFixerStore } from "@/store/fixer";
 import { useInstallerStore } from "@/store/installer";
@@ -26,6 +27,13 @@ export default function App() {
   // Load persisted settings once; every feature reads from this store.
   useEffect(() => {
     void useSettingsStore.getState().load();
+  }, []);
+
+  // The GameBanana category map: the sidebar draws a character whose category
+  // GameBanana added after this build with the portrait from that map, so it is
+  // loaded with the app rather than when Browse is first opened.
+  useEffect(() => {
+    void useBrowseStore.getState().loadCharacterMap();
   }, []);
 
   // Automatic update check. Delayed so the first paint and the settings read

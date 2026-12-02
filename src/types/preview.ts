@@ -12,19 +12,46 @@ export interface MeshPart {
   uvs: string;
   /** base64 of little-endian u32 indices. */
   indices: string;
-  /** `data:image/png;base64,...` for the matched DDS, if it decoded. */
+  /**
+   * Key into `MeshPreview.textures` for the colour map this part is painted
+   * with, when the mod ships one. Parts that bind one file share its entry.
+   */
   texture: string | null;
-  /** `data:image/png;base64,...` baked LightMap, sampled as ambient occlusion. */
-  lightMap: string | null;
-  /** `data:image/png;base64,...` baked MaterialMap, sampled as response masks. */
-  materialMap: string | null;
-  /** True when the texture has a non-opaque alpha channel (cutout hair/cloth). */
+  /**
+   * The mod's own recolour pass over that colour map (`StudioSliders/
+   * recolor.hlsl` of a Modding Studio mod), when it runs one. The viewer applies
+   * the same transform, so the part shows the colour the mod means it to.
+   */
+  recolor: RecolorSpec | null;
+}
+
+/** One Modding Studio recolour pass, as the mod's constants declare it. */
+export interface RecolorSpec {
+  /** 0 hue/saturation/lightness, 1 luminance × tint, 2 shadow→tint→highlight. */
+  mode: number;
+  hue: number;
+  saturation: number;
+  lightness: number;
+  /** Blend between the source texel and the transformed one. */
+  strength: number;
+  contrast: number;
+  shadow: [number, number, number];
+  highlight: [number, number, number];
+}
+
+/** One decoded colour map, shared by every part that binds it. */
+export interface PreviewTexture {
+  /** `data:image/png;base64,...`, ready for three.js. */
+  url: string;
+  /** True when the map has a non-opaque alpha channel (cutout hair/cloth). */
   hasAlpha: boolean;
 }
 
 export interface MeshPreview {
   modFolder: string;
   parts: MeshPart[];
+  /** Every colour map the parts point at, keyed by `MeshPart.texture`. */
+  textures: Record<string, PreviewTexture>;
   warnings: string[];
   /** True when alternative variants were hidden from the saved toggle state. */
   togglesApplied: boolean;

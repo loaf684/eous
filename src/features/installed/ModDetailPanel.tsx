@@ -199,6 +199,78 @@ function ToggleSaveStatus({
   );
 }
 
+/**
+ * What the staged toggle values stand for, and the one control that writes them.
+ *
+ * Changing a toggle only changes the preview: the game keeps loading whatever is
+ * saved until the user presses Save, so a variant can be tried on without
+ * touching `d3dx_user.ini`. Save stays disabled while nothing differs, so the
+ * button never claims a write it would not make.
+ */
+function ToggleActions({
+  staged,
+  dirty,
+  saved,
+  sync,
+  busy,
+  onSave,
+  onReset,
+}: {
+  /** True while any staged value differs from what the preview would show. */
+  staged: boolean;
+  /** True when the staged values differ from the saved ones. */
+  dirty: boolean;
+  saved: PreviewToggleSave | null;
+  sync: PreviewToggleSync | null;
+  busy: boolean;
+  onSave: () => void;
+  onReset: () => void;
+}) {
+  if (!staged && !saved) return null;
+
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-2">
+      {dirty ? (
+        <span
+          className="text-[9px] uppercase tracking-[0.12em] text-amber-200/90"
+          title="The preview shows these values. The game still loads the saved ones until you save."
+        >
+          Not saved
+        </span>
+      ) : (
+        <ToggleSaveStatus saved={saved} sync={sync} />
+      )}
+      <button
+        type="button"
+        onClick={onSave}
+        disabled={!dirty || busy}
+        className={cn(
+          "rounded-full border px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] transition-colors disabled:cursor-default disabled:opacity-40",
+          dirty
+            ? "border-acid-400/40 bg-acid-400/10 text-acid-300 hover:bg-acid-400/20"
+            : "border-transparent text-zinc-600",
+        )}
+        title={
+          dirty
+            ? "Write these values where the game reads them (the mod's d3dx_user.ini)"
+            : "Nothing staged: the game already loads these values"
+        }
+      >
+        Save
+      </button>
+      <button
+        type="button"
+        onClick={onReset}
+        disabled={busy}
+        className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200 disabled:opacity-40"
+        title="Discard the stored values so the mod's own defaults apply"
+      >
+        Reset
+      </button>
+    </div>
+  );
+}
+
 export function ModDetailPanel({
   mod,
   busy,
@@ -244,12 +316,14 @@ export function ModDetailPanel({
   const wireframe = usePreviewStore((state) => state.wireframe);
   const outline = usePreviewStore((state) => state.outline);
   const toggleValues = usePreviewStore((state) => state.toggleValues);
+  const savedValues = usePreviewStore((state) => state.savedValues);
   const toggleSave = usePreviewStore((state) => state.toggleSave);
   const toggleSync = usePreviewStore((state) => state.toggleSync);
   const togglePart = usePreviewStore((state) => state.togglePart);
   const setWireframe = usePreviewStore((state) => state.setWireframe);
   const setOutline = usePreviewStore((state) => state.setOutline);
   const setToggle = usePreviewStore((state) => state.setToggle);
+  const saveToggles = usePreviewStore((state) => state.saveToggles);
   const resetToggles = usePreviewStore((state) => state.resetToggles);
 
   const [activeImage, setActiveImage] = useState(0);
@@ -391,6 +465,29 @@ export function ModDetailPanel({
   const toggleCount = previewForMod?.toggles.length ?? 0;
   const compactToggles = toggleCount <= 8;
   const togglesOverridden = Object.keys(toggleValues).length > 0;
+  // Staged values differ from what the game loads: the Save button appears and
+  // the status says the preview is ahead of the game.
+  const togglesDirty = useMemo(() => {
+    const names = new Set([
+      ...Object.keys(toggleValues),
+      ...Object.keys(savedValues),
+    ]);
+    for (const name of names) {
+      if ((toggleValues[name] ?? "") !== (savedValues[name] ?? "")) return true;
+    }
+    return false;
+  }, [toggleValues, savedValues]);
+  const toggleActions = (
+    <ToggleActions
+      staged={togglesOverridden}
+      dirty={togglesDirty}
+      saved={toggleSave}
+      sync={toggleSync}
+      busy={previewBusy}
+      onSave={() => void saveToggles()}
+      onReset={() => void resetToggles()}
+    />
+  );
 
   // The expanded stage belongs to the 3D viewer only; switching to the image
   // carousel or losing the mesh docks it back into the panel. A preview with no
@@ -615,6 +712,7 @@ export function ModDetailPanel({
                   {previewForMod && previewForMod.parts.length > 0 ? (
                     <ModelViewer
                       parts={previewForMod.parts}
+                      textures={previewForMod.textures}
                       hiddenParts={hiddenParts}
                       wireframe={wireframe}
                       outline={outline}
@@ -725,14 +823,21 @@ export function ModDetailPanel({
                 <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-full border border-white/10 bg-ink-950/75 p-1 backdrop-blur">
                   {previewForMod.togglesApplied ? (
                     <span
-                      className="rounded-full bg-acid-400/15 px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-acid-300"
+                      className={cn(
+                        "rounded-full px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em]",
+                        togglesDirty
+                          ? "bg-amber-400/15 text-amber-200"
+                          : "bg-acid-400/15 text-acid-300",
+                      )}
                       title={
-                        Object.keys(toggleValues).length > 0
-                          ? "Rendered with preview overrides on top of the in-game toggle state"
-                          : "Rendered with the in-game toggle state (d3dx_user.ini and INI defaults)"
+                        togglesDirty
+                          ? "Rendered with staged toggle values that the game does not load yet; press Save to write them"
+                          : togglesOverridden
+                            ? "Rendered with toggle values saved for this mod"
+                            : "Rendered with the in-game toggle state (d3dx_user.ini and INI defaults)"
                       }
                     >
-                      {Object.keys(toggleValues).length > 0 ? "custom" : "in-game"}
+                      {togglesDirty ? "unsaved" : togglesOverridden ? "custom" : "in-game"}
                     </span>
                   ) : null}
                   {partsWithoutDiffuse > 0 ? (
@@ -902,19 +1007,7 @@ export function ModDetailPanel({
                       />
                     </div>
                   ))}
-                  {togglesOverridden ? (
-                    <div className="ml-auto flex items-center gap-2">
-                      <ToggleSaveStatus saved={toggleSave} sync={toggleSync} />
-                      <button
-                        type="button"
-                        onClick={() => void resetToggles()}
-                        className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200"
-                        title="Discard the stored values so the mod's own defaults apply"
-                      >
-                        Reset
-                      </button>
-                    </div>
-                  ) : null}
+                  {toggleActions}
                 </div>
               ) : (
                 <div className="border-b border-ink-800/80 px-6 py-2.5">
@@ -925,19 +1018,7 @@ export function ModDetailPanel({
                     <span className="font-mono text-[10px] text-zinc-600">
                       {toggleCount}
                     </span>
-                    {togglesOverridden ? (
-                      <div className="ml-auto flex items-center gap-2">
-                        <ToggleSaveStatus saved={toggleSave} sync={toggleSync} />
-                        <button
-                          type="button"
-                          onClick={() => void resetToggles()}
-                          className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200"
-                          title="Discard the stored values so the mod's own defaults apply"
-                        >
-                          Reset
-                        </button>
-                      </div>
-                    ) : null}
+                    {toggleActions}
                   </div>
                   <div className="mt-2 grid max-h-44 grid-cols-1 gap-x-6 gap-y-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
                     {previewForMod.toggles.map((toggle) => (
