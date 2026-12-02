@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::ini_parser::model::CachedModHotkeys;
+use crate::mesh_loader::sync::SyncRegistry;
 use crate::settings::model::Settings;
 use crate::settings::paths::AppPaths;
 
@@ -28,6 +29,10 @@ pub struct AppState {
     /// Serializes fixer-database checks and activations. Two overlapping
     /// downloads must not race on the staging file or the backup.
     pub database_lock: Arc<AsyncMutex<()>>,
+    /// Watchers that keep saved toggle values in `d3dx_user.ini` after the
+    /// running game rewrites the file. One watcher per file, shared by every
+    /// mod saved while the game is up.
+    pub toggle_sync: Arc<Mutex<SyncRegistry>>,
 }
 
 impl AppState {
@@ -40,6 +45,7 @@ impl AppState {
             gamebanana_cancels: Mutex::new(HashMap::new()),
             install_lock: Arc::new(AsyncMutex::new(())),
             database_lock: Arc::new(AsyncMutex::new(())),
+            toggle_sync: Arc::new(Mutex::new(SyncRegistry::default())),
         }
     }
 }

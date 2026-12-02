@@ -498,6 +498,25 @@ archive.
   `preview-toggles.json` in the app config folder — and written to the loader's
   `d3dx_user.ini` at the same time, so switching to another mod, disabling the
   folder, or restarting does not drop back to the INI default.
+- **Applying a toggle while the game runs**: 3DMigoto restores every
+  `global persist $var` from `d3dx_user.ini` at start and writes the file back
+  from its in-memory values on exit and on F10 (`config_reload`), so a value
+  written mid-session is clobbered at the loader's next save. When a save
+  happens while the game process (`ZenlessZoneZero.exe`, checked with a
+  Toolhelp process snapshot) exists, ZZMM arms one watcher per `d3dx_user.ini`.
+  It polls only the file's size and modified time every 400 ms, waits 350 ms of
+  quiet after a rewrite before reading (so a half-written file is never
+  merged), and rewrites **only the keys ZZMM owns** — this mod's declared
+  toggles under the INI that declares them; every other line the loader wrote
+  is left byte-for-byte. Re-application is bounded per rewrite burst: 3
+  applications, with a 5 s quiet gap starting a new burst, then the watcher
+  stops and reports `bound`. After the game exits the watcher handles the final
+  write and finishes with the values still in the file. A file that cannot be
+  written (locked, read-only) reports `locked` instead of retrying silently.
+  Status events (`preview:toggles-sync`) drive the note next to Reset. The
+  store format is unchanged; the watcher keeps only the exact lines it wrote.
+  Verified against the loader's documented behaviour (auto-save on exit/F10)
+  and a simulated rewrite in `mesh_loader::sync` tests, not a live game run.
 - The mesh is built only when the 3D tab is opened. Loading and failure states
   are shown in place with a retry button; warnings (missing UVs, inferred
   strides, undecodable textures) are listed separately instead of failing the
@@ -741,7 +760,7 @@ src-tauri/src/
   installer/          archive detection/extraction, root detection, install, commands
   ini_parser/         lossless INI parser, encodings, bindings, conflicts, commands
   fixer/              ZZZ-Mod-Fixer port: hash database, rewrite engine, undo snapshots, ignore list, upstream revision check, commands
-  mesh_loader/        resource scanning, buffer decoding, preview command
+  mesh_loader/        resource scanning, buffer decoding, preview command, toggle watcher
   texture/            DDS header parsing, BCn decoding, PNG previews
   api/                GameBanana client, TTL cache, browse/detail/updates, download, commands
   updater/            signed in-app update check/download/install + progress events

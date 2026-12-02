@@ -2,7 +2,11 @@ import { create } from "zustand";
 
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
-import type { MeshPreview, PreviewToggleSave } from "@/types/preview";
+import type {
+  MeshPreview,
+  PreviewToggleSave,
+  PreviewToggleSync,
+} from "@/types/preview";
 
 interface PreviewStore {
   modFolder: string | null;
@@ -29,10 +33,16 @@ interface PreviewStore {
    * values went and which toggles it could not place.
    */
   toggleSave: PreviewToggleSave | null;
+  /**
+   * The last status from the watcher that keeps the saved values in
+   * `d3dx_user.ini` while the game runs; null until it reports something.
+   */
+  toggleSync: PreviewToggleSync | null;
 
   load: (folderName: string) => Promise<void>;
   reload: () => Promise<void>;
   setToggle: (name: string, value: string) => Promise<void>;
+  setToggleSync: (status: PreviewToggleSync) => void;
   resetToggles: () => Promise<void>;
   togglePart: (name: string) => void;
   setAllPartsVisible: (visible: boolean) => void;
@@ -106,12 +116,13 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     outline: true,
     toggleValues: {},
     toggleSave: null,
+    toggleSync: null,
 
     load: async (folderName) => {
       // A different mod starts from its own stored toggle values and a clean
       // per-part visibility selection.
       const ticket = ++loadRequest;
-      set({ hiddenParts: [], toggleSave: null });
+      set({ hiddenParts: [], toggleSave: null, toggleSync: null });
 
       let stored: Record<string, string> = {};
       let failure: string | null = null;
@@ -156,12 +167,22 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // the choice even when the write fails; the panel then says why.
       try {
         const saved = await api.preview.save(folder, next);
-        if (get().modFolder === folder) set({ toggleSave: saved });
+        // A fresh save replaces the previous watcher status; the backend emits
+        // the next one when the game rewrites the file.
+        if (get().modFolder === folder) {
+          set({ toggleSave: saved, toggleSync: null });
+        }
       } catch (error) {
         if (get().modFolder === folder) {
-          set({ toggleSave: null, error: toUserMessage(error) });
+          set({ toggleSave: null, toggleSync: null, error: toUserMessage(error) });
         }
       }
+    },
+
+    setToggleSync: (status) => {
+      // Another mod's watcher reports the same shared file; only update the
+      // panel when the file is the one this panel last saved to.
+      if (get().toggleSave?.file === status.file) set({ toggleSync: status });
     },
 
     resetToggles: async () => {
@@ -178,7 +199,7 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // Rebuild with nothing stored so the mod's own `[Constants]` default is
       // what both the preview and the game apply.
       await build(folder, {}, true);
-      set({ toggleSave: null });
+      set({ toggleSave: null, toggleSync: null });
       if (failure) set({ error: failure });
     },
 

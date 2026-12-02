@@ -11,6 +11,7 @@ use crate::ini_parser::{parser, text};
 use crate::mesh_loader::decode;
 use crate::mesh_loader::model::{MeshPart, MeshPreview, PreviewToggle, PreviewToggleValue};
 use crate::mesh_loader::resources::{self, IniResource};
+use crate::mesh_loader::sync::{self, TogglePlan};
 use crate::mesh_loader::toggles;
 use crate::mesh_loader::variants::{self, Harvest, ToggleState};
 use crate::mesh_loader::{encode_f32, encode_u32};
@@ -80,24 +81,45 @@ pub struct SavedToggles {
     /// Toggles declared by more than one INI, so the namespace the loader
     /// keeps them under cannot be decided without guessing.
     pub ambiguous: Vec<String>,
+    /// True when the game was running at save time, so a watcher keeps the
+    /// values in `d3dx_user.ini` after 3DMigoto rewrites the file.
+    pub game_running: bool,
+    /// What to keep applied; internal, never sent to the panel.
+    #[serde(skip)]
+    pub plan: Option<TogglePlan>,
 }
 
 /// Persist the preview's toggle choices where the loader reads them, so the
 /// game starts with the same outfit the preview shows.
 #[tauri::command]
 pub async fn save_preview_toggles(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     folder_name: String,
     values: Vec<PreviewToggleValue>,
 ) -> AppResult<SavedToggles> {
     let mods = mods_dir(&state)?;
     let config_dir = state.paths.config_dir.clone();
+    let registry = state.toggle_sync.clone();
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let mut saved = tauri::async_runtime::spawn_blocking(move || {
         write_preview_toggles(&mods, &config_dir, &folder_name, &values)
     })
     .await
-    .map_err(|error| AppError::Task(error.to_string()))?
+    .map_err(|error| AppError::Task(error.to_string()))??;
+
+    // 3DMigoto rewrites `d3dx_user.ini` from its in-memory values while it
+    // runs, so a value written now would be clobbered on the next F10/exit.
+    // While the game is up, keep re-merging only our keys — bounded, debounced,
+    // and reported to the panel if it cannot keep up or the file is locked.
+    saved.game_running = sync::game_running();
+    if saved.game_running {
+        if let Some(plan) = saved.plan.take() {
+            sync::arm(&app, &registry, plan);
+        }
+    }
+
+    Ok(saved)
 }
 
 /// The toggle values the app remembers for one mod, what it dropped because the
@@ -155,6 +177,13 @@ pub async fn reset_preview_toggles(
 ) -> AppResult<RemovedToggles> {
     let mods = mods_dir(&state)?;
     let config_dir = state.paths.config_dir.clone();
+
+    // Stop owning this mod's keys before clearing them, so a running watcher
+    // cannot re-apply the values the reset is about to remove.
+    let (_, base_name) = scanner::split_disabled(&folder_name);
+    if let Ok(mut registry) = state.toggle_sync.lock() {
+        registry.forget_mod(&toggles::folder_key(&base_name));
+    }
 
     tauri::async_runtime::spawn_blocking(move || {
         clear_preview_toggles(&mods, &config_dir, &folder_name)
@@ -302,7 +331,15 @@ fn write_preview_toggles(
         None
     } else {
         let backup = text::backup_once(&user_ini)?;
-        text::write_atomic(&user_ini, &text::encode(&updated, encoding))?;
+        // 3DMigoto holds `d3dx_user.ini` open while it saves; if that window is
+        // hit, say so instead of a bare file-system error, and never pretend the
+        // value reached the game.
+        text::write_atomic(&user_ini, &text::encode(&updated, encoding)).map_err(|error| {
+            AppError::Preview(format!(
+                "Could not write {} — the game (or another program) may have the file open: {error}",
+                user_ini.display()
+            ))
+        })?;
         backup
     };
 
@@ -315,12 +352,28 @@ fn write_preview_toggles(
     }
     toggles::save(&store_path, &store)?;
 
+    // The exact lines a running game may clobber: only this mod's declared
+    // toggles under the INI that declares them, nothing else in the file.
+    let plan = Some(TogglePlan {
+        file: user_ini.clone(),
+        owned: entries
+            .iter()
+            .map(|(relative, name, number)| sync::OwnedKey {
+                folder: toggles::folder_key(&base_name),
+                key: variants::user_config_key(&base_name, relative, name),
+                value: number.clone(),
+            })
+            .collect(),
+    });
+
     Ok(SavedToggles {
         file: user_ini.display().to_string(),
         backup,
         written,
         missing,
         ambiguous,
+        game_running: false,
+        plan,
     })
 }
 

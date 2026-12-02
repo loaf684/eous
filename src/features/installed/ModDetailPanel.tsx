@@ -40,7 +40,11 @@ import { useHotkeysStore } from "@/store/hotkeys";
 import { useModsStore } from "@/store/mods";
 import { usePreviewStore } from "@/store/preview";
 import type { InstalledMod, ModHotkey } from "@/types/mods";
-import type { PreviewToggle, PreviewToggleSave } from "@/types/preview";
+import type {
+  PreviewToggle,
+  PreviewToggleSave,
+  PreviewToggleSync,
+} from "@/types/preview";
 import { describeHotkey } from "./hotkeyLabels";
 
 interface ModDetailPanelProps {
@@ -121,11 +125,18 @@ export function ToggleOptions({
 }
 
 /**
- * Where a toggle change went, shown next to Reset. The 3DMigoto caveat is in
- * the visible text because the game rewrites `d3dx_user.ini` itself while it
- * runs, so a value saved from here can be overwritten until the game is closed.
+ * Where a toggle change went, shown next to Reset. When the game is running,
+ * the backend keeps re-applying only this mod's keys after 3DMigoto rewrites
+ * `d3dx_user.ini`; the watcher reports when it repaired a rewrite and when it
+ * gave up, so the note never claims more than the file actually holds.
  */
-function ToggleSaveStatus({ saved }: { saved: PreviewToggleSave | null }) {
+function ToggleSaveStatus({
+  saved,
+  sync,
+}: {
+  saved: PreviewToggleSave | null;
+  sync: PreviewToggleSync | null;
+}) {
   const refused = saved
     ? [
         saved.missing.length > 0
@@ -150,12 +161,40 @@ function ToggleSaveStatus({ saved }: { saved: PreviewToggleSave | null }) {
     );
   }
 
+  if (sync?.state === "bound" || sync?.state === "locked") {
+    return (
+      <span
+        className="text-[9px] text-amber-400"
+        title={sync.message}
+      >
+        {sync.state === "bound"
+          ? "Saved · game keeps rewriting it"
+          : "Saved · file locked"}
+      </span>
+    );
+  }
+
+  if (sync?.state === "applied") {
+    return (
+      <span
+        className="text-[9px] text-acid-300/80"
+        title={sync.message}
+      >
+        Saved · kept while the game runs
+      </span>
+    );
+  }
+
   return (
     <span
       className="text-[9px] text-zinc-600"
-      title="3DMigoto rewrites d3dx_user.ini while the game runs, so close the game for a saved value to stick."
+      title={
+        saved?.gameRunning
+          ? "3DMigoto rewrites d3dx_user.ini on F10 and exit; ZZMM re-applies only this mod's saved values after each rewrite."
+          : "Saved in the app and in d3dx_user.ini."
+      }
     >
-      Saved · close the game to keep it
+      {saved?.gameRunning ? "Saved · kept while the game runs" : "Saved"}
     </span>
   );
 }
@@ -206,6 +245,7 @@ export function ModDetailPanel({
   const outline = usePreviewStore((state) => state.outline);
   const toggleValues = usePreviewStore((state) => state.toggleValues);
   const toggleSave = usePreviewStore((state) => state.toggleSave);
+  const toggleSync = usePreviewStore((state) => state.toggleSync);
   const togglePart = usePreviewStore((state) => state.togglePart);
   const setWireframe = usePreviewStore((state) => state.setWireframe);
   const setOutline = usePreviewStore((state) => state.setOutline);
@@ -861,7 +901,7 @@ export function ModDetailPanel({
                   ))}
                   {togglesOverridden ? (
                     <div className="ml-auto flex items-center gap-2">
-                      <ToggleSaveStatus saved={toggleSave} />
+                      <ToggleSaveStatus saved={toggleSave} sync={toggleSync} />
                       <button
                         type="button"
                         onClick={() => void resetToggles()}
@@ -884,7 +924,7 @@ export function ModDetailPanel({
                     </span>
                     {togglesOverridden ? (
                       <div className="ml-auto flex items-center gap-2">
-                        <ToggleSaveStatus saved={toggleSave} />
+                        <ToggleSaveStatus saved={toggleSave} sync={toggleSync} />
                         <button
                           type="button"
                           onClick={() => void resetToggles()}
