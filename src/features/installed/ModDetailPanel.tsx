@@ -33,17 +33,14 @@ import { SuggestionInput } from "@/components/ui/SuggestionInput";
 import { Switch } from "@/components/ui/Switch";
 import { KeyCapture } from "@/features/hotkeys/KeyCapture";
 import { ModelViewer } from "@/features/preview/ModelViewer";
-import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { compareModCategories } from "@/lib/modCategoryOrder";
-import { toUserMessage } from "@/lib/errors";
 import { formatBytes, formatIsoDate } from "@/lib/format";
 import { useHotkeysStore } from "@/store/hotkeys";
 import { useModsStore } from "@/store/mods";
 import { usePreviewStore } from "@/store/preview";
-import { toast } from "@/store/toasts";
 import type { InstalledMod, ModHotkey } from "@/types/mods";
-import type { PreviewToggle } from "@/types/preview";
+import type { PreviewToggle, PreviewToggleSave } from "@/types/preview";
 import { describeHotkey } from "./hotkeyLabels";
 
 interface ModDetailPanelProps {
@@ -116,6 +113,46 @@ export function ToggleOptions({
   );
 }
 
+/**
+ * Where a toggle change went, shown next to Reset. The 3DMigoto caveat is in
+ * the visible text because the game rewrites `d3dx_user.ini` itself while it
+ * runs, so a value saved from here can be overwritten until the game is closed.
+ */
+function ToggleSaveStatus({ saved }: { saved: PreviewToggleSave | null }) {
+  const refused = saved
+    ? [
+        saved.missing.length > 0
+          ? `not declared by this mod: ${saved.missing.join(", ")}`
+          : null,
+        saved.ambiguous.length > 0
+          ? `declared in several INIs: ${saved.ambiguous.join(", ")}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
+  if (refused) {
+    return (
+      <span
+        className="text-[9px] text-amber-400"
+        title="These toggles stayed in the preview only; the game's file was not changed for them."
+      >
+        {refused}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="text-[9px] text-zinc-600"
+      title="3DMigoto rewrites d3dx_user.ini while the game runs, so close the game for a saved value to stick."
+    >
+      Saved · close the game to keep it
+    </span>
+  );
+}
+
 export function ModDetailPanel({
   mod,
   busy,
@@ -161,6 +198,7 @@ export function ModDetailPanel({
   const wireframe = usePreviewStore((state) => state.wireframe);
   const outline = usePreviewStore((state) => state.outline);
   const toggleValues = usePreviewStore((state) => state.toggleValues);
+  const toggleSave = usePreviewStore((state) => state.toggleSave);
   const togglePart = usePreviewStore((state) => state.togglePart);
   const setWireframe = usePreviewStore((state) => state.setWireframe);
   const setOutline = usePreviewStore((state) => state.setOutline);
@@ -293,59 +331,6 @@ export function ModDetailPanel({
   const toggleCount = previewForMod?.toggles.length ?? 0;
   const compactToggles = toggleCount <= 8;
   const togglesOverridden = Object.keys(toggleValues).length > 0;
-
-  const [savingToggles, setSavingToggles] = useState(false);
-
-  // Writes the chosen values into the loader's d3dx_user.ini, which is the file
-  // the preview itself reads, so the game starts with the outfit on screen.
-  const saveTogglesToGame = async () => {
-    if (Object.keys(toggleValues).length === 0) return;
-    setSavingToggles(true);
-
-    try {
-      const saved = await api.preview.save(mod.folderName, toggleValues);
-      const count = saved.written.length;
-      const caveat =
-        "Close the game for these to stick: 3DMigoto rewrites this file while it runs.";
-      const refused = [
-        saved.missing.length > 0
-          ? `not declared by this mod: ${saved.missing.join(", ")}`
-          : null,
-        saved.ambiguous.length > 0
-          ? `declared in several INIs: ${saved.ambiguous.join(", ")}`
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-
-      if (count > 0) {
-        toast.success(
-          count === 1 ? "Saved 1 toggle to the game" : `Saved ${count} toggles to the game`,
-          [
-            `${saved.file}${saved.backup ? ` · backup ${saved.backup}` : ""}`,
-            refused ? `Refused: ${refused}` : null,
-            caveat,
-          ]
-            .filter(Boolean)
-            .join(" — "),
-        );
-      } else {
-        // The command only refuses: nothing was written, and that is not an
-        // error by itself, so say which toggles were skipped and why.
-        toast.info(
-          "Nothing was saved",
-          `${refused ? `Refused: ${refused}. ` : "The mod does not declare these toggles. "}${caveat}`,
-        );
-      }
-      // The saved file is now the source of the state, so dropping the preview
-      // overrides shows exactly what the game will load.
-      void resetToggles();
-    } catch (error) {
-      toast.error("Could not save the toggles", toUserMessage(error));
-    } finally {
-      setSavingToggles(false);
-    }
-  };
 
   // The expanded stage belongs to the 3D viewer only; switching to the image
   // carousel or losing the mesh docks it back into the panel. A preview with no
@@ -845,21 +830,13 @@ export function ModDetailPanel({
                     </div>
                   ))}
                   {togglesOverridden ? (
-                    <div className="ml-auto flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void saveTogglesToGame()}
-                        disabled={savingToggles}
-                        className="rounded-full border border-acid-400/40 bg-acid-400/10 px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-acid-300 transition-colors hover:bg-acid-400/20 disabled:opacity-40"
-                        title="Write these choices into d3dx_user.ini so the game loads the same outfit"
-                      >
-                        {savingToggles ? "Saving..." : "Save to game"}
-                      </button>
+                    <div className="ml-auto flex items-center gap-2">
+                      <ToggleSaveStatus saved={toggleSave} />
                       <button
                         type="button"
                         onClick={() => void resetToggles()}
                         className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200"
-                        title="Return to the in-game toggle state"
+                        title="Discard the stored values so the mod's own defaults apply"
                       >
                         Reset
                       </button>
@@ -876,21 +853,13 @@ export function ModDetailPanel({
                       {toggleCount}
                     </span>
                     {togglesOverridden ? (
-                      <div className="ml-auto flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void saveTogglesToGame()}
-                          disabled={savingToggles}
-                          className="rounded-full border border-acid-400/40 bg-acid-400/10 px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-acid-300 transition-colors hover:bg-acid-400/20 disabled:opacity-40"
-                          title="Write these choices into d3dx_user.ini so the game loads the same outfit"
-                        >
-                          {savingToggles ? "Saving..." : "Save to game"}
-                        </button>
+                      <div className="ml-auto flex items-center gap-2">
+                        <ToggleSaveStatus saved={toggleSave} />
                         <button
                           type="button"
                           onClick={() => void resetToggles()}
                           className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200"
-                          title="Return to the in-game toggle state"
+                          title="Discard the stored values so the mod's own defaults apply"
                         >
                           Reset
                         </button>

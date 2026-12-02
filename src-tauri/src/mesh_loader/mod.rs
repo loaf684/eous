@@ -9,6 +9,7 @@ pub mod commands;
 pub mod decode;
 pub mod model;
 pub mod resources;
+pub mod toggles;
 pub mod variants;
 
 use base64::engine::general_purpose::STANDARD;

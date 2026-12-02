@@ -11,6 +11,7 @@ use crate::ini_parser::{parser, text};
 use crate::mesh_loader::decode;
 use crate::mesh_loader::model::{MeshPart, MeshPreview, PreviewToggle, PreviewToggleValue};
 use crate::mesh_loader::resources::{self, IniResource};
+use crate::mesh_loader::toggles;
 use crate::mesh_loader::variants::{self, Harvest, ToggleState};
 use crate::mesh_loader::{encode_f32, encode_u32};
 use crate::mods::{actions, metadata, scanner};
@@ -90,48 +91,100 @@ pub async fn save_preview_toggles(
     values: Vec<PreviewToggleValue>,
 ) -> AppResult<SavedToggles> {
     let mods = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        write_preview_toggles(&mods, &folder_name, &values)
+        write_preview_toggles(&mods, &config_dir, &folder_name, &values)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
 }
 
-/// Write each value under the namespace of the INI that declares it:
-/// `$\mods\<folder>\<ini>\<var> = <value>` in `d3dx_user.ini`, which the
-/// loader reads back on the next start. Only variables this mod itself declares
-/// in `[Constants]` are written, and only numeric values, so a stale panel
-/// selection cannot invent a variable or push a text value into the file.
-fn write_preview_toggles(
-    mods: &Path,
-    folder_name: &str,
-    values: &[PreviewToggleValue],
-) -> AppResult<SavedToggles> {
-    let root = actions::mod_dir(mods, folder_name)?;
+/// The toggle values the app remembers for one mod, what it dropped because the
+/// mod no longer declares them, and what it adopted from `d3dx_user.ini`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewToggleState {
+    /// Stored values for this mod, one per declared `$variable`.
+    pub values: Vec<PreviewToggleValue>,
+    /// Variables dropped from the store because the mod no longer declares
+    /// them; they can neither resurface nor be applied.
+    pub dropped: Vec<String>,
+    /// Variables whose value was adopted from `d3dx_user.ini` because it
+    /// predates this store.
+    pub migrated: Vec<String>,
+    /// The store file the values live in.
+    pub file: String,
+}
 
-    let mut dirs = vec![root.clone(), mods.to_path_buf()];
+/// What a reset removed, so the panel can say the mod's `[Constants]` defaults
+/// apply again.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedToggles {
+    /// `d3dx_user.ini` that was cleared, when one was found.
+    pub file: Option<String>,
+    /// Backup kept on the first write of a session.
+    pub backup: Option<String>,
+    /// Variables whose stored value (and game-file line) was removed.
+    pub removed: Vec<String>,
+}
+
+/// The toggle values the app remembers for one mod.
+#[tauri::command]
+pub async fn get_preview_toggles(
+    state: State<'_, AppState>,
+    folder_name: String,
+) -> AppResult<PreviewToggleState> {
+    let mods = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        read_preview_toggles(&mods, &config_dir, &folder_name)
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+/// Forget every toggle value stored for one mod, dropping the same keys from
+/// the game's `d3dx_user.ini` so its `[Constants]` defaults apply again.
+#[tauri::command]
+pub async fn reset_preview_toggles(
+    state: State<'_, AppState>,
+    folder_name: String,
+) -> AppResult<RemovedToggles> {
+    let mods = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        clear_preview_toggles(&mods, &config_dir, &folder_name)
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+/// Directories the loader's `d3dx_user.ini` / `3DUser.ini` can live in, most
+/// specific first: the mod folder, the Mods folder, then the loader root.
+fn user_config_dirs(mods: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![root.to_path_buf(), mods.to_path_buf()];
     if let Some(parent) = mods.parent() {
         dirs.push(parent.to_path_buf());
         if let Some(grandparent) = parent.parent() {
             dirs.push(grandparent.to_path_buf());
         }
     }
-    let user_ini = dirs
-        .iter()
+    dirs
+}
+
+fn find_user_ini(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
         .flat_map(|dir| ["d3dx_user.ini", "3DUser.ini"].map(|name| dir.join(name)))
         .find(|path| path.is_file())
-        .ok_or_else(|| {
-            AppError::Preview(
-                "No d3dx_user.ini or 3DUser.ini was found next to the loader, so there is nowhere the game would read the saved values from."
-                    .to_string(),
-            )
-        })?;
+}
 
-    // Only the INIs that declare a variable can name its namespace; a variable
-    // from a stale panel is reported, never written.
-    let mut parsed: Vec<(String, Vec<parser::IniLine>)> = Vec::new();
-    for (relative, path, _size) in collect_ini_files(&root)
+/// The mod's non-backup INIs, read once: relative path and parsed lines.
+fn parse_mod_inis(root: &Path) -> Vec<(String, Vec<parser::IniLine>)> {
+    collect_ini_files(root)
         .into_iter()
         .filter(|(relative, _, _)| {
             let name = relative
@@ -142,14 +195,55 @@ fn write_preview_toggles(
             !is_ignored_ini_name(&name)
         })
         .take(MAX_INIS)
-    {
-        let Ok((content, _encoding)) = text::read(&path) else {
-            continue;
-        };
-        parsed.push((relative, parser::split_lines(&content)));
-    }
+        .filter_map(|(relative, path, _size)| {
+            let (content, _encoding) = text::read(&path).ok()?;
+            Some((relative, parser::split_lines(&content)))
+        })
+        .collect()
+}
 
-    let mut entries: Vec<(String, String)> = Vec::new();
+/// `(INI relative path, variable)` pairs the mod's `[Constants]` blocks declare.
+/// A stored value must still be in this set to be read back or applied.
+fn toggle_declarations(root: &Path) -> Vec<(String, String)> {
+    let mut declarations = Vec::new();
+    for (relative, lines) in parse_mod_inis(root) {
+        for name in variants::declared_constants(&lines) {
+            declarations.push((relative.clone(), name));
+        }
+    }
+    declarations
+}
+
+/// Write each value under the namespace of the INI that declares it:
+/// `$\mods\<folder>\<ini>\<var> = <value>` in `d3dx_user.ini`, which the
+/// loader reads back on the next start, and remember it in the app store so a
+/// switch, a disable or a restart cannot lose it. Only variables this mod
+/// itself declares in `[Constants]` are written, and only numeric values, so a
+/// stale panel selection cannot invent a variable or push a text value into the
+/// file.
+fn write_preview_toggles(
+    mods: &Path,
+    config_dir: &Path,
+    folder_name: &str,
+    values: &[PreviewToggleValue],
+) -> AppResult<SavedToggles> {
+    let root = actions::mod_dir(mods, folder_name)?;
+    // The folder keeps the `DISABLED_` prefix on disk, but the loader names the
+    // persisted namespace after the mod folder itself, so a value survives a
+    // disable and a re-enable under one key.
+    let (_, base_name) = scanner::split_disabled(folder_name);
+    let user_ini = find_user_ini(&user_config_dirs(mods, &root)).ok_or_else(|| {
+        AppError::Preview(
+            "No d3dx_user.ini or 3DUser.ini was found next to the loader, so there is nowhere the game would read the saved values from."
+                .to_string(),
+        )
+    })?;
+
+    // Only the INIs that declare a variable can name its namespace; a variable
+    // from a stale panel is reported, never written.
+    let parsed = parse_mod_inis(&root);
+
+    let mut entries: Vec<(String, String, String)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut ambiguous: Vec<String> = Vec::new();
     for value in values {
@@ -177,10 +271,7 @@ fn write_preview_toggles(
                 continue;
             }
         };
-        entries.push((
-            variants::user_config_key(folder_name, &relative, &value.name),
-            number,
-        ));
+        entries.push((relative, value.name.clone(), number));
     }
 
     if entries.is_empty() {
@@ -199,10 +290,11 @@ fn write_preview_toggles(
     let (content, encoding) = text::read(&user_ini)?;
     let mut updated = content;
     let mut written: Vec<String> = Vec::new();
-    for (key, value) in &entries {
-        if let Some(next) = variants::write_user_value(&updated, key, value) {
+    for (relative, name, number) in &entries {
+        let key = variants::user_config_key(&base_name, relative, name);
+        if let Some(next) = variants::write_user_value(&updated, &key, number) {
             updated = next;
-            written.push(key.clone());
+            written.push(key);
         }
     }
 
@@ -214,12 +306,143 @@ fn write_preview_toggles(
         backup
     };
 
+    // Recorded after the game's file: a write that failed changes nothing here
+    // either, so the preview and the game never start from different values.
+    let store_path = toggles::path_in(config_dir);
+    let mut store = toggles::load(&store_path);
+    for (relative, name, number) in &entries {
+        store.set(&base_name, relative, name, number);
+    }
+    toggles::save(&store_path, &store)?;
+
     Ok(SavedToggles {
         file: user_ini.display().to_string(),
         backup,
         written,
         missing,
         ambiguous,
+    })
+}
+
+/// Read the stored toggle values for one mod, dropping what the mod no longer
+/// declares and adopting what only exists in `d3dx_user.ini`.
+fn read_preview_toggles(
+    mods: &Path,
+    config_dir: &Path,
+    folder_name: &str,
+) -> AppResult<PreviewToggleState> {
+    let root = actions::mod_dir(mods, folder_name)?;
+    let (_, base_name) = scanner::split_disabled(folder_name);
+    let declared = toggle_declarations(&root);
+
+    let store_path = toggles::path_in(config_dir);
+    let mut store = toggles::load(&store_path);
+
+    // A value for a toggle the mod no longer declares must not resurface, and
+    // one moved to another INI must start from the mod's own default: drop both.
+    let mut dropped = store.retain_declared(&base_name, &declared);
+
+    // Values the app wrote before this store existed live only in the game's
+    // file. Adopt them once, so the game rewriting that file cannot lose them.
+    let mut saved_dirs = user_config_dirs(mods, &root);
+    saved_dirs.sort();
+    saved_dirs.dedup();
+    let saved = variants::read_toggle_state(&saved_dirs, &base_name);
+
+    let mut migrated = Vec::new();
+    if saved.from_user_config {
+        for (ini, name) in &declared {
+            if store.value(&base_name, name).is_some() {
+                continue;
+            }
+            if let Some(value) = saved.value(name) {
+                store.set(&base_name, ini, name, value);
+                migrated.push(name.clone());
+            }
+        }
+    }
+
+    if !dropped.is_empty() || !migrated.is_empty() {
+        toggles::save(&store_path, &store)?;
+    }
+
+    dropped.sort();
+    dropped.dedup();
+    migrated.sort();
+    migrated.dedup();
+
+    let mut values: Vec<PreviewToggleValue> = store
+        .entries(&base_name)
+        .into_iter()
+        .map(|entry| PreviewToggleValue {
+            name: entry.name,
+            value: entry.value,
+        })
+        .collect();
+    values.sort_by(|left, right| left.name.cmp(&right.name));
+
+    Ok(PreviewToggleState {
+        values,
+        dropped,
+        migrated,
+        file: store_path.display().to_string(),
+    })
+}
+
+/// Forget one mod's stored values and the matching `d3dx_user.ini` keys, so the
+/// next build falls back to the mod's own `[Constants]` defaults.
+fn clear_preview_toggles(
+    mods: &Path,
+    config_dir: &Path,
+    folder_name: &str,
+) -> AppResult<RemovedToggles> {
+    let root = actions::mod_dir(mods, folder_name)?;
+    let (_, base_name) = scanner::split_disabled(folder_name);
+    let declared = toggle_declarations(&root);
+
+    let store_path = toggles::path_in(config_dir);
+    let mut store = toggles::load(&store_path);
+    let removed = store.remove_mod(&base_name);
+    if !removed.is_empty() {
+        toggles::save(&store_path, &store)?;
+    }
+
+    let mut names: BTreeSet<String> = removed.into_iter().map(|entry| entry.name).collect();
+
+    let Some(user_ini) = find_user_ini(&user_config_dirs(mods, &root)) else {
+        return Ok(RemovedToggles {
+            file: None,
+            backup: None,
+            removed: names.into_iter().collect(),
+        });
+    };
+
+    let (content, encoding) = text::read(&user_ini)?;
+    let mut updated = content;
+    let mut cleared = false;
+    // Clear every declared toggle, not just the stored ones: a value the game
+    // wrote itself, with no store entry yet, must not survive a reset.
+    for (ini, name) in &declared {
+        let key = variants::user_config_key(&base_name, ini, name);
+        if let Some(next) = variants::remove_user_value(&updated, &key) {
+            updated = next;
+            cleared = true;
+            names.insert(name.clone());
+        }
+    }
+
+    let backup = if cleared {
+        let backup = text::backup_once(&user_ini)?;
+        text::write_atomic(&user_ini, &text::encode(&updated, encoding))?;
+        backup
+    } else {
+        None
+    };
+
+    Ok(RemovedToggles {
+        file: Some(user_ini.display().to_string()),
+        backup,
+        removed: names.into_iter().collect(),
     })
 }
 
@@ -2376,6 +2599,11 @@ mod pipeline_tests {
             }
         }
 
+        /// The app config folder the toggle store lives in.
+        fn config_dir(&self) -> PathBuf {
+            self.root.join("config")
+        }
+
         fn write(&self, relative: &str, bytes: &[u8]) {
             let path = self.dir.join(relative.replace('/', "\\"));
             if let Some(parent) = path.parent() {
@@ -2661,6 +2889,7 @@ drawindexed = 3, 0, 0
 
         let saved = write_preview_toggles(
             &mods,
+            &mods.join("config"),
             "SaveMod",
             &[
                 PreviewToggleValue {
@@ -2734,6 +2963,7 @@ drawindexed = 3, 0, 0
 
         let saved = write_preview_toggles(
             &scratch.root,
+            &scratch.config_dir(),
             &scratch.folder,
             &[PreviewToggleValue {
                 name: "Show_Hat".to_string(),
@@ -2778,6 +3008,7 @@ drawindexed = 3, 0, 0
 
         let result = write_preview_toggles(
             &mods,
+            &mods.join("config"),
             "AmbigMod",
             &[PreviewToggleValue {
                 name: "jacket".to_string(),
@@ -2787,6 +3018,225 @@ drawindexed = 3, 0, 0
         assert!(result.is_err(), "ambiguous namespace must not be guessed");
 
         let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    /// INI with both variants of `$show_hat` behind a real `[Key*]` control, so
+    /// a stored value is offered and applied.
+    fn hat_mod(name: &str) -> Scratch {
+        let scratch = Scratch::new(name);
+        scratch.write_text(
+            &format!("{name}.ini"),
+            "[Constants]\n\
+             global persist $show_hat = 0\n\
+             \n\
+             [ResourceHatOffPosition]\nfilename = HatOffPosition.buf\nstride = 40\n\n\
+             [ResourceHatOnPosition]\nfilename = HatOnPosition.buf\nstride = 40\n\n\
+             [ResourceHatIB]\nfilename = Hat.ib\nformat = DXGI_FORMAT_R16_UINT\n\n\
+             [KeyToggleHat]\nkey = VK_F1\ntype = cycle\n$show_hat = 1\n\n\
+             [TextureOverrideHat]\n\
+             if $show_hat == 0\n\
+             \tvb0 = ResourceHatOffPosition\n\
+             \tib = ResourceHatIB\n\
+             \tdrawindexed = 3, 0, 0\n\
+             else\n\
+             \tvb0 = ResourceHatOnPosition\n\
+             \tib = ResourceHatIB\n\
+             \tdrawindexed = 3, 0, 0\n\
+             endif\n",
+        );
+        scratch.write(
+            "HatOffPosition.buf",
+            &position_buf(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        );
+        scratch.write(
+            "HatOnPosition.buf",
+            &position_buf(&[[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]),
+        );
+        scratch.write("Hat.ib", &u16_indices(&[0, 1, 2]));
+        fs::write(scratch.root.join("d3dx_user.ini"), "[Constants]\n").expect("user ini");
+        scratch
+    }
+
+    #[test]
+    fn a_stored_toggle_survives_the_game_rewriting_its_file() {
+        let scratch = hat_mod("PersistMod");
+
+        let saved = write_preview_toggles(
+            &scratch.root,
+            &scratch.config_dir(),
+            &scratch.folder,
+            &[PreviewToggleValue {
+                name: "show_hat".to_string(),
+                value: "1".to_string(),
+            }],
+        )
+        .expect("saved");
+        assert_eq!(saved.written.len(), 1, "{saved:?}");
+
+        // Reloading from disk (a restart, a switch back) must return the value.
+        let state =
+            read_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
+                .expect("state");
+        assert_eq!(
+            state.values,
+            vec![PreviewToggleValue {
+                name: "show_hat".to_string(),
+                value: "1".to_string(),
+            }]
+        );
+        assert!(state.migrated.is_empty(), "{state:?}");
+        assert!(state.dropped.is_empty(), "{state:?}");
+
+        // 3DMigoto rewrites `d3dx_user.ini` while the game runs. The app's own
+        // copy keeps the value, so the preview still shows the chosen variant.
+        fs::write(scratch.root.join("d3dx_user.ini"), "[Constants]\n").expect("rewrite");
+        let state =
+            read_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
+                .expect("state");
+        assert_eq!(state.values.len(), 1, "{state:?}");
+        assert_eq!(state.values[0].value, "1");
+
+        // And the value the app hands back is the one the preview renders with.
+        let preview = build_preview(
+            &scratch.root,
+            &scratch.folder,
+            Some(state.values.clone()),
+        )
+        .expect("preview");
+        assert_eq!(preview.parts[0].name, "HatOn", "{:?}", preview.parts);
+    }
+
+    #[test]
+    fn a_stored_value_the_mod_no_longer_declares_is_not_read_back() {
+        let scratch = hat_mod("StaleMod");
+
+        // One value for a variable the mod dropped, one for a variable that
+        // moved to a different INI: neither may resurface.
+        let store_path = toggles::path_in(&scratch.config_dir());
+        let mut store = toggles::load(&store_path);
+        store.set("StaleMod", "StaleMod.ini", "jacket", "1");
+        store.set("StaleMod", "old.ini", "show_hat", "1");
+        toggles::save(&store_path, &store).expect("save");
+
+        let state =
+            read_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
+                .expect("state");
+        assert!(state.values.is_empty(), "{state:?}");
+        assert_eq!(
+            state.dropped,
+            vec!["jacket".to_string(), "show_hat".to_string()]
+        );
+
+        // Pruned, not just filtered, so it cannot resurface on a later read.
+        let reloaded = toggles::load(&store_path);
+        assert!(
+            reloaded.entries("StaleMod").is_empty(),
+            "{:?}",
+            reloaded.entries("StaleMod")
+        );
+
+        // A newly declared toggle starts from the mod's own default, not the
+        // stale value: the preview draws the INI default variant.
+        let preview = build_preview(&scratch.root, &scratch.folder, None).expect("preview");
+        assert_eq!(preview.parts[0].name, "HatOff", "{:?}", preview.parts);
+    }
+
+    #[test]
+    fn values_written_before_the_store_existed_are_adopted() {
+        let scratch = hat_mod("LegacyMod");
+        // A value the app wrote into the game's file before this store existed.
+        fs::write(
+            scratch.root.join("d3dx_user.ini"),
+            "[Constants]\n$\\mods\\legacymod\\legacymod.ini\\show_hat = 1\n",
+        )
+        .expect("user ini");
+
+        let state =
+            read_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
+                .expect("state");
+        assert_eq!(state.values.len(), 1, "{state:?}");
+        assert_eq!(state.values[0].value, "1");
+        assert_eq!(state.migrated, vec!["show_hat".to_string()]);
+
+        // Adopted into the store, so it survives the game rewriting its file.
+        let store = toggles::load(&toggles::path_in(&scratch.config_dir()));
+        assert_eq!(store.value("LegacyMod", "show_hat").as_deref(), Some("1"));
+
+        fs::write(scratch.root.join("d3dx_user.ini"), "[Constants]\n").expect("rewrite");
+        let again =
+            read_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
+                .expect("state");
+        assert_eq!(again.values.len(), 1, "{again:?}");
+        assert!(again.migrated.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn a_disabled_folder_keeps_the_same_stored_key() {
+        let scratch = hat_mod("DisableMod");
+        write_preview_toggles(
+            &scratch.root,
+            &scratch.config_dir(),
+            &scratch.folder,
+            &[PreviewToggleValue {
+                name: "show_hat".to_string(),
+                value: "1".to_string(),
+            }],
+        )
+        .expect("saved");
+
+        // Disabling renames the folder; the store keeps one key for it.
+        let disabled = scratch.root.join("DISABLED_DisableMod");
+        fs::rename(&scratch.dir, &disabled).expect("disable");
+        let state = read_preview_toggles(
+            &scratch.root,
+            &scratch.config_dir(),
+            "DISABLED_DisableMod",
+        )
+        .expect("state");
+        assert_eq!(state.values.len(), 1, "{state:?}");
+        assert_eq!(state.values[0].value, "1");
+
+        // The game's namespace is the mod folder itself, so re-enabling reads
+        // the same line instead of a second, disabled-only one.
+        let user = fs::read_to_string(scratch.root.join("d3dx_user.ini")).expect("read");
+        assert!(
+            user.contains("$\\mods\\disablemod\\disablemod.ini\\show_hat = 1"),
+            "{user}"
+        );
+        assert!(!user.contains("disabled_disablemod"), "{user}");
+    }
+
+    #[test]
+    fn a_reset_clears_the_store_and_the_games_file() {
+        let scratch = hat_mod("ResetMod");
+        write_preview_toggles(
+            &scratch.root,
+            &scratch.config_dir(),
+            &scratch.folder,
+            &[PreviewToggleValue {
+                name: "show_hat".to_string(),
+                value: "1".to_string(),
+            }],
+        )
+        .expect("saved");
+
+        let removed =
+            clear_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
+                .expect("reset");
+        assert_eq!(removed.removed, vec!["show_hat".to_string()]);
+
+        let user = fs::read_to_string(scratch.root.join("d3dx_user.ini")).expect("read");
+        assert!(!user.contains("show_hat"), "{user}");
+        let store = toggles::load(&toggles::path_in(&scratch.config_dir()));
+        assert!(store.entries("ResetMod").is_empty());
+
+        // With nothing stored, the preview falls back to the INI default.
+        let state =
+            read_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
+                .expect("state");
+        assert!(state.values.is_empty(), "{state:?}");
+        let preview = build_preview(&scratch.root, &scratch.folder, None).expect("preview");
+        assert_eq!(preview.parts[0].name, "HatOff", "{:?}", preview.parts);
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
-import type { MeshPreview } from "@/types/preview";
+import type { MeshPreview, PreviewToggleSave } from "@/types/preview";
 
 interface PreviewStore {
   modFolder: string | null;
@@ -18,10 +18,17 @@ interface PreviewStore {
    */
   outline: boolean;
   /**
-   * Explicit `$variable` choices from the preview controls. Sent with every
-   * build so a rebuild keeps the variant the user picked.
+   * Explicit `$variable` choices for the loaded mod, keyed by lower-cased
+   * variable name. Restored from the app's per-mod store on load, so switching
+   * to another mod, disabling the folder or restarting never drops back to the
+   * INI default. Sent with every build so a rebuild keeps the variant.
    */
   toggleValues: Record<string, string>;
+  /**
+   * The last save's outcome for the loaded mod, so the panel can say where the
+   * values went and which toggles it could not place.
+   */
+  toggleSave: PreviewToggleSave | null;
 
   load: (folderName: string) => Promise<void>;
   reload: () => Promise<void>;
@@ -37,6 +44,9 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
   // A newer build supersedes any older one still decoding; only the latest
   // response may land, so quick toggle clicks never show a stale variant.
   let request = 0;
+  // A newer load supersedes an older one still reading the stored values, so
+  // switching mods quickly cannot start a build for the mod that was left.
+  let loadRequest = 0;
 
   const build = async (
     folderName: string,
@@ -61,10 +71,17 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // A toggle change can add or drop parts: prune hidden names that the new
       // mesh no longer contains so a stale entry never hides a future part.
       const visible = new Set(preview.parts.map((part) => part.name));
+      // Only toggles the mesh actually offers are tracked: a stored value for a
+      // variable the mod no longer exposes must not mark the strip dirty.
+      const offered = new Set(preview.toggles.map((toggle) => toggle.name));
+      const keptToggles = Object.fromEntries(
+        Object.entries(toggleValues).filter(([name]) => offered.has(name)),
+      );
       set((state) => ({
         preview,
         isLoading: false,
         hiddenParts: state.hiddenParts.filter((name) => visible.has(name)),
+        toggleValues: keptToggles,
       }));
     } catch (error) {
       if (ticket !== request || get().modFolder !== folderName) return;
@@ -88,12 +105,30 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     wireframe: false,
     outline: true,
     toggleValues: {},
+    toggleSave: null,
 
     load: async (folderName) => {
-      // A different mod starts from its own saved in-game toggle state and a
-      // clean per-part visibility selection.
-      set({ hiddenParts: [] });
-      await build(folderName, {}, false);
+      // A different mod starts from its own stored toggle values and a clean
+      // per-part visibility selection.
+      const ticket = ++loadRequest;
+      set({ hiddenParts: [], toggleSave: null });
+
+      let stored: Record<string, string> = {};
+      let failure: string | null = null;
+      try {
+        stored = await api.preview.toggles(folderName);
+      } catch (error) {
+        // A store that cannot be read must not block the preview: the game's
+        // own `d3dx_user.ini` still drives it, and the panel says why nothing
+        // was restored.
+        failure = toUserMessage(error);
+      }
+
+      // A newer load already took over while the store was read.
+      if (ticket !== loadRequest) return;
+
+      await build(folderName, stored, false);
+      if (failure) set({ error: failure });
     },
 
     reload: async () => {
@@ -112,12 +147,39 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       const current = get().toggleValues[name] ?? toggle?.value;
       if (current === value) return;
 
-      await build(folder, { ...get().toggleValues, [name]: value }, true);
+      const next = { ...get().toggleValues, [name]: value };
+      await build(folder, next, true);
+
+      // Persist to the game's `d3dx_user.ini` and to the app's own record in one
+      // step, so the preview and the game load the same value after a switch, a
+      // disable, a restart, or the game rewriting its file. The preview keeps
+      // the choice even when the write fails; the panel then says why.
+      try {
+        const saved = await api.preview.save(folder, next);
+        if (get().modFolder === folder) set({ toggleSave: saved });
+      } catch (error) {
+        if (get().modFolder === folder) {
+          set({ toggleSave: null, error: toUserMessage(error) });
+        }
+      }
     },
 
     resetToggles: async () => {
       const folder = get().modFolder;
-      if (folder) await build(folder, {}, true);
+      if (!folder) return;
+
+      let failure: string | null = null;
+      try {
+        await api.preview.reset(folder);
+      } catch (error) {
+        failure = toUserMessage(error);
+      }
+
+      // Rebuild with nothing stored so the mod's own `[Constants]` default is
+      // what both the preview and the game apply.
+      await build(folder, {}, true);
+      set({ toggleSave: null });
+      if (failure) set({ error: failure });
     },
 
     togglePart: (name) =>
