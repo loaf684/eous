@@ -797,6 +797,41 @@ fn build_preview(
                 ));
             }
 
+            // The baked LightMap/MaterialMap sit beside the chosen diffuse in
+            // the same folder. They are found from the diffuse the part ended
+            // up with, so a part left neutral (or painted from the library)
+            // simply has none and keeps the previous look. A diffuse that did
+            // not decode gives no maps either: there is nothing to shade.
+            let (light_map, material_map) = if texture_match.url.is_some() {
+                texture_match
+                    .material
+                    .as_deref()
+                    .and_then(|name| resource_named(&textures, name, piece_scope))
+                    .map(|diffuse| {
+                        (
+                            find_side_map(
+                                &root,
+                                &textures,
+                                diffuse,
+                                LIGHT_MAP_KIND,
+                                &mut warnings,
+                                &mut texture_cache,
+                            ),
+                            find_side_map(
+                                &root,
+                                &textures,
+                                diffuse,
+                                MATERIAL_MAP_KIND,
+                                &mut warnings,
+                                &mut texture_cache,
+                            ),
+                        )
+                    })
+                    .unwrap_or((None, None))
+            } else {
+                (None, None)
+            };
+
             let mut files = source_files.clone();
             if let Some(resource) = &piece.index_resource {
                 files.push(file_label(resource));
@@ -829,6 +864,10 @@ fn build_preview(
                 texture: texture_match.url,
                 texture_error: texture_match.error,
                 material: texture_match.material,
+                light_map: light_map.as_ref().and_then(|map| map.url.clone()),
+                light_map_material: light_map.and_then(|map| map.material),
+                material_map: material_map.as_ref().and_then(|map| map.url.clone()),
+                material_map_material: material_map.and_then(|map| map.material),
                 has_alpha: texture_match.has_alpha,
                 source_files: files,
             });
@@ -1705,6 +1744,89 @@ fn is_diffuse(stem: &str) -> bool {
             || stem.contains("base_color"))
 }
 
+/// Kind words a diffuse file name ends with. Stripping one leaves the component
+/// the atlas paints, which is how a baked map beside it is recognised:
+/// `EllenBodyADiffuse` and `EllenBodyALightMap` both read as `ellenbodya`.
+const DIFFUSE_KINDS: &[&str] = &["diffuse", "albedo", "basecolor"];
+/// The baked ambient-occlusion/light atlas the game's shader samples.
+const LIGHT_MAP_KIND: &str = "lightmap";
+/// The per-texel surface-response atlas (smoothness/metalness masks).
+const MATERIAL_MAP_KIND: &str = "materialmap";
+
+/// Reduce a texture stem to the component it names: separators and case are
+/// dropped, then the map's kind word is removed wherever it appears.
+fn map_core(stem: &str, kinds: &[&str]) -> String {
+    let cleaned: String = stem
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+
+    for kind in kinds {
+        if cleaned.contains(kind) {
+            return cleaned.replace(kind, "");
+        }
+    }
+
+    cleaned
+}
+
+/// The declared/scanned resource a colour map came from, so its folder and stem
+/// can be read back. Prefers the definition in the drawing INI's folder, the
+/// same tiebreak the colour-map resolution uses.
+fn resource_named<'a>(
+    textures: &'a [IniResource],
+    name: &str,
+    scope: Option<&Path>,
+) -> Option<&'a IniResource> {
+    let matches = |texture: &&IniResource| {
+        texture
+            .filename
+            .as_deref()
+            .is_some_and(|filename| filename.eq_ignore_ascii_case(name))
+    };
+
+    if let Some(scope) = scope {
+        if let Some(found) = textures
+            .iter()
+            .find(|texture| matches(&texture) && texture.scope_dir() == Some(scope))
+        {
+            return Some(found);
+        }
+    }
+
+    textures.iter().find(|texture| matches(&texture))
+}
+
+/// The baked map of `kind` that pairs with a chosen diffuse atlas.
+///
+/// A mod ships these as `this =` replacements for the game's own LightMap /
+/// MaterialMap, never as a binding on the mod's draw (`ps-t3` carries the
+/// diffuse, `ps-t4` the normal), so the loader cannot learn them from the
+/// bindings. The rule mirrors the diffuse match: the same folder as the chosen
+/// diffuse, and a stem naming the same component once the kind word is
+/// stripped. A part with no such file gets nothing and keeps the previous look.
+fn find_side_map(
+    root: &Path,
+    textures: &[IniResource],
+    diffuse: &IniResource,
+    kind: &str,
+    warnings: &mut Vec<String>,
+    cache: &mut TextureCache,
+) -> Option<TextureMatch> {
+    let folder = diffuse.scope_dir();
+    let core = map_core(&diffuse.file_stem(), DIFFUSE_KINDS);
+
+    let chosen = textures
+        .iter()
+        .filter(|texture| texture.filename.is_some())
+        .filter(|texture| texture.lower_stem().contains(kind))
+        .filter(|texture| folder.is_none() || texture.scope_dir() == folder)
+        .find(|texture| map_core(&texture.file_stem(), &[kind]) == core)?;
+
+    Some(finish_texture(root, chosen, warnings, cache))
+}
+
 /// Match a texture resource by its `[Resource…]` section name (cover names
 /// such as `ResourceBody.Base`) or by file stem.
 fn named_resource<'a>(
@@ -2424,6 +2546,61 @@ drawindexed = 3, 0, 0
 
         let preview = scratch.build().expect("preview");
         assert!(preview.parts[0].has_alpha);
+    }
+
+    #[test]
+    fn matches_baked_light_and_material_maps_beside_the_diffuse() {
+        let scratch = basic_mod();
+        scratch.write(
+            "MyPropLightMap.dds",
+            &bgra_dds(&[[10, 10, 10, 255]; 4]),
+        );
+        scratch.write(
+            "MyPropMaterialMap.dds",
+            &bgra_dds(&[[128, 200, 0, 255]; 4]),
+        );
+
+        let preview = scratch.build().expect("preview");
+        let part = &preview.parts[0];
+        assert!(part.light_map.is_some(), "LightMap was not decoded");
+        assert_eq!(part.light_map_material.as_deref(), Some("MyPropLightMap.dds"));
+        assert!(part.material_map.is_some(), "MaterialMap was not decoded");
+        assert_eq!(
+            part.material_map_material.as_deref(),
+            Some("MyPropMaterialMap.dds")
+        );
+    }
+
+    #[test]
+    fn leaves_baked_maps_empty_when_the_diffuse_did_not_decode() {
+        // The LightMap beside it names the same component, but the part has no
+        // colour map to shade: it renders neutral and must not pick up a map.
+        let scratch = basic_mod();
+        scratch.write_text(
+            "MyProp.ini",
+            &BASIC_INI.replace("MyPropDiffuse.dds", "MissingDiffuse.dds"),
+        );
+        scratch.write("MissingLightMap.dds", &bgra_dds(&[[10, 10, 10, 255]; 4]));
+
+        let preview = scratch.build().expect("preview");
+        assert!(preview.parts[0].material.is_some());
+        assert!(preview.parts[0].light_map.is_none());
+        assert!(preview.parts[0].material_map.is_none());
+    }
+
+    #[test]
+    fn ignores_a_light_map_from_another_folder() {
+        let scratch = basic_mod();
+        // Same component name, but in a sibling model's folder: a large mod
+        // keeps one atlas per sub-model, and borrowing another folder's map
+        // would shade this part with the wrong bake.
+        scratch.write(
+            "other/MyPropLightMap.dds",
+            &bgra_dds(&[[10, 10, 10, 255]; 4]),
+        );
+
+        let preview = scratch.build().expect("preview");
+        assert!(preview.parts[0].light_map.is_none());
     }
 
     #[test]

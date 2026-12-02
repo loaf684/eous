@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
@@ -100,6 +100,27 @@ function sanitizeIndices(indices: Uint32Array, vertexCount: number): Uint32Array
 }
 
 /**
+ * A texture the mod ships as a data URL, set up for the way the game samples
+ * it: top-left origin (D3D and 3DMigoto agree), wrap addressing (hair, cloth
+ * and scales use UVs outside 0..1), and anisotropy for the thin trim seams. The
+ * diffuse is sRGB; the baked maps are linear data, not colour.
+ */
+function textureFromDataUrl(
+  url: string,
+  maxAnisotropy: number,
+  srgb: boolean,
+): THREE.Texture {
+  const loaded = new THREE.TextureLoader().load(url);
+  loaded.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  loaded.flipY = false;
+  loaded.anisotropy = maxAnisotropy;
+  loaded.wrapS = THREE.RepeatWrapping;
+  loaded.wrapT = THREE.RepeatWrapping;
+
+  return loaded;
+}
+
+/**
  * How the preview should read. `ingame` is the reference-matched shaded look;
  * `diffuse` is the unlit base colour (for checking a texture), `outline` is
  * that same flat pass with ink around it, and `wire` is the part topology.
@@ -169,6 +190,18 @@ interface LightRig {
 }
 
 /**
+ * The two scales a fully shadowed baked texel applies. The ambient terms keep
+ * 60% and the ramp's floor 55%; a lit texel keeps all of it. Measured on the
+ * shipped atlases: strong enough that under-arm, under-bust and inner-thigh
+ * shading reads, weak enough that the same garment keeps one material and the
+ * model does not lose its exposure (the mean luminance of the two test mods
+ * drops 16% and 11%, against the 29-35% a straight multiply of the same texel
+ * gave).
+ */
+const AMBIENT_FLOOR = 0.60;
+const RAMP_FLOOR = 0.55;
+
+/**
  * Soft wrap ramp. One wide, gentle falloff across a 1.24-wide window on
  * normal·light, instead of a crisp terminator with a thin edge: the in-game
  * reference shades skin and cloth as a brightness gradient, with no band edge
@@ -177,12 +210,12 @@ interface LightRig {
  * down from 0.58 for exactly that — while the wide window keeps the shadow side
  * a gradient rather than a step. The fill keeps the shadow side coloured instead
  * of flat, and black cloth's remaining form comes from the shadow lift below.
+ *
+ * It is written inline in the fragment shader because the baked map scales the
+ * floor of the same ramp per texel (`ramp` there), and a function would have to
+ * take and return that scale for no gain.
  */
-const TOON_RAMP = /* glsl */ `
-  float toonRamp(float ndl) {
-    return 0.54 + 0.48 * smoothstep(-0.62, 0.62, ndl);
-  }
-`;
+const TOON_RAMP = { floor: 0.54, span: 0.48, window: 0.62 } as const;
 
 const TOON_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
@@ -216,12 +249,14 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
   uniform float rimStrength;
   uniform float shadowLiftStrength;
   uniform float specular;
+  uniform sampler2D lightMap;
+  uniform float useLightMap;
+  uniform sampler2D materialMap;
+  uniform float useMaterialMap;
 
   varying vec2 vUv;
   varying vec3 vWorldNormal;
   varying vec3 vViewOffset;
-
-  ${TOON_RAMP}
 
   void main() {
     vec4 texel = useMap > 0.5 ? texture2D(map, vUv) : vec4(baseColor, 1.0);
@@ -236,8 +271,40 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     if (!gl_FrontFacing) normal = -normal;
     vec3 viewDir = normalize(vViewOffset);
 
+    // The mods ship the game's own baked maps, and the preview samples the
+    // channels the game's shader uses. Which channel carries what was measured
+    // on shipped atlases, not assumed (docs/preview-fidelity/baked-shadow):
+    //   LightMap   A is constant 1.0 everywhere; R is constant on one atlas and
+    //              a dim wash on the other; B is a near-binary mask. G is the
+    //              only channel with a continuous value over the whole body.
+    //   MaterialMap A is constant 1.0; G is high on trim (buckles, spikes, gold
+    //              tips) and near zero on cloth and skin, and it is the channel
+    //              that separates metal from cloth by a wide margin.
+    // With no map the sample is 1.0 and both scales below are exactly 1.0, so a
+    // part without baked maps keeps the previous shading bit for bit.
+    float baked = useLightMap > 0.5 ? clamp(texture2D(lightMap, vUv).g, 0.0, 1.0) : 1.0;
+    // What the bake says about a texel: a dark texel is in shadow. Two gentle
+    // scales carry it -- the ambient/fill terms lose more than the ramp's floor,
+    // and the floor loses more than the lit top -- so a shadowed region reads
+    // darker and rounder without the garment changing material or the model
+    // losing its exposure. The floors keep cloth that the atlas paints black
+    // from collapsing (dark leather keeps the form the shadow-lift gives it).
+    float ambientScale = mix(${AMBIENT_FLOOR}, 1.0, baked);
+    float floorScale = mix(${RAMP_FLOOR}, 1.0, baked);
+    float metal = useMaterialMap > 0.5 ? texture2D(materialMap, vUv).g : 0.0;
+    // Cloth and skin stop sharing the trim's highlight: the mask leaves a
+    // tenth of it where the material is matte (0.10) and 2.3x the old single
+    // strength on metal trim. The highlight is still a multiplier on the
+    // albedo, so it cannot add light of its own, and the measured peak stays
+    // under the ceiling (see docs/preview-fidelity/baked-shadow).
+    float materialMask = useMaterialMap > 0.5 ? 0.10 + 2.20 * metal : 1.0;
+
     float ndlKey = dot(normal, keyDirection);
-    float ramp = toonRamp(ndlKey);
+    // The ramp's floor is its ambient side. Scaling it per texel is what makes
+    // a crease read as shadow rather than as a dimmer material: the lit top of
+    // the ramp keeps its exposure while the shadow side drops.
+    float litSide = smoothstep(${-TOON_RAMP.window}, ${TOON_RAMP.window}, ndlKey);
+    float ramp = ${TOON_RAMP.floor} * floorScale + ${TOON_RAMP.span} * litSide;
     float key = ramp * keyStrength;
 
     // Fill and rim are deliberately un-stepped: a second hard terminator is
@@ -251,7 +318,7 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     // cloth or skin glossy.
     vec3 halfway = normalize(keyDirection + viewDir);
     float spec = pow(clamp(dot(normal, halfway), 0.0, 1.0), 48.0) * specular
-      * smoothstep(0.0, 0.35, ndlKey);
+      * materialMask * ambientScale * smoothstep(0.0, 0.35, ndlKey);
 
     // Rim and highlight *modulate* the albedo instead of being added to it: an
     // added term ignores what the surface is, so every silhouette -- black
@@ -259,8 +326,13 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     // where the fresnel term peaks. Modulated, the same rig keeps a cool edge
     // on skin and catches on metal while dark cloth stays dark, and the sum
     // over the whole rig stays under the tonemapper's white.
+    // The key's occlusion is already in the ramp above; the ambient terms are
+    // multiplied here, so a crease loses its fill and its rim before its key.
     vec3 color = albedo
-      * (keyColor * key + fillColor * fill + rimColor * rim + keyColor * spec);
+      * (keyColor * key
+        + fillColor * fill * ambientScale
+        + rimColor * rim * mix(1.0, ambientScale, 0.5)
+        + keyColor * spec);
 
     // Black leather and stockings have almost no albedo for the key to catch, so
     // once the rim stopped adding its view-dependent lift their folds, seams
@@ -276,7 +348,10 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
     //   sky       the world-space normal, top-facing more than down-facing;
     //   shape     the same key ramp as everything else, so lit leather lifts
     //             more than shadowed leather and the shaping survives the lift.
-    // The gamma is clamped below 1 by construction, so this can only lift.
+    // The gamma is clamped below 1 by construction, so this can only lift. It
+    // is deliberately NOT gated by the baked occlusion: the point of the lift is
+    // that near-black leather keeps its folds, and multiplying it away left the
+    // shadow side of a black outfit flat.
     float albedoLuma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
     float darkWeight = pow(clamp(1.0 - albedoLuma, 0.0, 1.0), 2.0);
     float sky = 0.60 + 0.40 * smoothstep(-0.25, 0.85, normal.y);
@@ -290,6 +365,40 @@ const TOON_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+/** Vertical field of view of the preview camera, in degrees. */
+const CAMERA_FOV = 38;
+/**
+ * A stage at least this tall is the expanded preview. The docked stage is the
+ * panel's fixed 16:10 box, a few hundred pixels tall, while the expanded stage
+ * fills a window whose minimum height is 700, so this separates them with room
+ * to spare without the viewer having to be told which one it is in.
+ */
+const EXPANDED_MIN_STAGE_HEIGHT = 600;
+/**
+ * The most pixels the supersampled target may hold, colour only. At eight bytes
+ * per pixel with two samples plus a resolve texture and a 24-bit depth buffer,
+ * six megapixels is roughly 168 MB and four was roughly 112 MB; the owner chose
+ * the larger budget so a window whose drawing buffer fits within it still gets
+ * 1.5x, where the uncapped 2x target at a large window wanted 382 MB.
+ */
+const TARGET_PIXEL_BUDGET = 6_000_000;
+/** Supersample steps, in order; 1 renders straight to the canvas instead. */
+const SUPERSAMPLE_STEPS = [2, 1.5, 1] as const;
+/**
+ * The smallest the character may get on screen in the expanded preview. Below
+ * this the model's own features are sub-pixel - at ~200 px tall the ink hairline
+ * and the hair strands are one to two pixels wide and no sampler resolves them -
+ * which is the noise the owner reported when zooming out. The limit is whichever
+ * is larger: an absolute height, or a share of the stage, so a tall window still
+ * frames a character large enough to read.
+ *
+ * Docked, only the share applies. That stage is a few hundred pixels tall, so an
+ * absolute 320 px floor would be 80% of it and leave a couple of percent of
+ * dolly travel; the docked preview keeps a usable range and carries the noise
+ * that comes with it (measured in docs/preview-fidelity/baked-shadow).
+ */
+const MIN_ZOOM_MODEL_PX = 320;
+const MIN_ZOOM_STAGE_SHARE = 0.4;
 const OUTLINE_COLOR = "#151a21";
 /** CSS pixels. The reference ink is a hairline: ~1.2 px at a 1080-wide stage. */
 const OUTLINE_THICKNESS = 1.25;
@@ -297,6 +406,8 @@ const OUTLINE_THICKNESS = 1.25;
 const OUTLINE_ALPHA_TEST = 0.5;
 /** A part with no colour map is drawn in a neutral clay, as before. */
 const UNTEXTURED_COLOR = "#9aa3ad";
+/** Restrained: cloth and skin stay matte, only metal catches a highlight. */
+const SPECULAR_STRENGTH = 0.09;
 /** Kept dark enough that a black outfit still separates from the backdrop. */
 const BACKDROP =
   "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(120%_105%_at_34%_24%,#5a6165_0%,#454c50_30%,#2b3135_64%,#14181b_100%)]";
@@ -496,27 +607,38 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
 
   useEffect(() => () => geometry.dispose(), [geometry]);
 
-  const texture = useMemo(() => {
-    if (!part.texture) return null;
+  const texture = useMemo(
+    () =>
+      part.texture ? textureFromDataUrl(part.texture, maxAnisotropy, true) : null,
+    [part.texture, maxAnisotropy],
+  );
+  // The baked maps, when the mod ships them beside the diffuse. Linear, and
+  // sampled with the same UVs: they are authored in the diffuse's UV space.
+  const lightTexture = useMemo(
+    () =>
+      part.lightMap ? textureFromDataUrl(part.lightMap, maxAnisotropy, false) : null,
+    [part.lightMap, maxAnisotropy],
+  );
+  const materialTexture = useMemo(
+    () =>
+      part.materialMap
+        ? textureFromDataUrl(part.materialMap, maxAnisotropy, false)
+        : null,
+    [part.materialMap, maxAnisotropy],
+  );
 
-    const loaded = new THREE.TextureLoader().load(part.texture);
-    // The PNG is sRGB albedo; the material samples it as linear.
-    loaded.colorSpace = THREE.SRGBColorSpace;
-    // D3D textures and 3DMigoto UVs both use a top-left origin.
-    loaded.flipY = false;
-    loaded.anisotropy = maxAnisotropy;
-    // Game shaders sample with wrap addressing: hair, cloth and scales use UVs
-    // that tile outside 0..1. Three's default clamp would smear the last texel
-    // across those triangles, which reads as bright edge streaks.
-    loaded.wrapS = THREE.RepeatWrapping;
-    loaded.wrapT = THREE.RepeatWrapping;
-
-    return loaded;
-  }, [part.texture, maxAnisotropy]);
-
-  useEffect(() => () => texture?.dispose(), [texture]);
+  useEffect(
+    () => () => {
+      texture?.dispose();
+      lightTexture?.dispose();
+      materialTexture?.dispose();
+    },
+    [texture, lightTexture, materialTexture],
+  );
 
   const usesMap = hasUvs && texture !== null;
+  const usesLightMap = hasUvs && lightTexture !== null;
+  const usesMaterialMap = hasUvs && materialTexture !== null;
   const alphaTest = part.hasAlpha && usesMap ? 0.5 : 0;
 
   const material = useMemo(() => {
@@ -568,14 +690,19 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
         // No direction and no per-frame update: a floor only dark albedo can
         // use, applied after the tone curve.
         shadowLiftStrength: { value: LIGHTING.shadowLift.strength },
+        // Baked occlusion and material response, straight from the mod.
+        lightMap: { value: usesLightMap ? lightTexture : null },
+        useLightMap: { value: usesLightMap ? 1 : 0 },
+        materialMap: { value: usesMaterialMap ? materialTexture : null },
+        useMaterialMap: { value: usesMaterialMap ? 1 : 0 },
         // Restrained: cloth and skin stay matte, only metal catches a
         // low-contrast highlight that rides on the albedo.
-        specular: { value: 0.09 },
+        specular: { value: SPECULAR_STRENGTH },
       },
       vertexShader: TOON_VERTEX_SHADER,
       fragmentShader: TOON_FRAGMENT_SHADER,
     });
-  }, [mode, texture, usesMap, alphaTest, rig]);
+  }, [mode, texture, usesMap, alphaTest, rig, lightTexture, usesLightMap, materialTexture, usesMaterialMap]);
 
   useEffect(() => () => material.dispose(), [material]);
 
@@ -592,6 +719,134 @@ function PartMesh({ part, visible, mode, ink, rig }: PartMeshProps) {
       ) : null}
     </mesh>
   );
+}
+
+const SUPERSAMPLE_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    // A full-screen triangle pair: position is already clip space.
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+const SUPERSAMPLE_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D source;
+  varying vec2 vUv;
+
+  void main() {
+    // One bilinear tap at the output pixel's centre. With the source exactly
+    // twice the size, that centre lands on the corner shared by four source
+    // texels, so bilinear returns their mean: the box filter, for one fetch.
+    // At 1.5x it is a slightly wider tent, which only softens a little more.
+    gl_FragColor = texture2D(source, vUv);
+    // three applies neither the tone curve nor the output encode when drawing
+    // into a render target, so both belong here, after the filter.
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * The supersample factor whose target stays inside `TARGET_PIXEL_BUDGET`, or 1
+ * when even 1.5x would not fit - in which case the preview draws straight to
+ * the canvas as it always did and allocates nothing extra.
+ */
+function supersampleFactor(bufferPixels: number): number {
+  for (const factor of SUPERSAMPLE_STEPS) {
+    if (bufferPixels * factor * factor <= TARGET_PIXEL_BUDGET) return factor;
+  }
+  return 1;
+}
+
+/**
+ * Draws the frame. In the expanded preview the scene goes into a target at
+ * `factor` times the drawing buffer and a single bilinear tap resolves it (see
+ * the resolve shader); when the factor is 1, or docked, the scene is drawn
+ * straight to the canvas and nothing extra is allocated. R3F stops its own
+ * render loop as soon as a frame callback has a priority above zero, so this is
+ * the only place a frame is drawn.
+ *
+ * The target is linear half-float. three applies neither the tone curve nor the
+ * output encode when it draws into a render target, so the resolve pass applies
+ * both - after the filter, which is where averaging belongs.
+ */
+function PreviewRenderer({ stageHeight }: { stageHeight: number }) {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera);
+
+  const { target, quadScene, quadCamera, quadMaterial } = useMemo(() => {
+    const target = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: false,
+      // Multisampling is free on this path: three resolves the samples when the
+      // target is unbound, so geometry edges get MSAA coverage on top of the
+      // supersampled resolve.
+      samples: 2,
+    });
+    target.texture.colorSpace = THREE.NoColorSpace;
+    // Bilinear is the whole resolve: at exactly 2x the output pixel centre
+    // lands on the corner shared by four source texels and returns their mean.
+    target.texture.minFilter = THREE.LinearFilter;
+    target.texture.magFilter = THREE.LinearFilter;
+    target.texture.generateMipmaps = false;
+
+    const quadMaterial = new THREE.ShaderMaterial({
+      uniforms: { source: { value: target.texture } },
+      vertexShader: SUPERSAMPLE_VERTEX_SHADER,
+      fragmentShader: SUPERSAMPLE_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const quadScene = new THREE.Scene();
+    quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), quadMaterial));
+    const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    return { target, quadScene, quadCamera, quadMaterial };
+  }, []);
+
+  useEffect(
+    () => () => {
+      target.dispose();
+      quadMaterial.dispose();
+      quadScene.traverse((object) => {
+        if (object instanceof THREE.Mesh) object.geometry.dispose();
+      });
+    },
+    [target, quadMaterial, quadScene],
+  );
+
+  const expanded = stageHeight >= EXPANDED_MIN_STAGE_HEIGHT;
+
+  useFrame(() => {
+    const bufferWidth = gl.domElement.width;
+    const bufferHeight = gl.domElement.height;
+    const factor = expanded ? supersampleFactor(bufferWidth * bufferHeight) : 1;
+
+    if (factor <= 1) {
+      // Drop the target's storage rather than holding a large allocation for a
+      // path this frame does not take.
+      if (target.width !== 1 || target.height !== 1) target.setSize(1, 1);
+      gl.setRenderTarget(null);
+      gl.render(scene, camera);
+      return;
+    }
+
+    const width = Math.max(1, Math.round(bufferWidth * factor));
+    const height = Math.max(1, Math.round(bufferHeight * factor));
+    if (target.width !== width || target.height !== height) target.setSize(width, height);
+
+    gl.setRenderTarget(target);
+    gl.render(scene, camera);
+    gl.setRenderTarget(null);
+    gl.render(quadScene, quadCamera);
+  }, 1);
+
+  return null;
 }
 
 interface ModelViewerProps {
@@ -669,6 +924,49 @@ export function ModelViewer({
 
   const { center, radius } = bounds;
 
+  // The stage's height in CSS pixels, tracked so the zoom limit follows a
+  // window resize and the docked/expanded switch instead of being frozen at the
+  // size the preview happened to mount with.
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [stageHeight, setStageHeight] = useState(0);
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+
+    setStageHeight(node.clientHeight);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) setStageHeight(entry.contentRect.height);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // Distance at which the character would shrink to the smallest allowed
+  // on-screen height: a perspective camera projects a world height h to
+  // h * stageHeight / (2 * d * tan(fov / 2)) pixels, so solving for the target
+  // height gives the cap. The world height is the extent on the up axis, after
+  // the orientation group has put that axis on world Y.
+  const modelHeight = upAxis === "y" ? bounds.size.y : bounds.size.z;
+  const framedDistance = radius * Math.hypot(1, 0.12);
+  const zoomOutLimit = useMemo(() => {
+    if (stageHeight <= 0 || modelHeight <= 0) return radius * 12;
+    // Expanded, an absolute floor keeps the character readable; docked, that
+    // floor would be most of the stage, so only the share applies and the dolly
+    // keeps its travel.
+    const smallest =
+      stageHeight >= EXPANDED_MIN_STAGE_HEIGHT
+        ? Math.max(MIN_ZOOM_MODEL_PX, stageHeight * MIN_ZOOM_STAGE_SHARE)
+        : stageHeight * MIN_ZOOM_STAGE_SHARE;
+    const distance =
+      (modelHeight * stageHeight) /
+      (2 * Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)) * smallest);
+    // Never limit inside the distance the preview frames at: a model whose
+    // bounding sphere is much larger than its height would otherwise be pushed
+    // closer than the camera starts, which would snap on the first update.
+    return Math.max(framedDistance, distance);
+  }, [framedDistance, modelHeight, radius, stageHeight]);
+
   // One rig for the whole canvas. The three world-space aims are shared by
   // every part's material and rewritten in place each frame, so following the
   // camera costs three quaternion rotations rather than a per-material walk.
@@ -703,6 +1001,7 @@ export function ModelViewer({
 
   return (
     <div
+      ref={containerRef}
       className={cn(
         // Studio backdrop, matched to the reference renders: neutral slate
         // pool behind the character, falling to near-black with a soft vignette.
@@ -720,7 +1019,7 @@ export function ModelViewer({
         gl={{ antialias: true, alpha: true }}
         camera={{
           position: [0, radius * 0.12, radius * 3.0],
-          fov: 38,
+          fov: CAMERA_FOV,
           near: Math.max(radius / 1000, 0.001),
           far: Math.max(radius * 60, 10),
         }}
@@ -754,13 +1053,15 @@ export function ModelViewer({
           ))}
         </group>
 
+        <PreviewRenderer stageHeight={stageHeight} />
+
         <OrbitControls
           makeDefault
           enableDamping
           dampingFactor={0.08}
           target={[0, 0, 0]}
           minDistance={radius * 0.35}
-          maxDistance={radius * 12}
+          maxDistance={zoomOutLimit}
         />
       </Canvas>
     </div>
