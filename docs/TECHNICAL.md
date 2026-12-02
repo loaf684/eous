@@ -218,9 +218,13 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   name (`UI Reskin Phoenix` is a UI mod); a Bangboo token beside a confident
   character name is ambiguous and keeps the character.
 - Every source is matched on whole tokens against the roster and the GameBanana
-  character map, with the roster's longest-alias rule — never a bare substring,
-  so the audit's `contains` trap cannot repeat. Generic words (`body`, `hair`,
-  `suit`, `normal`, …) never name a character on their own, and two different
+  character map — never a bare substring, so the audit's `contains` trap cannot
+  repeat. The roster keeps its longest-alias rule; an auto-registered GameBanana
+  category (a subcategory the roster does not name, see *Character categories*
+  below) matches whole tokens only and is consulted only when no roster name
+  matches the source at all, so it can never steal a match from the roster.
+  Generic words (`body`, `hair`, `suit`, `normal`, ...) never name a character on
+  their own, and two different
   candidates that tie on the longest match in one source resolve to
   **Uncategorized** rather than a coin flip. A name found only in the mod's
   contents is flagged in the UI (a `content` badge) instead of being presented
@@ -350,6 +354,31 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   it, so nothing is lost; the new folder lands disabled too, so nothing loads
   until the user enables it.
 
+#### Character categories
+
+- The Character Skins subcategory tree
+  (`apiv11 ModCategory/30305/SubCategories`) is synced onto the roster once a
+  day, or on demand from *Settings → Character categories*, and persisted to
+  `character-map.json` beside the other settings. The bundled
+  `assets/character-map.baseline.json` is the offline fallback and carries the
+  same entries.
+- A subcategory the roster does not name is **auto-registered**: its display name
+  is GameBanana's own, it groups and sorts like every other category, and there
+  is no manual mapping step and no "unmapped" state anywhere in the UI. Two
+  GameBanana names that differ only by case or punctuation are one entry.
+- When a later roster (or a GameBanana rename) names one of these, the next sync
+  re-evaluates every subcategory against the current roster and converges it onto
+  the roster name. The category string a mod is filed under is unchanged, and the
+  per-mod toggles (folder names) and the fixer ignore list (INI hashes) are keyed
+  independently, so nothing the user has is lost. A GameBanana rename keeps the
+  old name resolvable as well, because installed mods are still labelled with it.
+- A failed or offline sync keeps the last good map — auto entries included,
+  because they live in the same cached file — and any unknown subcategory not in
+  the map still resolves to its GameBanana name rather than `Uncategorized`.
+- `auto` in the status payload feeds the diagnostics panel only, which lists the
+  GameBanana-named categories under neutral wording. The Browse and Installed
+  cards carry no trace of it.
+
 #### API details and constraints
 
 - Endpoints used: `Mod/Index` (browse, newest first), `Game/{id}/Subfeed`
@@ -364,8 +393,9 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   sorted subfeed the category is matched against each record's root category,
   which is why one request may walk a few pages to fill a screen.
 - **Character filter** matches GameBanana's subcategory name (e.g. "Ellen Joe")
-  by substring. There is no working apiv11 endpoint for the subcategory tree, so
-  the field offers roster suggestions but accepts any text.
+  by substring. The subcategory tree is synced separately (*Character
+  categories* above), so the field offers the roster plus the auto-registered
+  GameBanana names as suggestions but accepts any text.
 - **Content filter** has no server-side equivalent either: no apiv11 endpoint
   can filter by visibility, so it is applied while walking pages (bounded by the
   same lookahead cap) and the browse cache key includes the selected mode.

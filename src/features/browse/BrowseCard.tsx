@@ -106,14 +106,6 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
                 {label}
               </span>
             ) : null}
-            {mod.characterUnmapped ? (
-              <span
-                title="New GameBanana category with no roster match yet"
-                className="rounded border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-display uppercase tracking-[0.14em] text-zinc-400"
-              >
-                unmapped
-              </span>
-            ) : null}
             {mod.category && mod.category !== label ? (
               <span className="text-zinc-600">{mod.category}</span>
             ) : null}
@@ -195,14 +187,6 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
           {label ? (
             <span className="whitespace-nowrap rounded border border-hot-500/30 bg-hot-500/[0.1] px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-hot-300">
               {label}
-            </span>
-          ) : null}
-          {mod.characterUnmapped ? (
-            <span
-              title="New GameBanana category with no roster match yet"
-              className="whitespace-nowrap rounded border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-zinc-400"
-            >
-              unmapped
             </span>
           ) : null}
           {mod.category && mod.category !== label ? (

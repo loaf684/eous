@@ -225,11 +225,11 @@ export function BrowsePage() {
   // the three values (its reader falls back to SFW), so the index always hits.
   const nsfwIndex = NSFW_OPTIONS.findIndex((option) => option.value === filters.nsfw);
 
-  // Unmapped GameBanana categories are still valid filter values: the owner can
-  // search a brand-new character by the name GameBanana shows.
+  // Auto-registered GameBanana categories are ordinary filter values: the owner
+  // can search a brand-new character by the name GameBanana shows.
   const characterSuggestions = useMemo(() => {
     const names = [...CHARACTER_SUGGESTIONS];
-    for (const name of characterMap?.unmappedNames ?? []) {
+    for (const name of characterMap?.autoNames ?? []) {
       if (!names.some((entry) => entry.toLowerCase() === name.toLowerCase())) {
         names.push(name);
       }
@@ -548,15 +548,8 @@ export function BrowsePage() {
       {characterMap?.error ? (
         <p className="mt-2 font-mono text-[10px] text-zinc-600">
           Character sync unavailable: {characterMap.error}. Using the last good
-          mapping ({characterMap.mapped} of {characterMap.subcategories}{" "}
-          categories mapped).
-        </p>
-      ) : characterMap && characterMap.unmapped > 0 ? (
-        <p className="mt-2 font-mono text-[10px] text-zinc-600">
-          {characterMap.unmapped} new GameBanana{" "}
-          {characterMap.unmapped === 1 ? "character is" : "characters are"} not
-          in the roster yet ({characterMap.unmappedNames.join(", ")}). They stay
-          visible as their own category and are marked unmapped.
+          mapping ({characterMap.roster} of {characterMap.subcategories}{" "}
+          categories named by the roster).
         </p>
       ) : null}
 

@@ -108,14 +108,6 @@ export function ModCard({
           <span className="truncate">
             {mod.character.trim() || "Uncategorized"}
           </span>
-          {mod.characterUnmapped ? (
-            <span
-              title="New GameBanana category with no roster match yet"
-              className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
-            >
-              unmapped
-            </span>
-          ) : null}
           {mod.characterInferred ? (
             <span
               title="Character read from the mod's contents, not its name or hashes"
@@ -226,14 +218,6 @@ export function ModRow({
             size="xs"
           />
           <span className="truncate">{mod.character.trim() || "Uncategorized"}</span>
-          {mod.characterUnmapped ? (
-            <span
-              title="New GameBanana category with no roster match yet"
-              className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
-            >
-              unmapped
-            </span>
-          ) : null}
           {mod.characterInferred ? (
             <span
               title="Character read from the mod's contents, not its name or hashes"
