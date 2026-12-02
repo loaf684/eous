@@ -20,6 +20,8 @@ export interface InstalledMod {
   baseName: string;
   displayName: string;
   character: string;
+  /** True when `character` is a GameBanana category with no roster match yet. */
+  characterUnmapped: boolean;
   enabled: boolean;
   linked: boolean;
   thumbnailPath: string | null;

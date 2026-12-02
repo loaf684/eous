@@ -25,7 +25,7 @@ function RailCard({ mod, onOpen }: RailCardProps) {
   }, [mod.id, mod.thumbnailUrl]);
 
   const showImage = Boolean(mod.thumbnailUrl) && !imageFailed;
-  const label = mod.subCategory ?? mod.category;
+  const label = mod.character ?? mod.subCategory ?? mod.category;
 
   return (
     <button
@@ -70,6 +70,14 @@ function RailCard({ mod, onOpen }: RailCardProps) {
         </h3>
         <p className="mt-1 flex items-center gap-1.5 truncate font-mono text-[9px] uppercase tracking-[0.14em] text-zinc-500">
           <span className="truncate">{mod.author ?? "unknown"}</span>
+          {mod.characterUnmapped ? (
+            <span
+              title="New GameBanana category with no roster match yet"
+              className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
+            >
+              unmapped
+            </span>
+          ) : null}
           {!mod.hasFiles ? (
             <span className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500">
               no files

@@ -156,6 +156,8 @@ export function BrowsePage() {
   const refresh = useBrowseStore((state) => state.refresh);
   const loadMore = useBrowseStore((state) => state.loadMore);
   const loadCategories = useBrowseStore((state) => state.loadCategories);
+  const characterMap = useBrowseStore((state) => state.characterMap);
+  const loadCharacterMap = useBrowseStore((state) => state.loadCharacterMap);
   const rails = useBrowseStore((state) => state.rails);
   const railsLoading = useBrowseStore((state) => state.railsLoading);
   const railsError = useBrowseStore((state) => state.railsError);
@@ -179,11 +181,14 @@ export function BrowsePage() {
   /** Set by "See all": the catalog only settles once the storefront is gone. */
   const pendingCatalogFocus = useRef(false);
 
-  // First load, and category chips for the filter row.
+  // First load, and category chips for the filter row. The character mapping is
+  // loaded from disk/baseline first and refreshed in the background, so the
+  // catalog is never blocked on GameBanana's category endpoint.
   useEffect(() => {
     void loadCategories();
+    void loadCharacterMap();
     if (useBrowseStore.getState().items.length === 0) refresh();
-  }, [loadCategories, refresh]);
+  }, [loadCategories, loadCharacterMap, refresh]);
 
   // Shelves need the category list; the fallback shelf only needs the API.
   useEffect(() => {
@@ -219,6 +224,18 @@ export function BrowsePage() {
   // The thumb slides to the selected segment. The store only ever holds one of
   // the three values (its reader falls back to SFW), so the index always hits.
   const nsfwIndex = NSFW_OPTIONS.findIndex((option) => option.value === filters.nsfw);
+
+  // Unmapped GameBanana categories are still valid filter values: the owner can
+  // search a brand-new character by the name GameBanana shows.
+  const characterSuggestions = useMemo(() => {
+    const names = [...CHARACTER_SUGGESTIONS];
+    for (const name of characterMap?.unmappedNames ?? []) {
+      if (!names.some((entry) => entry.toLowerCase() === name.toLowerCase())) {
+        names.push(name);
+      }
+    }
+    return names;
+  }, [characterMap]);
 
   // The unfiltered page opens as a storefront: a trending spotlight, the
   // character trending shelf, then the catalog. The shelf comes from its own
@@ -493,7 +510,7 @@ export function BrowsePage() {
         <SuggestionInput
           value={filters.character}
           onChange={setCharacter}
-          suggestions={CHARACTER_SUGGESTIONS}
+          suggestions={characterSuggestions}
           placeholder="Character (e.g. Ellen)"
           ariaLabel="Filter by character"
           className="w-[164px]"
@@ -525,6 +542,21 @@ export function BrowsePage() {
       {categoryError ? (
         <p className="mt-3 font-mono text-[10px] text-zinc-600">
           Categories unavailable: {categoryError}
+        </p>
+      ) : null}
+
+      {characterMap?.error ? (
+        <p className="mt-2 font-mono text-[10px] text-zinc-600">
+          Character sync unavailable: {characterMap.error}. Using the last good
+          mapping ({characterMap.mapped} of {characterMap.subcategories}{" "}
+          categories mapped).
+        </p>
+      ) : characterMap && characterMap.unmapped > 0 ? (
+        <p className="mt-2 font-mono text-[10px] text-zinc-600">
+          {characterMap.unmapped} new GameBanana{" "}
+          {characterMap.unmapped === 1 ? "character is" : "characters are"} not
+          in the roster yet ({characterMap.unmappedNames.join(", ")}). They stay
+          visible as their own category and are marked unmapped.
         </p>
       ) : null}
 

@@ -10,6 +10,7 @@ import { useSettingsStore } from "@/store/settings";
 import { toast } from "@/store/toasts";
 import type { DetectedModsDir, ModsDirState } from "@/types/settings";
 import { DetectedInstallations } from "./DetectedInstallations";
+import { CharacterMapSection } from "./CharacterMapSection";
 import { ModsFolderSection } from "./ModsFolderSection";
 import { StorageSection } from "./StorageSection";
 import { UpdatesSection } from "./UpdatesSection";
@@ -175,6 +176,8 @@ export function SettingsPage() {
           />
 
           <StorageSection paths={view.paths} />
+
+          <CharacterMapSection />
 
           <UpdatesSection currentVersion={view.paths.appVersion} />
         </div>

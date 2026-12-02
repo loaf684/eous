@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::{LazyLock, RwLock};
+
 use crate::mods::metadata::ModMetadata;
 
 /// The authoritative ZZZ roster: the exact display name the app shows, followed
@@ -168,11 +171,17 @@ pub fn guess_with_content(
     // A sidecar label is a shortcut to a real character, not a category of its
     // own: it is passed through the same roster so `Velina` and `Velina Airgid`
     // collapse into one entry, and a stray tag like `Anim.` cannot survive.
-    if let Some(label) = metadata
-        .and_then(|meta| meta.character.as_deref())
-        .and_then(canonical_label)
-    {
-        return label.to_string();
+    if let Some(label) = metadata.and_then(|meta| meta.character.as_deref()) {
+        if let Some(label) = canonical_label(label) {
+            return label.to_string();
+        }
+
+        // A GameBanana category the roster does not name yet keeps the
+        // GameBanana name so a brand-new character stays visible as its own
+        // category instead of collapsing into `Uncategorized`.
+        if let Some(label) = unmapped_category(label) {
+            return label;
+        }
     }
 
     // Roster matching runs before any tag prefix so `[NSFW] Ellen Joe` or
@@ -207,7 +216,70 @@ pub fn guess_with_content(
 /// The database names are camel-case module names, so tokenizing them is what
 /// lets [`roster_match`] find the character inside.
 pub fn fixer_module_character(module: &str) -> Option<&'static str> {
-    roster_match(module).map(|(character, _)| character)
+    category_character(module)
+}
+
+/// Resolve one GameBanana subcategory name onto the canonical roster display
+/// name, with exactly the matching rules the scanner uses: case-insensitive,
+/// alias-aware, and the longest alias wins (`Soldier 0 Anby` beats `Anby
+/// Demara`). `None` when the category names no roster character yet.
+pub fn category_character(name: &str) -> Option<&'static str> {
+    roster_match(name).map(|(character, _)| character)
+}
+
+/// The set of GameBanana subcategories that matched no roster entry on the last
+/// sync. They are kept as their own category (never `Uncategorized`) and become
+/// ordinary roster names the moment a later sync or roster update maps them.
+static UNMAPPED_CATEGORIES: LazyLock<RwLock<HashSet<String>>> =
+    LazyLock::new(|| RwLock::new(HashSet::new()));
+
+fn unmapped_categories() -> &'static RwLock<HashSet<String>> {
+    &UNMAPPED_CATEGORIES
+}
+
+/// Replace the known-but-unmapped GameBanana category names, called by
+/// [`crate::mods::character_map`] after every sync.
+pub fn set_unmapped_categories(names: impl IntoIterator<Item = String>) {
+    let mut categories = unmapped_categories()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    categories.clear();
+    categories.extend(
+        names
+            .into_iter()
+            .map(|name| name.trim().to_lowercase())
+            .filter(|name| !name.is_empty()),
+    );
+}
+
+/// The GameBanana name to keep for a known-but-unmapped category, `None` when
+/// `value` is not one. Only a name the last sync saw is kept, so a free-text
+/// user label still cannot invent a category.
+fn unmapped_category(value: &str) -> Option<String> {
+    let key = value.trim().to_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+
+    let categories = unmapped_categories()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    categories.contains(&key).then(|| value.trim().to_string())
+}
+
+/// True when `value` is a GameBanana category with no roster match (yet).
+pub fn is_unmapped_category(value: &str) -> bool {
+    unmapped_category(value).is_some()
+}
+
+/// Serializes tests that replace the process-wide unmapped-category set, so a
+/// parallel test cannot clear it mid-assertion.
+#[cfg(test)]
+pub(crate) fn registry_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Map one free-text label (a sidecar character, an INI name) onto the
@@ -681,6 +753,33 @@ mod tests {
         assert_eq!(
             guess(Some(&metadata_character("Anim.")), "Some Folder"),
             UI_CATEGORY
+        );
+    }
+
+    #[test]
+    fn keeps_a_known_unmapped_gamebanana_category_visible() {
+        let _guard = registry_test_lock();
+        set_unmapped_categories(vec!["Nova Quill".to_string()]);
+
+        // The sidecar keeps the GameBanana name as its own category instead of
+        // collapsing into Uncategorized, and is flagged unmapped.
+        assert_eq!(
+            guess(Some(&metadata_character("Nova Quill")), "Some Folder"),
+            "Nova Quill"
+        );
+        assert!(is_unmapped_category("nova quill"));
+        assert!(!is_unmapped_category("Ellen Joe"));
+
+        // A free-text label the last sync never saw still cannot invent one.
+        assert_eq!(
+            guess(Some(&metadata_character("My Custom Label")), "Some Random Outfit"),
+            UNCATEGORIZED
+        );
+
+        set_unmapped_categories(Vec::<String>::new());
+        assert_eq!(
+            guess(Some(&metadata_character("Nova Quill")), "Some Folder"),
+            UNCATEGORIZED
         );
     }
 

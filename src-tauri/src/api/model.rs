@@ -327,6 +327,11 @@ pub struct ModSummary {
     pub author: Option<String>,
     pub category: Option<String>,
     pub sub_category: Option<String>,
+    /// Canonical roster name for the subcategory, or the GameBanana name kept
+    /// visible while the category is unmapped.
+    pub character: Option<String>,
+    /// True when a character subcategory has no roster match yet.
+    pub character_unmapped: bool,
     pub likes: u32,
     pub views: u32,
     pub version: Option<String>,
@@ -462,6 +467,23 @@ fn non_empty(value: Option<String>) -> Option<String> {
 
 pub fn summarize(record: &RawRecord) -> ModSummary {
     let date_added = record.date_added.unwrap_or(0);
+    let category = record.root_category.as_ref().and_then(RawCategory::label);
+    let sub_category = record.sub_category.as_ref().and_then(RawCategory::label);
+
+    // Only Character Skins leaves are characters. A UI or Bangboo leaf is its
+    // own target, not a roster name, so it must not be reported as unmapped.
+    let is_character = category
+        .as_deref()
+        .map(|name| name.eq_ignore_ascii_case("Character Skins"))
+        .unwrap_or(false);
+    let resolved = if is_character {
+        crate::mods::character_map::resolve_subcategory(sub_category.as_deref().unwrap_or_default())
+    } else {
+        crate::mods::character_map::ResolvedCharacter {
+            character: None,
+            unmapped: false,
+        }
+    };
 
     ModSummary {
         id: record.id,
@@ -470,8 +492,10 @@ pub fn summarize(record: &RawRecord) -> ModSummary {
             .submitter
             .as_ref()
             .and_then(|submitter| non_empty(submitter.name.clone())),
-        category: record.root_category.as_ref().and_then(RawCategory::label),
-        sub_category: record.sub_category.as_ref().and_then(RawCategory::label),
+        category,
+        sub_category,
+        character: resolved.character,
+        character_unmapped: resolved.unmapped,
         likes: record.like_count.unwrap_or(0),
         views: record.view_count.unwrap_or(0),
         version: non_empty(record.version.clone()),
@@ -583,6 +607,57 @@ mod tests {
         assert_eq!(nsfw_level(Some("mystery"), false), NsfwLevel::Unknown);
         // Ratings alone are still adult.
         assert_eq!(nsfw_level(None, true), NsfwLevel::Nsfw);
+    }
+
+    #[test]
+    fn summarize_resolves_the_character_category() {
+        let ellen = RawRecord {
+            id: 1,
+            name: "Ellen".into(),
+            root_category: Some(RawCategory {
+                name: Some("Character Skins".into()),
+            }),
+            sub_category: Some(RawCategory {
+                name: Some("Ellen Joe".into()),
+            }),
+            ..RawRecord::default()
+        };
+        let summary = summarize(&ellen);
+        assert_eq!(summary.character.as_deref(), Some("Ellen Joe"));
+        assert!(!summary.character_unmapped);
+
+        // A category the roster does not name keeps its GameBanana label and is
+        // flagged unmapped instead of disappearing into Uncategorized.
+        let nova = RawRecord {
+            id: 2,
+            name: "Nova".into(),
+            root_category: Some(RawCategory {
+                name: Some("Character Skins".into()),
+            }),
+            sub_category: Some(RawCategory {
+                name: Some("Nova Quill".into()),
+            }),
+            ..RawRecord::default()
+        };
+        let summary = summarize(&nova);
+        assert_eq!(summary.character.as_deref(), Some("Nova Quill"));
+        assert!(summary.character_unmapped);
+
+        // Root categories are not characters, so their leaf is not unmapped.
+        let ui = RawRecord {
+            id: 3,
+            name: "UI pack".into(),
+            root_category: Some(RawCategory {
+                name: Some("UI".into()),
+            }),
+            sub_category: Some(RawCategory {
+                name: Some("Character UI".into()),
+            }),
+            ..RawRecord::default()
+        };
+        let summary = summarize(&ui);
+        assert_eq!(summary.character, None);
+        assert!(!summary.character_unmapped);
     }
 
     #[test]

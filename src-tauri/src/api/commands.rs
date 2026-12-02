@@ -10,6 +10,7 @@ use crate::api::model::{
     BrowsePage, BrowseParams, CategoryChip, DownloadOutcome, ModDetail, UpdateCheckResult,
 };
 use crate::error::{AppError, AppResult};
+use crate::mods::character_map::{self, CharacterMapStatus};
 use crate::state::AppState;
 
 fn mods_dir(state: &AppState) -> AppResult<PathBuf> {
@@ -48,6 +49,24 @@ pub async fn get_gamebanana_mod(state: State<'_, AppState>, mod_id: u64) -> AppR
 pub async fn get_gamebanana_categories(state: State<'_, AppState>) -> AppResult<Vec<CategoryChip>> {
     let cache = cache_dir(&state);
     gamebanana::categories(&cache).await
+}
+
+/// The current GameBanana -> roster mapping without touching the network.
+#[tauri::command]
+pub fn get_character_map() -> CharacterMapStatus {
+    character_map::status()
+}
+
+/// Refresh the mapping from GameBanana. Throttled to once a day unless `force`
+/// is set; a failure keeps the last good mapping and reports it in the status
+/// instead of rejecting.
+#[tauri::command]
+pub async fn sync_character_map(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> AppResult<CharacterMapStatus> {
+    let config_dir = state.paths.config_dir.clone();
+    Ok(character_map::refresh(&config_dir, force.unwrap_or(false)).await)
 }
 
 /// Download and install one file from GameBanana.

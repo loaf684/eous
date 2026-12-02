@@ -13,6 +13,9 @@ pub struct InstalledMod {
     pub display_name: String,
     /// Best-effort character used for grouping.
     pub character: String,
+    /// True when `character` is a GameBanana category the roster does not name
+    /// yet. It stays its own group instead of collapsing into `Uncategorized`.
+    pub character_unmapped: bool,
     pub enabled: bool,
     /// True when the mod is linked to a GameBanana entry. A notes-only
     /// sidecar does not count, so saving a note never hides "Unlinked".
