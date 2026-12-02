@@ -43,6 +43,27 @@ pub struct DecodedDds {
     pub stride: usize,
 }
 
+/// BC6H mode 15 stores 16-bit endpoints, and `texture2ddecoder` 0.1.2 builds
+/// its endpoint mask with `1u16 << endpoint_bits` - an overflow for exactly
+/// this mode. A debug build panics there; a release build wraps the shift to a
+/// zero mask and paints the block from endpoint 0, a silently wrong colour.
+/// The mode is the first five bits of every 16-byte block (low bit first), so a
+/// pre-scan turns both outcomes into one typed error.
+fn bc6_uses_sixteen_bit_endpoints(source: &[u8]) -> bool {
+    const BLOCK_BYTES: usize = 16;
+    const SIXTEEN_BIT_MODE: u8 = 15;
+
+    source.chunks_exact(BLOCK_BYTES).any(|block| {
+        let low = block[0] & 0b11;
+        let mode = if low & 0b10 != 0 {
+            low | ((block[0] >> 2) & 0b111) << 2
+        } else {
+            low
+        };
+        mode == SIXTEEN_BIT_MODE
+    })
+}
+
 /// Decode the base mip, sampling it when it is larger than `max_side` on either
 /// axis. Colour maps that large exist (an 8192x8192 BC7 atlas is 64 MB) and
 /// decoding them in full costs far more than the thumbnail they feed.
@@ -90,7 +111,18 @@ pub fn decode_dds_capped(bytes: &[u8], max_side: usize) -> AppResult<DecodedDds>
 
         let mut pixels = vec![0u32; width * height];
 
-        let result = match format {
+        if format == DdsFormat::Bc6 && bc6_uses_sixteen_bit_endpoints(source) {
+            return Err(AppError::Texture(
+                "BC6H mode 15 (16-bit endpoints) is not supported by the texture decoder."
+                    .to_string(),
+            ));
+        }
+
+        // The block decoders are third-party parsers reading a mod's bytes, so a
+        // panic in one must not take the preview down. A caught panic becomes the
+        // same typed error a failed decode returns, which the loader reports and
+        // renders as an untextured part.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
             DdsFormat::Bc1 => texture2ddecoder::decode_bc1(source, width, height, &mut pixels),
             DdsFormat::Bc2 => texture2ddecoder::decode_bc2(source, width, height, &mut pixels),
             DdsFormat::Bc3 => texture2ddecoder::decode_bc3(source, width, height, &mut pixels),
@@ -100,14 +132,18 @@ pub fn decode_dds_capped(bytes: &[u8], max_side: usize) -> AppResult<DecodedDds>
                 texture2ddecoder::decode_bc6_unsigned(source, width, height, &mut pixels)
             }
             DdsFormat::Bc7 => texture2ddecoder::decode_bc7(source, width, height, &mut pixels),
-            _ => {
+            _ => Err("Unsupported compressed DDS format."),
+        }));
+
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(AppError::Texture(error.to_string())),
+            Err(_) => {
                 return Err(AppError::Texture(
-                    "Unsupported compressed DDS format.".to_string(),
+                    "The texture decoder failed on a corrupt block.".to_string(),
                 ))
             }
-        };
-
-        result.map_err(|error| AppError::Texture(error.to_string()))?;
+        }
 
         // texture2ddecoder stores pixels as 0xAARRGGBB.
         let mut rgba = Vec::with_capacity(width * height * 4);
@@ -503,6 +539,35 @@ mod tests {
 
         assert_eq!((decoded.width, decoded.height), (4, 4));
         assert_eq!(&decoded.rgba[0..4], &[255, 0, 0, 255]);
+    }
+
+    fn bc6_dds(width: usize, height: usize, body: Vec<u8>) -> Vec<u8> {
+        let mut bytes = dds_with(*b"DX10", width, height, Vec::new());
+        bytes.extend(95u32.to_le_bytes()); // DXGI_FORMAT_BC6H_UF16
+        bytes.extend(vec![0u8; 16]);
+        bytes.extend(body);
+        bytes
+    }
+
+    #[test]
+    fn rejects_bc6_blocks_with_sixteen_bit_endpoints() {
+        // Mode 15 lives in the low five bits of a block. `texture2ddecoder`
+        // 0.1.2 overflows its 16-bit endpoint mask on it - a debug panic, and a
+        // wrapped mask in release that would paint the block with endpoint 0's
+        // colour. The loader must refuse the texture, never guess.
+        let mut block = [0u8; 16];
+        block[0] = 0b0000_1111;
+        let dds = bc6_dds(4, 4, block.to_vec());
+
+        let error = decode_dds(&dds).expect_err("mode 15 must be rejected");
+        assert!(error.to_string().contains("16-bit endpoints"), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_truncated_bc6_payload() {
+        let dds = bc6_dds(4, 4, vec![0u8; 8]);
+        let error = decode_dds(&dds).expect_err("truncated payload must be rejected");
+        assert!(error.to_string().contains("truncated"), "{error}");
     }
 
     #[test]

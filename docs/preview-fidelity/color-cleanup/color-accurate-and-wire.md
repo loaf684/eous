@@ -157,7 +157,63 @@ cadence, not the owner's display. The In-Game frame is byte-identical on the
 fixture and on real mods, so the change cannot move it. Wire draws one edge pass
 per part and allocates nothing extra.
 
-## 6. Removed
+## 6. A texture that cannot be decoded
+
+`BelleStars_Toggles` (4 parts, 9 toggles) exposed a real defect on the way into
+the preview: its `WiseBowTieA` LightMap and MaterialMap are BC6H **mode 15**,
+the one mode with 16-bit endpoints. `texture2ddecoder` 0.1.2 builds its endpoint
+mask as `1u16 << endpoint_bits`, so that block overflows: a debug build panics
+inside the dependency and a release build wraps the shift to a zero mask, painting
+the block from endpoint 0 - a silently wrong colour either way. Upstream is still
+0.1.2, so the fix is on our side:
+
+- **Reject the mode before the decoder sees it.** `bc6_uses_sixteen_bit_endpoints`
+  scans each 16-byte block's mode bits (the mode is the first five bits, low bit
+  first) and returns a typed `AppError::Texture` instead of calling the decoder.
+  That is deterministic in both profiles: no panic, and no wrapped-mask garbage.
+- **Contain any other decoder panic.** Every compressed decode runs inside
+  `catch_unwind`, mapped to the same typed error, so a third-party parser cannot
+  take the preview down. The BC6H scan means this net is a fallback, not the
+  primary path.
+- **Report it, never apply it.** A failed decode leaves the part untextured and
+  the loader warns
+  `texture could not be decoded and is shown untextured: <file> (<error>)`
+  (the prefix is stable; both decode sites in `mesh_loader/commands.rs` use it).
+- **Show it in the panel.** The preview panel counts those warnings and renders a
+  compact line at the bottom of the stage - "2 textures could not be decoded and
+  are shown untextured." - with the file names and the decoder error in its
+  tooltip. No new panel, no new setting. `TEXTURE_WARNING_PREFIX` in
+  `ModDetailPanel.tsx` matches the loader's prefix, and the Rust pipeline test
+  pins the wording.
+
+Debug-build evidence (the profile `cargo test` uses), `BelleStars_Toggles` through
+the real `build_preview`:
+
+```
+dumped BelleStars_Toggles: 4 parts (3 textured), 9 toggles
+  warning: BelleStarsHair: no diffuse texture is shipped for this part; ...
+  warning: texture could not be decoded and is shown untextured: ./Textures/Extra/WiseBowTieALightMap.dds (Could not decode texture: BC6H mode 15 (16-bit endpoints) is not supported by the texture decoder.)
+  warning: texture could not be decoded and is shown untextured: ./Textures/Extra/WiseBowTieAMaterialMap.dds (Could not decode texture: BC6H mode 15 (16-bit endpoints) is not supported by the texture decoder.)
+  warning: Skipped 32199 triangles from variants the saved toggle state does not draw.
+```
+
+The other library mods dump in the same debug run with no failure:
+
+```
+dumped EllenMod_merge: 2 parts (2 textured), 1 toggles
+dumped Roxymod: 1 parts (1 textured), 6 toggles
+dumped Qingyimod: 3 parts (3 textured), 0 toggles
+dumped AstraYaoMod: 4 parts (2 textured), 1 toggles
+```
+
+No panic; 3 of 4 parts still carry their diffuse and render
+(`real-belle-diffuse-docked.png`), and the panel shows the line
+(`real-belle-texture-warning-panel.png`). Covered by
+`texture::tests::rejects_bc6_blocks_with_sixteen_bit_endpoints`,
+`texture::tests::rejects_a_truncated_bc6_payload` and
+`mesh_loader::commands::pipeline_tests::reports_a_texture_that_cannot_be_decoded`.
+
+## 7. Removed
 
 Renderer (previous round, kept): the inert `gl.toneMapping`, Wire's flat line
 material, a duplicated MaterialMap guard in the fragment shader, the duplicated
@@ -190,20 +246,23 @@ map instead (`part.texture.is_some()`, `part.light_map.is_some()`,
 `part.material_map.is_some()`), and the exact-name matching coverage lives on the
 `TextureMatch` tests that remain.
 
-## 7. Checks
+## 8. Checks
 
 - `pnpm typecheck` - clean.
 - `pnpm build` - clean.
-- `cargo test --lib` - 324 passed, 0 failed, 1 ignored.
+- `cargo test --lib` - 327 passed, 0 failed, 1 ignored (the three new tests are the two BC6 failure paths and the loader's warning for them).
 
-## 8. Found outside this change (reported, not fixed)
+## 9. Upstream, and what stays open
 
-- `BelleStars_Toggles` panics inside `texture2ddecoder`'s BC6 decoder under a
-  debug build (`attempt to shift left with overflow`, `bc6.rs:678`) while the
-  preview is built, so that mod cannot be dumped with `cargo test`. In a release
-  build the same overflow wraps instead of panicking, so the shipped app would
-  decode a wrong block rather than crash. The dependency is outside the preview
-  renderer; noted rather than patched.
+- `texture2ddecoder` 0.1.2 is the latest release and still cannot decode BC6H
+  mode 15 (`1u16 << 16` in `bc6.rs`), so that one mode is *rejected with a
+  warning* rather than decoded: the affected baked maps on `BelleStars_Toggles`
+  stay untextured. Vendoring a patched decoder (the mask only needs a `u32`
+  shift) would recover them; it is a larger change than this release wants and is
+  left for a follow-up.
+- `MeshPreview.warnings` now has one reader (the texture-decode line). The other
+  warnings - hidden variants, missing buffers - remain in the DTO without a UI
+  reader.
 
 ## Crops
 
@@ -216,6 +275,10 @@ colour) against `real-after-ellen-wire-expanded.png`, with
 `real-after-roxy-wire-expanded.png`. Other modes on real mods:
 `real-after-ellen-ingame-expanded.png`, `real-after-ellen-diffuse-expanded.png`,
 `real-after-roxy-ingame-docked.png`.
+
+The BC6 case: `real-belle-diffuse-docked.png` (the mod rendering with its two
+rejected baked maps; the hair is the clay part) and
+`real-belle-texture-warning-panel.png` (the panel line).
 
 Synthetic fixture: `mode-ingame-docked.png`, `mode-diffuse-docked.png`,
 `mode-outline-docked.png`, `mode-ingame-expanded.png`,

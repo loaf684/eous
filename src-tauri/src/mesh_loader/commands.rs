@@ -538,7 +538,7 @@ fn build_preview(
 
     let mut harvest = Harvest::default();
 
-    for (relative, path, lines) in &parsed {
+    for (_relative, path, lines) in &parsed {
         // `base_dir` keeps the INI *file* spelling: ranking (`in_root`,
         // `root_rank`) and the texture-scope comparisons read it. Resolution
         // uses `IniResource::resolve_dir`, which `scan_lines` derives from this
@@ -2058,8 +2058,9 @@ fn finish_texture(
             has_alpha: preview.has_alpha,
         },
         Err(error) => {
+            // Same stable prefix as `finish_texture_path`: the panel counts it.
             warnings.push(format!(
-                "Could not decode {}: {error}",
+                "texture could not be decoded and is shown untextured: {} ({error})",
                 chosen.filename.clone().unwrap_or_default()
             ));
             TextureMatch {
@@ -2116,7 +2117,14 @@ fn finish_texture_path(
             has_alpha: preview.has_alpha,
         },
         Err(error) => {
-            warnings.push(format!("Could not decode {}: {error}", path.display()));
+            // A stable, user-facing prefix: the preview panel counts these to
+            // say "N textures could not be decoded and are shown untextured".
+            // `TEXTURE_WARNING_PREFIX` in ModDetailPanel.tsx matches it, and the
+            // pipeline test below pins the wording.
+            warnings.push(format!(
+                "texture could not be decoded and is shown untextured: {} ({error})",
+                path.display()
+            ));
             TextureMatch {
                 error: Some(error),
                 material,
@@ -2765,6 +2773,43 @@ drawindexed = 3, 0, 0
         assert!(preview.parts[0].texture.is_none());
         assert!(preview.parts[0].light_map.is_none());
         assert!(preview.parts[0].material_map.is_none());
+    }
+
+    /// A BC6H DDS in mode 15 (16-bit endpoints), the mode the decoder rejects.
+    fn bc6_mode_fifteen_dds() -> Vec<u8> {
+        let mut bytes = vec![0u8; 128];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
+        bytes[84..88].copy_from_slice(b"DX10");
+        bytes.extend(95u32.to_le_bytes()); // DXGI_FORMAT_BC6H_UF16
+        bytes.extend(vec![0u8; 16]);
+        let mut block = [0u8; 16];
+        block[0] = 0b0000_1111;
+        bytes.extend(block);
+        bytes
+    }
+
+    #[test]
+    fn reports_a_texture_that_cannot_be_decoded() {
+        // The part must still build (drawn untextured) and the warning must say
+        // why, instead of the preview failing or the texture being applied as if
+        // it decoded.
+        let scratch = basic_mod();
+        scratch.write("MyPropDiffuse.dds", &bc6_mode_fifteen_dds());
+
+        let preview = scratch.build().expect("preview");
+        assert_eq!(preview.parts.len(), 1);
+        assert!(preview.parts[0].texture.is_none(), "texture was applied");
+        assert!(
+            preview
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("texture could not be decoded")),
+            "{:?}",
+            preview.warnings
+        );
     }
 
     #[test]

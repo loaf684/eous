@@ -55,6 +55,13 @@ interface ModDetailPanelProps {
 
 type ViewerMode = "image" | "3d";
 
+/**
+ * The loader's stable prefix for a texture that failed to decode. Matches
+ * `finish_texture_path` in `src-tauri/src/mesh_loader/commands.rs`, whose
+ * pipeline test pins the same sentence.
+ */
+const TEXTURE_WARNING_PREFIX = "texture could not be decoded";
+
 const HOTKEY_TYPES = ["activate", "hold", "toggle", "cycle"] as const;
 
 function hotkeyKey(hotkey: ModHotkey): string {
@@ -325,6 +332,16 @@ export function ModDetailPanel({
   // how many keeps a grey model from reading as a broken render.
   const partsWithoutDiffuse =
     previewForMod?.parts.filter((part) => !part.texture).length ?? 0;
+
+  // A texture that failed to decode is user-actionable: the part is drawn
+  // untextured, so say why instead of leaving a grey part unexplained.
+  const undecodedTextures = useMemo(
+    () =>
+      (previewForMod?.warnings ?? []).filter((warning) =>
+        warning.startsWith(TEXTURE_WARNING_PREFIX),
+      ),
+    [previewForMod],
+  );
   // A handful of controls reads well as one strip. Menu mods expose 12-25 of
   // them, and a wrapping strip for those buries the panel: more than 8 get a
   // bounded, scrollable two-column list instead.
@@ -629,6 +646,19 @@ export function ModDetailPanel({
                 >
                   {mod.displayName}
                 </div>
+              ) : null}
+
+              {viewerMode === "3d" && undecodedTextures.length > 0 ? (
+                <p
+                  className="absolute bottom-3 left-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
+                  title={undecodedTextures.join("\n")}
+                >
+                  {`${undecodedTextures.length} texture${
+                    undecodedTextures.length === 1 ? "" : "s"
+                  } could not be decoded and ${
+                    undecodedTextures.length === 1 ? "is" : "are"
+                  } shown untextured.`}
+                </p>
               ) : null}
 
               <div className="absolute left-3 top-3 z-10 inline-flex rounded-full border border-white/10 bg-ink-950/75 p-0.5 backdrop-blur">
