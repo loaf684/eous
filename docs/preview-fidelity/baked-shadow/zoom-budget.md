@@ -132,9 +132,15 @@ noise-dominated, so it is not the column to read.
 
 ## Guarantees
 
-- **0 pixels at or above 245 and at or above 250** in every configuration and in
-  all four view modes (peak 187-239; the diffuse and outline modes reach 239, so
-  nothing clips or halos).
+- **0 pixels at or above 245 and at or above 250 in the shaded modes** (`ingame`
+  and `wire`) at every measured size and mod: `ingame` peaks 187-204 and `wire`
+  220, so nothing clips or halos there. The `diffuse` and `outline` modes are
+  unlit and pass the authored texture through unchanged (`toneMapped: false`), so
+  they reach 251-252 on both the target and the direct path; the 239 this round
+  recorded for them was the renderer's tone curve being applied to this target's
+  contents, an accident of the target path that v1.0.14 removed, and both paths
+  now agree on those modes (`8bit-target.md` measures it). That is what an unlit
+  mode is for, not a defect.
 - **Frame interval, 300 frames at the clamp**: median 9.5-9.7 ms and p90
   10.1-10.2 ms in every configuration, against 9.5-9.6 / 10.1 for the
   budget-free direct render at the same window (the target adds nothing
