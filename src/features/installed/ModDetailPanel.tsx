@@ -339,6 +339,7 @@ export function ModDetailPanel({
   const toggleSave = usePreviewStore((state) => state.toggleSave);
   const toggleSync = usePreviewStore((state) => state.toggleSync);
   const togglePart = usePreviewStore((state) => state.togglePart);
+  const resetParts = usePreviewStore((state) => state.resetParts);
   const setWireframe = usePreviewStore((state) => state.setWireframe);
   const setOutline = usePreviewStore((state) => state.setOutline);
   const setToggle = usePreviewStore((state) => state.setToggle);
@@ -411,6 +412,12 @@ export function ModDetailPanel({
     setActiveImage(0);
     setBrokenImages({});
   }, [mod.folderName]);
+
+  // Closing the panel puts every part back on. A selection is the look this
+  // panel is giving the mod, not a property of the mod: the next time it opens,
+  // the whole model is on screen again (the mesh itself stays cached, so the
+  // preview comes back instantly).
+  useEffect(() => () => resetParts(), [resetParts]);
 
   useEffect(() => {
     setNotesDraft(details?.notes ?? "");

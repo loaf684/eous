@@ -2,7 +2,6 @@ import { create } from "zustand";
 
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
-import { readHiddenParts, writeHiddenParts } from "@/lib/partVisibility";
 import type {
   MeshPreview,
   PreviewToggleSave,
@@ -15,6 +14,11 @@ interface PreviewStore {
   isLoading: boolean;
   error: string | null;
 
+  /**
+   * Parts the panel has switched off. A viewing choice for the mod on screen,
+   * not a setting: the panel clears it when it closes, so the next look at a mod
+   * starts from the whole model.
+   */
   hiddenParts: string[];
   wireframe: boolean;
   /**
@@ -57,6 +61,8 @@ interface PreviewStore {
   resetToggles: () => Promise<void>;
   togglePart: (name: string) => void;
   setAllPartsVisible: (visible: boolean) => void;
+  /** Show every part again; the panel calls this as it closes. */
+  resetParts: () => void;
   setWireframe: (wireframe: boolean) => void;
   setOutline: (outline: boolean) => void;
 }
@@ -99,10 +105,8 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
         Object.entries(toggleValues).filter(([name]) => offered.has(name)),
       );
       // A toggle change can add or drop parts: prune hidden names that the new
-      // mesh no longer contains so a stale entry never hides a future part, and
-      // keep what is remembered equal to what is shown.
+      // mesh no longer contains so a stale entry never hides a future part.
       const hiddenParts = get().hiddenParts.filter((name) => visible.has(name));
-      writeHiddenParts(folderName, hiddenParts);
       set({
         preview,
         isLoading: false,
@@ -136,15 +140,11 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     toggleSync: null,
 
     load: async (folderName) => {
-      // A different mod starts from its own stored toggle values and its own
-      // remembered per-part visibility: hiding a part is a viewing choice, so
-      // closing the panel and opening it again must show the same model.
+      // A different mod starts from its own stored toggle values and the whole
+      // model: a part selection belongs to the look the panel was giving, not to
+      // the mod.
       const ticket = ++loadRequest;
-      set({
-        hiddenParts: readHiddenParts(folderName),
-        toggleSave: null,
-        toggleSync: null,
-      });
+      set({ hiddenParts: [], toggleSave: null, toggleSync: null });
 
       let stored: Record<string, string> = {};
       let failure: string | null = null;
@@ -249,24 +249,23 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     },
 
     togglePart: (name) =>
-      set((state) => {
-        const hiddenParts = state.hiddenParts.includes(name)
+      set((state) => ({
+        hiddenParts: state.hiddenParts.includes(name)
           ? state.hiddenParts.filter((entry) => entry !== name)
-          : [...state.hiddenParts, name];
-        // Remembered so closing the panel (or restarting the app) does not
-        // undo it.
-        if (state.modFolder) writeHiddenParts(state.modFolder, hiddenParts);
-        return { hiddenParts };
-      }),
+          : [...state.hiddenParts, name],
+      })),
 
     setAllPartsVisible: (visible) =>
-      set((state) => {
-        const hiddenParts = visible
+      set((state) => ({
+        hiddenParts: visible
           ? []
-          : (state.preview?.parts.map((part) => part.name) ?? []);
-        if (state.modFolder) writeHiddenParts(state.modFolder, hiddenParts);
-        return { hiddenParts };
-      }),
+          : (state.preview?.parts.map((part) => part.name) ?? []),
+      })),
+
+    // The panel clears the selection as it closes: reopening a mod shows the
+    // whole model again instead of the state the last visit left behind. (The
+    // preview's mesh is still cached, so reopening stays instant.)
+    resetParts: () => set({ hiddenParts: [] }),
 
     setWireframe: (wireframe) => set({ wireframe }),
 

@@ -490,11 +490,11 @@ archive.
 - Viewer: embedded in the mod detail panel behind an **Image / 3D** tab, with
   orbit / zoom / pan, per-component visibility, an expand control that fills the
   window with the stage (Escape or the restore button docks it back), and
-  automatic camera framing from the mesh bounds. Which parts are hidden is
-  remembered per mod folder in browser storage (the `DISABLED_` prefix is
-  dropped, so disabling a mod keeps it), so closing the panel — or restarting the
-  app — does not undo the selection; a part the mod no longer ships is dropped
-  from the memory on the next build instead of coming back hidden.
+  automatic camera framing from the mesh bounds. Which parts are hidden belongs
+  to the look the panel is giving the mod, not to the mod: closing the panel
+  clears the selection, so the next visit starts from the whole model (the
+  decoded mesh stays cached, so it comes back instantly), and a part a toggle
+  drops is pruned from the selection instead of hiding a future part.
 - **Shading**: the surface pass is a viewer-owned shader, not a PBR light sum:
   the mod's own texel (after the mod's recolour pass, below) multiplied by one
   ambient term and one soft key, `ambient + key * smoothstep(-0.35, 0.75, ndl)`
