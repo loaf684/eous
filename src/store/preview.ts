@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
+import { readHiddenParts, writeHiddenParts } from "@/lib/partVisibility";
 import type {
   MeshPreview,
   PreviewToggleSave,
@@ -97,12 +98,17 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       const keptToggles = Object.fromEntries(
         Object.entries(toggleValues).filter(([name]) => offered.has(name)),
       );
-      set((state) => ({
+      // A toggle change can add or drop parts: prune hidden names that the new
+      // mesh no longer contains so a stale entry never hides a future part, and
+      // keep what is remembered equal to what is shown.
+      const hiddenParts = get().hiddenParts.filter((name) => visible.has(name));
+      writeHiddenParts(folderName, hiddenParts);
+      set({
         preview,
         isLoading: false,
-        hiddenParts: state.hiddenParts.filter((name) => visible.has(name)),
+        hiddenParts,
         toggleValues: keptToggles,
-      }));
+      });
     } catch (error) {
       if (ticket !== request || get().modFolder !== folderName) return;
       // A rebuild keeps the last good mesh so its controls stay usable; the
@@ -130,10 +136,15 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     toggleSync: null,
 
     load: async (folderName) => {
-      // A different mod starts from its own stored toggle values and a clean
-      // per-part visibility selection.
+      // A different mod starts from its own stored toggle values and its own
+      // remembered per-part visibility: hiding a part is a viewing choice, so
+      // closing the panel and opening it again must show the same model.
       const ticket = ++loadRequest;
-      set({ hiddenParts: [], toggleSave: null, toggleSync: null });
+      set({
+        hiddenParts: readHiddenParts(folderName),
+        toggleSave: null,
+        toggleSync: null,
+      });
 
       let stored: Record<string, string> = {};
       let failure: string | null = null;
@@ -238,18 +249,24 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     },
 
     togglePart: (name) =>
-      set((state) => ({
-        hiddenParts: state.hiddenParts.includes(name)
+      set((state) => {
+        const hiddenParts = state.hiddenParts.includes(name)
           ? state.hiddenParts.filter((entry) => entry !== name)
-          : [...state.hiddenParts, name],
-      })),
+          : [...state.hiddenParts, name];
+        // Remembered so closing the panel (or restarting the app) does not
+        // undo it.
+        if (state.modFolder) writeHiddenParts(state.modFolder, hiddenParts);
+        return { hiddenParts };
+      }),
 
     setAllPartsVisible: (visible) =>
-      set((state) => ({
-        hiddenParts: visible
+      set((state) => {
+        const hiddenParts = visible
           ? []
-          : (state.preview?.parts.map((part) => part.name) ?? []),
-      })),
+          : (state.preview?.parts.map((part) => part.name) ?? []);
+        if (state.modFolder) writeHiddenParts(state.modFolder, hiddenParts);
+        return { hiddenParts };
+      }),
 
     setWireframe: (wireframe) => set({ wireframe }),
 

@@ -374,6 +374,14 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   is GameBanana's own, it groups and sorts like every other category, and there
   is no manual mapping step and no "unmapped" state anywhere in the UI. Two
   GameBanana names that differ only by case or punctuation are one entry.
+- A subcategory that holds only further subcategories is a **container**
+  (GameBanana's `Sunbringer` holds Eldreda, Lindverne and Dracaene). Its
+  children are the characters; the container names nobody, is registered
+  nowhere, and offers no icon, so a group can never become a category of its
+  own. A mod whose names only mention the group is left unnamed and offered by
+  the post-install dialog rather than being filed under it — and a mod whose
+  names mention a child (`Eldreda Sunbringer Black Dress`) resolves to that
+  child even though both names are on the category path.
 - When a later roster (or a GameBanana rename) names one of these, the next sync
   re-evaluates every subcategory against the current roster and converges it onto
   the roster name. The category string a mod is filed under is unchanged, and the
@@ -482,7 +490,11 @@ archive.
 - Viewer: embedded in the mod detail panel behind an **Image / 3D** tab, with
   orbit / zoom / pan, per-component visibility, an expand control that fills the
   window with the stage (Escape or the restore button docks it back), and
-  automatic camera framing from the mesh bounds.
+  automatic camera framing from the mesh bounds. Which parts are hidden is
+  remembered per mod folder in browser storage (the `DISABLED_` prefix is
+  dropped, so disabling a mod keeps it), so closing the panel — or restarting the
+  app — does not undo the selection; a part the mod no longer ships is dropped
+  from the memory on the next build instead of coming back hidden.
 - **Shading**: the surface pass is a viewer-owned shader, not a PBR light sum:
   the mod's own texel (after the mod's recolour pass, below) multiplied by one
   ambient term and one soft key, `ambient + key * smoothstep(-0.35, 0.75, ndl)`

@@ -15,9 +15,11 @@
 //!
 //! Some subcategories hold further subcategories rather than mods of their own
 //! (GameBanana files Eldreda, Lindverne and Dracaene under `Sunbringer`). Those
-//! are stored as *containers*: the characters are the children, so the sidebar
-//! never grows a category that is really a folder, and the container itself
-//! stays resolvable for a mod filed straight on it.
+//! are stored as *containers*: the characters are the children, a container
+//! names nobody, and it is registered nowhere — so the sidebar never grows a
+//! group that is really a folder, and a mod whose names only mention the group
+//! is left unnamed (the post-install dialog asks) instead of being filed under
+//! the group's own name.
 //!
 //! Every category carries GameBanana's own icon URL, which is what lets the
 //! sidebar draw a character added upstream without a new release of the app.
@@ -123,9 +125,9 @@ pub struct CategoryMapping {
     pub icon_url: Option<String>,
     /// True when GameBanana files only *categories* under this one: it holds the
     /// real characters (`Sunbringer` holds Eldreda, Lindverne and Dracaene), so
-    /// it is not a character itself and never joins the sidebar's own list. It
-    /// is still resolvable - a mod filed on the container keeps the container's
-    /// name - and its icon is kept for exactly those mods.
+    /// it is not a character itself. It is kept so the row survives a sync and a
+    /// future roster update can adopt it, but it is registered as no category
+    /// and names nobody; its portrait is not offered as a character icon either.
     #[serde(default)]
     pub container: bool,
 }
@@ -328,6 +330,15 @@ impl CharacterMap {
         }
 
         if let Some(entry) = self.entry(trimmed) {
+            // A container holds the characters rather than being one, so it
+            // names nobody. Returning "no character" (rather than the group's
+            // own name) is what keeps a group from becoming a category: the
+            // caller keeps looking through its other evidence, and a brand-new
+            // character the map cannot name yet stays unnamed.
+            if entry.container {
+                return ResolvedCharacter::none();
+            }
+
             return ResolvedCharacter {
                 character: Some(entry.character.clone()),
                 auto: entry.auto,
@@ -359,11 +370,13 @@ impl CharacterMap {
             .collect()
     }
 
-    /// GameBanana's portrait for every category it publishes one for, containers
-    /// included: a mod filed straight on a container still gets its icon.
+    /// GameBanana's portrait for every *character* category it publishes one
+    /// for. Containers are left out: they are not characters, so their portrait
+    /// has no name to be looked up under.
     pub fn icons(&self) -> Vec<CharacterIcon> {
         self.entries
             .iter()
+            .filter(|entry| !entry.container)
             .filter_map(|entry| {
                 entry.icon_url.as_ref().map(|url| CharacterIcon {
                     character: entry.character.clone(),
@@ -490,11 +503,14 @@ fn publish(map: &CharacterMap) {
     }
 
     // The scanner resolves a mod onto these names, so an auto-registered
-    // category is a real category that keeps GameBanana's spelling.
+    // category is a real category that keeps GameBanana's spelling. A container
+    // is not one: GameBanana files the *characters* under it, so registering it
+    // would put a mod whose names only mention the group (`Sunbringer Pack`)
+    // into a group of its own instead of leaving it to be named.
     characters::set_auto_categories(
         map.entries
             .iter()
-            .filter(|entry| entry.auto)
+            .filter(|entry| entry.auto && !entry.container)
             .map(|entry| entry.character.clone()),
     );
 }
@@ -788,18 +804,17 @@ mod tests {
             map.entry("Eldreda Sunbringer").map(|entry| entry.id),
             Some(52085)
         );
-        // The container stays resolvable - a mod filed on it keeps its name - but
-        // is not one of the categories the app registers.
+        // The container is stored (so its row survives a sync and its own mods
+        // stay resolvable) but names nobody: a group must never become a
+        // category of its own.
         assert_eq!(
             map.entry("Sunbringer").map(|entry| entry.container),
             Some(true)
         );
-        assert_eq!(
-            map.resolve("Sunbringer").character.as_deref(),
-            Some("Sunbringer")
-        );
+        assert_eq!(map.resolve("Sunbringer").character, None);
 
-        // GameBanana's portraits reach the app, the container's included.
+        // GameBanana's portraits reach the app for the characters. A
+        // container's portrait has no character name to be looked up under.
         let icon = |character: &str| {
             status
                 .icons
@@ -811,12 +826,9 @@ mod tests {
             icon("Eldreda Sunbringer"),
             Some("https://images.gamebanana.com/img/ico/ModCategory/eldreda.png")
         );
-        assert_eq!(
-            icon("Sunbringer"),
-            Some("https://images.gamebanana.com/img/ico/ModCategory/sunbringer.png")
-        );
         // A category GameBanana publishes no icon for falls back to the letter.
         assert_eq!(icon("Dracaene Sunbringer"), None);
+        assert_eq!(icon("Sunbringer"), None);
     }
 
     #[test]
