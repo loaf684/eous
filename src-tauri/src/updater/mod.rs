@@ -32,6 +32,11 @@ pub struct AppUpdateInfo {
     pub current_version: String,
     pub available: bool,
     pub version: Option<String>,
+    /// The version the release feed advertises, even when it is not newer than
+    /// this build. Without it a local (or not-yet-published) build reports
+    /// "up to date" for a feed that is simply *older*, which reads as a broken
+    /// updater.
+    pub latest_version: Option<String>,
     pub notes: Option<String>,
     pub published_at: Option<String>,
 }
@@ -65,6 +70,59 @@ fn config_pubkey(config: &tauri::Config) -> String {
     pubkey_from_plugins(&config.plugins)
 }
 
+/// The release feeds from `plugins.updater.endpoints`, in order. The first is
+/// the one the plugin consults and the one this module reports on.
+fn endpoints_from_plugins(plugins: &tauri::utils::config::PluginConfig) -> Vec<String> {
+    plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("endpoints"))
+        .and_then(|value| value.as_array())
+        .map(|endpoints| {
+            endpoints
+                .iter()
+                .filter_map(|value| value.as_str())
+                .map(|url| url.trim().to_string())
+                .filter(|url| !url.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `version` field of a release manifest, if the body is one.
+fn manifest_version(body: &[u8]) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_slice(body).ok()?;
+    manifest
+        .get("version")
+        .and_then(|value| value.as_str())
+        .map(|version| version.trim().to_string())
+        .filter(|version| !version.is_empty())
+}
+
+/// What the release feed currently advertises.
+///
+/// Only read when no update is available: the answer is what lets the panel say
+/// "newest published release" when it means it, and "this build is newer than
+/// the feed" when a local build would otherwise claim to be up to date. Any
+/// failure is silent — it is a label, not the update check itself.
+async fn published_version(app: &AppHandle) -> Option<String> {
+    let endpoint = endpoints_from_plugins(&app.config().plugins)
+        .into_iter()
+        .next()?;
+
+    let response = crate::api::client::client()
+        .ok()?
+        .get(endpoint)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+
+    manifest_version(&response.bytes().await.ok()?)
+}
+
 /// A build with no public key cannot verify anything, so the plugin is not
 /// registered and the commands stay inert instead of failing at startup.
 pub fn is_configured(config: &tauri::Config) -> bool {
@@ -96,6 +154,7 @@ pub async fn check_app_update(app: AppHandle) -> AppResult<AppUpdateInfo> {
             current_version,
             available: false,
             version: None,
+            latest_version: None,
             notes: None,
             published_at: None,
         });
@@ -111,6 +170,7 @@ pub async fn check_app_update(app: AppHandle) -> AppResult<AppUpdateInfo> {
             configured: true,
             current_version,
             available: true,
+            latest_version: Some(update.version.clone()),
             version: Some(update.version.clone()),
             notes: update.body.clone(),
             published_at: update.date.map(|date| date.to_string()),
@@ -120,6 +180,7 @@ pub async fn check_app_update(app: AppHandle) -> AppResult<AppUpdateInfo> {
             current_version,
             available: false,
             version: None,
+            latest_version: published_version(&app).await,
             notes: None,
             published_at: None,
         },
@@ -207,7 +268,7 @@ mod tests {
     use serde_json::{json, Value};
     use tauri::utils::config::PluginConfig;
 
-    use super::pubkey_from_plugins;
+    use super::{endpoints_from_plugins, manifest_version, pubkey_from_plugins};
 
     fn plugins(updater: Option<Value>) -> PluginConfig {
         let mut root = HashMap::new();
@@ -278,6 +339,45 @@ mod tests {
         assert_eq!(
             config["plugins"]["updater"]["requireSignedVersion"],
             serde_json::json!(true)
+        );
+    }
+
+    /// The feed's version is what lets the panel tell "newest published release"
+    /// from "this build is newer than the feed", so the field has to survive the
+    /// manifest's real shape and must never invent a version.
+    #[test]
+    fn reads_the_version_a_manifest_advertises() {
+        assert_eq!(
+            manifest_version(br#"{"version":"2.4.0","platforms":{}}"#),
+            Some("2.4.0".to_string())
+        );
+        assert_eq!(
+            manifest_version(br#"{"version":"  2.4.0  "}"#),
+            Some("2.4.0".to_string())
+        );
+        // A number, an empty string, a missing field and junk are all "unknown".
+        assert_eq!(manifest_version(br#"{"version":2}"#), None);
+        assert_eq!(manifest_version(br#"{"version":""}"#), None);
+        assert_eq!(manifest_version(br#"{"platforms":{}}"#), None);
+        assert_eq!(manifest_version(b"<html>404</html>"), None);
+    }
+
+    #[test]
+    fn reads_the_release_feeds_in_order() {
+        let configured = plugins(Some(json!({
+            "endpoints": ["  https://example.com/a.json  ", "", "https://example.com/b.json", 7]
+        })));
+
+        assert_eq!(
+            endpoints_from_plugins(&configured),
+            vec![
+                "https://example.com/a.json".to_string(),
+                "https://example.com/b.json".to_string()
+            ]
+        );
+        assert!(endpoints_from_plugins(&plugins(None)).is_empty());
+        assert!(
+            endpoints_from_plugins(&plugins(Some(json!({ "endpoints": "not a list" })))).is_empty()
         );
     }
 }

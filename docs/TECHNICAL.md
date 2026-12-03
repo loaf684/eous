@@ -308,6 +308,14 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   mod folder name.
 - Drag-and-drop shows a full-window overlay; progress is shown in a floating
   panel and streamed via `install:progress`.
+- After an install, the folders whose character the scan could not settle are
+  offered in one dialog ("Which character is this mod for?"): a folder called
+  `eldreda`, a pack whose INIs name nobody, or a name read only out of the mod's
+  own contents. The answer is written to the sidecar through `set_mod_character`,
+  so the mod moves into that character's group in the sidebar and the Installed
+  page immediately — no rescan, no rename. Skipping leaves it where it is, and
+  the detail panel can always change it later. Only installs ask: a library the
+  user has curated for months is never nagged about on startup.
 - `__MACOSX`, `.DS_Store`, `Thumbs.db`, `desktop.ini` and similar packaging noise
   are removed before installation.
 
@@ -540,10 +548,14 @@ archive.
   touching `d3dx_user.ini`. **Save** writes the staged values to the loader's
   `d3dx_user.ini` and to the app's own store
   (`preview-toggles.json` in the app config folder, keyed by the mod folder and
-  the INI that declares each variable); **Reset** drops both so the mod's own
-  `[Constants]` defaults apply again. The panel marks staged values the game
-  does not have yet ("Not saved", an amber badge on the stage) and disables Save
-  while nothing differs.
+  the INI that declares each variable). **Reset** is the undo: it drops the
+  staged values and puts the preview back on the ones the game already loads —
+  only the separate **Clear** (shown once nothing is staged) forgets the saved
+  values so the mod's own `[Constants]` defaults apply again. The panel marks
+  staged values the game does not have yet ("Not saved", an amber badge on the
+  stage) and disables Save while nothing differs; a stored value the preview has
+  no control for is ignored when deciding that, so it cannot leave the row
+  permanently dirty.
 - **Applying a toggle while the game runs**: 3DMigoto restores every
   `global persist $var` from `d3dx_user.ini` at start and writes the file back
   from its in-memory values on exit and on F10 (`config_reload`), so a value
@@ -878,6 +890,14 @@ Tauri CLI records the app version in the signature's trusted comment, which the
 signature covers, and the plugin rejects a manifest whose `version` differs — so
 a tampered feed cannot pair a new version number with the (validly signed)
 installer of an older release.
+
+A check that finds nothing newer also reads the feed's own `version` (the same
+`latest.json`, as a plain GET with the shared HTTP client). The plugin only
+reports "there is an update" or "there is not", so without that field a local or
+not-yet-published build — one *newer* than the feed — is indistinguishable from a
+release that is simply current, and the panel would claim "newest published
+release" for a feed that is behind. With it the panel says which of the two it
+is, and a failure to read the manifest only costs the label.
 
 The private key is supplied only through `TAURI_SIGNING_PRIVATE_KEY` while
 building the release bundles; it is never committed. `latest.json` is generated

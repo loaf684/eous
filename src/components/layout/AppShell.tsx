@@ -25,6 +25,7 @@ import appIcon from "@/assets/app-icon.png";
 import { Button } from "@/components/ui/Button";
 import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
 import { ToastViewport } from "@/components/ui/Toast";
+import { CharacterFixPrompt } from "@/features/installed/CharacterFixDialog";
 import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { cn } from "@/lib/cn";
 import { compareModCategories } from "@/lib/modCategoryOrder";
@@ -453,6 +454,8 @@ export function AppShell() {
       </main>
 
       <ToastViewport />
+
+      <CharacterFixPrompt />
 
       {dragActive ? (
         <div className="pointer-events-none fixed inset-0 z-[55] flex items-center justify-center bg-ink-950/80 p-8 backdrop-blur-sm">

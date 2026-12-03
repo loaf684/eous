@@ -200,33 +200,40 @@ function ToggleSaveStatus({
 }
 
 /**
- * What the staged toggle values stand for, and the one control that writes them.
+ * What the staged toggle values stand for, and the controls that resolve them.
  *
  * Changing a toggle only changes the preview: the game keeps loading whatever is
- * saved until the user presses Save, so a variant can be tried on without
- * touching `d3dx_user.ini`. Save stays disabled while nothing differs, so the
- * button never claims a write it would not make.
+ * saved until the user presses Save. **Reset** is therefore the undo — it drops
+ * the staged values and puts the preview back on the values the game loads —
+ * and only the separate **Clear** (offered when nothing is staged) forgets the
+ * saved values so the mod's own defaults apply again. Save stays disabled while
+ * nothing differs, so no button claims a write it would not make.
  */
-function ToggleActions({
+export function ToggleActions({
   staged,
   dirty,
+  hasSaved,
   saved,
   sync,
   busy,
   onSave,
-  onReset,
+  onDiscard,
+  onClear,
 }: {
   /** True while any staged value differs from what the preview would show. */
   staged: boolean;
   /** True when the staged values differ from the saved ones. */
   dirty: boolean;
+  /** True when the app holds saved values for this mod. */
+  hasSaved: boolean;
   saved: PreviewToggleSave | null;
   sync: PreviewToggleSync | null;
   busy: boolean;
   onSave: () => void;
-  onReset: () => void;
+  onDiscard: () => void;
+  onClear: () => void;
 }) {
-  if (!staged && !saved) return null;
+  if (!staged && !saved && !hasSaved) return null;
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -258,15 +265,27 @@ function ToggleActions({
       >
         Save
       </button>
-      <button
-        type="button"
-        onClick={onReset}
-        disabled={busy}
-        className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200 disabled:opacity-40"
-        title="Discard the stored values so the mod's own defaults apply"
-      >
-        Reset
-      </button>
+      {dirty ? (
+        <button
+          type="button"
+          onClick={onDiscard}
+          disabled={busy}
+          className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-300 transition-colors hover:text-zinc-50 disabled:opacity-40"
+          title="Drop the staged values and put the preview back on the values the game loads"
+        >
+          Reset
+        </button>
+      ) : hasSaved ? (
+        <button
+          type="button"
+          onClick={onClear}
+          disabled={busy}
+          className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200 disabled:opacity-40"
+          title="Forget the saved values, so the mod's own defaults apply again in the preview and in the game"
+        >
+          Clear
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -324,6 +343,7 @@ export function ModDetailPanel({
   const setOutline = usePreviewStore((state) => state.setOutline);
   const setToggle = usePreviewStore((state) => state.setToggle);
   const saveToggles = usePreviewStore((state) => state.saveToggles);
+  const discardToggles = usePreviewStore((state) => state.discardToggles);
   const resetToggles = usePreviewStore((state) => state.resetToggles);
 
   const [activeImage, setActiveImage] = useState(0);
@@ -465,27 +485,35 @@ export function ModDetailPanel({
   const toggleCount = previewForMod?.toggles.length ?? 0;
   const compactToggles = toggleCount <= 8;
   const togglesOverridden = Object.keys(toggleValues).length > 0;
+  const hasSavedToggles = Object.keys(savedValues).length > 0;
   // Staged values differ from what the game loads: the Save button appears and
-  // the status says the preview is ahead of the game.
+  // the status says the preview is ahead of the game. Only the controls the
+  // preview actually shows count: a stored value the mesh does not gate is not
+  // something the user can act on here, and treating it as a difference would
+  // leave the row dirty forever.
   const togglesDirty = useMemo(() => {
+    const offered = new Set((previewForMod?.toggles ?? []).map((toggle) => toggle.name));
     const names = new Set([
       ...Object.keys(toggleValues),
       ...Object.keys(savedValues),
     ]);
     for (const name of names) {
+      if (!offered.has(name)) continue;
       if ((toggleValues[name] ?? "") !== (savedValues[name] ?? "")) return true;
     }
     return false;
-  }, [toggleValues, savedValues]);
+  }, [toggleValues, savedValues, previewForMod]);
   const toggleActions = (
     <ToggleActions
       staged={togglesOverridden}
       dirty={togglesDirty}
+      hasSaved={hasSavedToggles}
       saved={toggleSave}
       sync={toggleSync}
       busy={previewBusy}
       onSave={() => void saveToggles()}
-      onReset={() => void resetToggles()}
+      onDiscard={() => void discardToggles()}
+      onClear={() => void resetToggles()}
     />
   );
 

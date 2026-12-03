@@ -254,12 +254,14 @@ the folder or restarting the app cannot lose a value. The same values are writte
 into the loader's `d3dx_user.ini` (or `3DUser.ini`) so the game starts on the
 variant the preview showed.
 
-A mod's **Reset** drops both — the stored values and the matching keys in
-`d3dx_user.ini` — so its own `[Constants]` defaults apply again. A stored value
-the mod no longer declares — a dropped toggle, or one that moved to another INI
-— is dropped from the store on the next read instead of being applied, so a
-removed control cannot resurface and a newly declared one starts from its own
-default.
+A mod's **Reset** is the undo, not a wipe: it drops the staged values and puts
+the preview back on the values the game already loads, writing nothing. The
+separate **Clear** — offered only once nothing is staged — forgets the saved
+values and the matching keys in `d3dx_user.ini`, so the mod's own `[Constants]`
+defaults apply again in the preview and in the game. A stored value the mod no
+longer declares — a dropped toggle, or one that moved to another INI — is
+dropped from the store on the next read instead of being applied, so a removed
+control cannot resurface and a newly declared one starts from its own default.
 
 Each value goes under the namespace of the INI that declares it —
 `$\mods\<folder>\<ini>\<variable> = <value>` — because the loader keys persisted

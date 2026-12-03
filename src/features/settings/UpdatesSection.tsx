@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/Badge";
 import type { BadgeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Panel } from "@/components/ui/Panel";
+import { upToDateSummary } from "@/lib/updates";
 import { useUpdaterStore } from "@/store/updater";
 import type { UpdateStatus } from "@/store/updater";
 
@@ -66,7 +67,7 @@ export function UpdatesSection({ currentVersion }: UpdatesSectionProps) {
             </p>
           ) : status === "up-to-date" ? (
             <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-500">
-              ZZMM {version} is the newest published release.
+              {info ? upToDateSummary(info) : `ZZMM ${version} is up to date.`}
             </p>
           ) : status === "downloading" ? (
             <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-500">

@@ -9,6 +9,13 @@ export interface AppUpdateInfo {
   currentVersion: string;
   available: boolean;
   version: string | null;
+  /**
+   * The version the release feed advertises, even when it is not newer than this
+   * build. A local (or not-yet-published) build is *ahead* of the feed, not
+   * "up to date", and saying so is the difference between a working check and
+   * one that looks broken.
+   */
+  latestVersion: string | null;
   notes: string | null;
   publishedAt: string | null;
 }

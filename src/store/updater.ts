@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
+import { upToDateSummary } from "@/lib/updates";
 import { toast } from "@/store/toasts";
 import type { AppUpdateInfo, UpdateProgress } from "@/types/updater";
 
@@ -85,10 +86,7 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
 
       set({ status: "up-to-date", info, error: null });
       if (manual) {
-        toast.success(
-          "You're up to date",
-          `ZZMM ${info.currentVersion} is the newest published release.`,
-        );
+        toast.success("No update to install", upToDateSummary(info));
       }
     } catch (error) {
       const message = toUserMessage(error);

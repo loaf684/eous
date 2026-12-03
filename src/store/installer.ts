@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import { remindReload } from "@/lib/reload";
+import { useCharacterFixStore } from "@/store/characterFix";
 import { useModsStore } from "@/store/mods";
 import { toast } from "@/store/toasts";
 import type { InstallProgress } from "@/types/installer";
@@ -78,6 +79,9 @@ export const useInstallerStore = create<InstallerStore>((set, get) => ({
         remindReload("New folders are ready. Press F10 in-game to load them.");
         // Refresh the Installed page with the new folders.
         await useModsStore.getState().scan();
+        // A folder the scan cannot place (an archive named after no character)
+        // is where the user has to say who it belongs to.
+        useCharacterFixStore.getState().offer(installedFolders);
       } else if (cancelled.length > 0) {
         toast.info("Installation cancelled", "No changes were made.");
       } else if (failures.length === 0) {

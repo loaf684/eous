@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/api/client";
 import { toUserMessage } from "@/lib/errors";
+import { useCharacterFixStore } from "@/store/characterFix";
 import { useModsStore } from "@/store/mods";
 import { toast } from "@/store/toasts";
 import type { DownloadProgress } from "@/types/gamebanana";
@@ -96,6 +97,10 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
 
       // Refresh the Installed page with the new folder(s).
       await useModsStore.getState().scan();
+      // Ask about a mod the scan could not place (a GameBanana category the app
+      // has not synced, an oddly named file), so it does not sit in the
+      // catch-all group until the user finds it.
+      useCharacterFixStore.getState().offer(outcome.installed);
       return true;
     } catch (error) {
       if (error instanceof ApiError && error.code === "install_cancelled") {
