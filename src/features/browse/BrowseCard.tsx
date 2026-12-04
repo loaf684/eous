@@ -124,7 +124,7 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
     <button
       type="button"
       onClick={onOpen}
-      className="group flex flex-col overflow-hidden border border-ink-700/90 bg-ink-900/70 text-left transition-all duration-200 ease-smooth hover:-translate-y-0.5 hover:border-acid-400/50 hover:shadow-pop focus-visible:border-acid-400/50"
+      className="group flex flex-col overflow-hidden border border-ink-700/90 bg-ink-900/70 text-left transition-[transform,border-color,box-shadow] duration-200 ease-smooth hover:-translate-y-0.5 hover:border-acid-400/50 hover:shadow-pop focus-visible:border-acid-400/50"
     >
       <div className="relative aspect-[16/9] overflow-hidden bg-ink-850">
         {thumbnail}

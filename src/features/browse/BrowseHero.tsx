@@ -114,42 +114,50 @@ export function BrowseHero({
   const description = teaserText(detail?.descriptionSegments);
 
   return (
-    <div className="group/card relative mt-7 overflow-hidden border border-ink-700 bg-ink-900">
+    <div className="relative mt-7 overflow-hidden border border-ink-700 bg-ink-900">
+      {/* The section paints its own opaque background and keeps every artwork
+          layer in one non-negative stacking layer. The card sits at a
+          fractional x (`524.71px` at this width), so a promoted, clipped
+          artwork layer used to leave the 1px column at the section's left edge
+          unpainted — the webview's white base showed through and blinked as the
+          layers were promoted and demoted. Nothing here transforms or animates
+          the artwork, so there is no layer to promote and no seam to show. */}
       <section
         aria-labelledby={`featured-${mod.id}`}
-        className="group relative isolate flex min-h-[360px] flex-col justify-end overflow-hidden sm:min-h-[440px] lg:min-h-[480px]"
+        className="relative isolate flex min-h-[360px] flex-col justify-end overflow-hidden bg-ink-900 sm:min-h-[440px] lg:min-h-[480px]"
       >
-        {showBackdrop ? (
-          <img
-            src={mod.thumbnailUrl ?? ""}
-            alt=""
-            aria-hidden
-            className="absolute inset-0 -z-20 h-full w-full scale-110 object-cover blur-2xl"
-            onError={() => setFailedSrc(mod.thumbnailUrl ?? null)}
-          />
-        ) : null}
+        <div aria-hidden className="pointer-events-none absolute inset-0 z-0">
+          {showBackdrop ? (
+            <img
+              src={mod.thumbnailUrl ?? ""}
+              alt=""
+              className="absolute -left-6 -top-6 h-[calc(100%+3rem)] w-[calc(100%+3rem)] object-cover blur-2xl"
+              onError={() => setFailedSrc(mod.thumbnailUrl ?? null)}
+            />
+          ) : null}
 
-        {showHero ? (
-          <img
-            src={heroImage ?? ""}
-            alt=""
-            className="absolute inset-0 -z-10 h-full w-full animate-fade-in object-cover transition-transform duration-700 ease-smooth group-hover:scale-[1.02]"
-            onError={() => setFailedSrc(heroImage)}
-          />
-        ) : (
-          <>
-            <div className="absolute inset-0 -z-10 bg-gradient-to-br from-ink-800 via-ink-850 to-ink-900" />
-            {showBackdrop ? null : (
-              <div className="absolute inset-0 -z-10 flex items-center justify-center">
-                <ImageOff className="h-8 w-8 text-zinc-700" aria-hidden />
-              </div>
-            )}
-          </>
-        )}
-        <div className="absolute inset-0 -z-10 bg-gradient-to-t from-ink-950 via-ink-950/70 to-transparent" />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-ink-950/90 via-ink-950/30 to-transparent" />
+          {showHero ? (
+            <img
+              src={heroImage ?? ""}
+              alt=""
+              className="absolute inset-0 h-full w-full object-cover"
+              onError={() => setFailedSrc(heroImage)}
+            />
+          ) : (
+            <>
+              <div className="absolute inset-0 bg-gradient-to-br from-ink-800 via-ink-850 to-ink-900" />
+              {showBackdrop ? null : (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <ImageOff className="h-8 w-8 text-zinc-700" aria-hidden />
+                </div>
+              )}
+            </>
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-ink-950 via-ink-950/70 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-r from-ink-950/90 via-ink-950/30 to-transparent" />
+        </div>
 
-        <div className="w-full p-6 sm:p-8 lg:p-10">
+        <div className="relative z-10 w-full p-6 sm:p-8 lg:p-10">
           <p className="flex items-center gap-2 font-display text-[10px] font-medium uppercase tracking-[0.24em] text-acid-300">
             <Sparkles className="h-3.5 w-3.5" aria-hidden />
             Featured
@@ -200,7 +208,7 @@ export function BrowseHero({
             <button
               type="button"
               onClick={onOpen}
-              className="inline-flex h-9 items-center gap-2 border border-zinc-100/30 bg-ink-950/60 px-3.5 font-display text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-100 backdrop-blur transition-colors hover:border-acid-400/60 hover:text-acid-300"
+              className="inline-flex h-9 items-center gap-2 border border-zinc-100/30 bg-ink-950/60 px-3.5 font-display text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-100 backdrop-blur transition-colors hover:border-acid-400/60 hover:text-acid-300 focus-visible:border-acid-400/60 focus-visible:text-acid-300 focus-visible:outline-none"
             >
               View Mod
               <ArrowRight className="h-3.5 w-3.5" aria-hidden />
@@ -230,15 +238,6 @@ export function BrowseHero({
           <ArrowRight className="h-3.5 w-3.5" aria-hidden />
         </button>
       </div>
-
-      {/* Hover/focus ring for the whole card. It is an inset overlay so the
-          card's own `overflow-hidden` cannot clip it and the ring never spills
-          past the border; drawn above the artwork so it reads on all four
-          edges instead of as a partial line. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 z-30 rounded-[inherit] opacity-0 ring-1 ring-inset ring-acid-400/60 transition-opacity duration-200 group-hover/card:opacity-100 group-focus-within/card:opacity-100"
-      />
     </div>
   );
 }
