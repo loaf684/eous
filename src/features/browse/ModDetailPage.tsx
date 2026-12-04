@@ -198,9 +198,9 @@ export function ModDetailPage() {
             eyebrow="Description"
             title="About this mod"
           >
-            {detail.description?.trim() ? (
+            {detail.descriptionSegments.length > 0 ? (
               <div className="max-h-[520px] overflow-y-auto pr-2">
-                <GameBananaDescription raw={detail.description} />
+                <GameBananaDescription segments={detail.descriptionSegments} />
               </div>
             ) : (
               <p className="text-xs text-zinc-600">

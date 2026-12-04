@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::api::description::Segment;
+
 // ---------------------------------------------------------------------------
 // Wire models.
 //
@@ -374,7 +376,13 @@ pub struct ModDetail {
     pub id: u64,
     pub name: String,
     pub author: Option<String>,
+    /// The raw `_sText` GameBanana sent; kept for the file's own copy of it and
+    /// for tooling. The UI renders `description_segments` instead.
     pub description: String,
+    /// `description` parsed into safe text/link segments, so no page has to
+    /// ship an HTML parser.
+    #[serde(default)]
+    pub description_segments: Vec<Segment>,
     pub category: Option<String>,
     pub sub_category: Option<String>,
     /// GameBanana's root category, e.g. "Character Skins", "UI" or
@@ -541,6 +549,9 @@ pub fn to_detail(raw: RawDetail) -> ModDetail {
     let preview = raw.preview_media.as_ref();
     let date_added = raw.date_added.unwrap_or(0);
 
+    let description = raw.text.unwrap_or_default().replace("\r\n", "\n").trim().to_string();
+    let description_segments = crate::api::description::parse(Some(description.as_str()));
+
     ModDetail {
         id: raw.id,
         name: raw.name,
@@ -548,12 +559,8 @@ pub fn to_detail(raw: RawDetail) -> ModDetail {
             .submitter
             .as_ref()
             .and_then(|submitter| non_empty(submitter.name.clone())),
-        description: raw
-            .text
-            .unwrap_or_default()
-            .replace("\r\n", "\n")
-            .trim()
-            .to_string(),
+        description,
+        description_segments,
         category: raw
             .category
             .as_ref()

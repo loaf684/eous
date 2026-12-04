@@ -8,6 +8,11 @@ export interface ModMetadata {
   gameBananaFileId: number | null;
   name: string | null;
   character: string | null;
+  /**
+   * True when `character` is the user's own choice from the mod detail panel.
+   * The scanner returns it verbatim, so a rescan never overwrites it.
+   */
+  characterManual: boolean;
   version: string | null;
   author: string | null;
   installedAt: string | null;
@@ -25,6 +30,8 @@ export interface InstalledMod {
    * name or free text — and not from its names or hashes.
    */
   characterInferred: boolean;
+  /** True when the user picked `character` by hand; scans keep it. */
+  characterManual: boolean;
   enabled: boolean;
   linked: boolean;
   thumbnailPath: string | null;
@@ -90,6 +97,16 @@ export interface ModScanProgress {
   scanned: number;
   total: number;
   folderName: string;
+}
+
+/** One category the mod detail panel can assign a mod to (mirrors
+ *  `src-tauri/src/mods/catalog.rs`). */
+export interface CharacterCategory {
+  name: string;
+  /** A character, one of the non-character targets, or the catch-all bucket. */
+  kind: "character" | "category" | "system";
+  /** True when GameBanana, not the bundled roster, supplied the name. */
+  auto: boolean;
 }
 
 /** One requested enable/disable change for a batch operation. */

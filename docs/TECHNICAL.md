@@ -201,16 +201,34 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 
 - Scans immediate subfolders of the Mods folder, including nested INIs up to
   four levels deep, and tolerates unreadable entries.
+- Only folders that actually hold mod content are listed. A folder with no INI
+  at all (ZZMI loads mods from INIs, so there is nothing to load) is skipped, and
+  so are system/tool folders (`$RECYCLE.BIN`, `System Volume Information`,
+  `__MACOSX`, `ShaderFixes`, `ReShade-shaders`, ...) and hidden or temporary
+  names (dot files, `~$*`, `*.tmp`, `*.bak`, `*.old`, `*.orig`, `*.log`,
+  `Thumbs.db`). The same filter runs inside a mod: a `desktop.ini`, a `d3dx*
+  .ini` or an archived copy contributes no character hint.
 - Detects the ZZMI `DISABLED_` prefix case-insensitively; enabling removes it.
 - Enable/disable, delete (with confirmation), and open-in-Explorer per mod, plus
   a button to open the Mods folder itself.
-- Groups mods by character, strongest evidence first: the `.zzmm.json` label,
+- Groups mods by character, strongest evidence first: a **manual** label the
+  user picked in the detail panel (`characterManual`, returned verbatim and never
+  re-derived), the installer's `.zzmm.json` label,
   GameBanana's `UI` / `Bangboo Skins` targets, the fixer database via the mod's
   `hash =` lines, the folder/display/INI names, the names of the resources the
   mod ships (`.ib` / `.buf` / `.dds` / `.png`, e.g. `GracebodyA.ib`), then
   bounded free text from INI bodies/comments and `readme` / `.txt` / `.md` /
   `.json` files in the root and one level down. A weaker source only suggests a
-  name; it never overrides a stronger one. UI and Bangboo mods are recognized as
+  name; it never overrides a stronger one.
+- The two content sources are **corroboration, not evidence**: a character is
+  accepted from resource names or free text only when at least two independent
+  labels name it and no other character is named as often. One shared texture
+  from another character's pack, or one credit line, names nobody — the mod
+  stays **Uncategorized** so the dialog can ask. A folder name that *resembles*
+  a character without naming one (`Orphee Magnuson` for `Orphie Magnusson`,
+  `Ellen Jo`) blocks those sources outright: a typo or an unreleased character
+  is never filled in from whatever its files happen to mention.
+- UI and Bangboo mods are recognized as
   the non-character targets they are — **UI** and **Bangboo Skins**,
   GameBanana's own root-category names — using the game's root category when it
   is known and otherwise only safe folder/display name hints (never INI names,
@@ -228,8 +246,15 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   candidates that tie on the longest match in one source resolve to
   **Uncategorized** rather than a coin flip. A name found only in the mod's
   contents is flagged in the UI (a `content` badge) instead of being presented
-  as certain. The character can be overridden from the detail panel, and an
-  explicit label is never replaced by automatic detection.
+  as certain. The character can be overridden from the detail panel, where the
+  picker is the backend's own category catalog (`list_character_categories`:
+  roster, then the GameBanana names the daily sync saw, then `UI`,
+  `Bangboo Skins`, `Uncategorized`); the choice is stored in the sidecar with
+  `characterManual`, shows a `manual` badge, and is returned by every later scan
+  (a label that spells a known name keeps the catalog's spelling, anything else
+  is kept exactly as typed). "Reset to automatic detection" clears it and the
+  next scan re-derives the category. An installer-written label is likewise
+  never replaced by automatic detection.
 - The sidebar owns the primary library filters: search (`q`), enabled state
   (`state=all|enabled|disabled`) and character (`character`). The page mirrors
   them as URL params, so the sidebar, the compact toolbar and deep links stay in
@@ -809,8 +834,12 @@ quietly.
 
 ## Architecture
 
-All filesystem, archive, INI, mesh, and texture work happens in Rust as Tauri
-commands. React owns presentation and state only.
+All filesystem, archive, INI, mesh, texture, network and text work happens in
+Rust as Tauri commands, including character detection, the category catalog,
+GameBanana description parsing and the storefront shelf grouping. React owns
+presentation and view state only (components, filtered views, toasts,
+localStorage preferences, and the bundled portrait asset lookup, which is a
+Vite build-time concern).
 
 ```
 src/
@@ -826,13 +855,13 @@ src-tauri/src/
   error.rs            thiserror enum serialised as { code, message }
   state.rs            App state (settings cache + paths)
   settings/           model, atomic store, path resolution, detection, commands
-  mods/               scanner, metadata, characters, actions, asset scope, commands
+  mods/               scanner, metadata, characters, category catalog, actions, asset scope, commands
   installer/          archive detection/extraction, root detection, install, commands
   ini_parser/         lossless INI parser, encodings, bindings, conflicts, commands
   fixer/              ZZZ-Mod-Fixer port: hash database, rewrite engine, undo snapshots, ignore list, upstream revision check, commands
   mesh_loader/        resource scanning, buffer decoding, preview command, toggle watcher
   texture/            DDS header parsing, BCn decoding, PNG previews
-  api/                GameBanana client, TTL cache, browse/detail/updates, download, commands
+  api/                GameBanana client, TTL cache, browse/detail/updates, storefront shelves, description parsing, download, commands
   updater/            signed in-app update check/download/install + progress events
   window_state.rs     post-restore work-area clamp for the main window
   util.rs             dependency-free RFC 3339 timestamps
@@ -857,7 +886,8 @@ IPC commands:
 | `change_mod_preview` | Pick and copy a new `preview.*` image                   |
 | `open_external_url`  | Open an http(s) URL in the default browser              |
 | `apply_mod_states`   | Apply many enable/disable changes with a safety backup |
-| `set_mod_character`  | Persist a character override in `.zzmm.json`            |
+| `set_mod_character`  | Persist a manual character override (`characterManual`) |
+| `list_character_categories` | Roster + synced GameBanana categories + targets  |
 | `list_loadouts`      | Saved loadout summaries                                |
 | `save_loadout`       | Snapshot the current enabled/disabled state            |
 | `delete_loadout`     | Remove a saved loadout                                 |
@@ -866,6 +896,7 @@ IPC commands:
 | `browse_gamebanana`  | One page of GameBanana mods (cursor-based)             |
 | `get_gamebanana_mod` | Mod detail, gallery and file list                      |
 | `get_gamebanana_categories` | GameBanana root mod categories                 |
+| `browse_gamebanana_rails` | Dashboard shelf: trending character mods, grouped |
 | `install_gamebanana_mod` | Download a file and install it, with progress      |
 | `check_mod_updates`  | Compare installed file IDs with GameBanana             |
 | `list_mod_ini_files` | INI files inside one mod folder                       |

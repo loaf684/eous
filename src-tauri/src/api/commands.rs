@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::api::download;
-use crate::api::gamebanana;
+use crate::api::gamebanana::{self, BrowseShelf};
 use crate::api::model::{
     BrowsePage, BrowseParams, CategoryChip, DownloadOutcome, ModDetail, UpdateCheckResult,
 };
@@ -49,6 +49,17 @@ pub async fn get_gamebanana_mod(state: State<'_, AppState>, mod_id: u64) -> AppR
 pub async fn get_gamebanana_categories(state: State<'_, AppState>) -> AppResult<Vec<CategoryChip>> {
     let cache = cache_dir(&state);
     gamebanana::categories(&cache).await
+}
+
+/// The dashboard shelf: GameBanana's trending character mods, grouped and
+/// trimmed in Rust so the UI only renders it.
+#[tauri::command]
+pub async fn browse_gamebanana_rails(
+    state: State<'_, AppState>,
+    nsfw: Option<String>,
+) -> AppResult<Vec<BrowseShelf>> {
+    let cache = cache_dir(&state);
+    gamebanana::rails(&cache, nsfw).await
 }
 
 /// The current GameBanana -> roster mapping without touching the network.

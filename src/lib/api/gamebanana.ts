@@ -2,10 +2,12 @@ import { call } from "@/lib/api/client";
 import type {
   BrowsePage,
   BrowseParams,
+  BrowseShelf,
   CategoryChip,
   CharacterMapStatus,
   DownloadOutcome,
   ModDetail,
+  NsfwFilter,
   UpdateCheckResult,
 } from "@/types/gamebanana";
 
@@ -20,6 +22,12 @@ export const gamebananaApi = {
 
   categories(): Promise<CategoryChip[]> {
     return call<CategoryChip[]>("get_gamebanana_categories");
+  },
+
+  /** The storefront shelf: GameBanana's trending character mods, already
+   *  grouped and trimmed by the backend. */
+  rails(nsfw: NsfwFilter): Promise<BrowseShelf[]> {
+    return call<BrowseShelf[]>("browse_gamebanana_rails", { nsfw });
   },
 
   /** The current GameBanana -> roster mapping, without network access. */

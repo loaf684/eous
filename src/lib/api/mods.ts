@@ -1,6 +1,7 @@
 import { call } from "@/lib/api/client";
 import type {
   ApplyModStatesResult,
+  CharacterCategory,
   LoadoutApplyResult,
   LoadoutSummary,
   ModDetails,
@@ -56,6 +57,11 @@ export const modsApi = {
     character: string | null,
   ): Promise<ModScanResult> {
     return call<ModScanResult>("set_mod_character", { folderName, character });
+  },
+
+  /** Every category a mod can be assigned to, in display order. */
+  listCharacterCategories(): Promise<CharacterCategory[]> {
+    return call<CharacterCategory[]>("list_character_categories");
   },
 
   listLoadouts(): Promise<LoadoutSummary[]> {

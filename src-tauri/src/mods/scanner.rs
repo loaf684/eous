@@ -21,6 +21,63 @@ pub fn is_active_hotkey_ini(file_name: &str) -> bool {
     !lower.starts_with("disabled") && lower != "desktop.ini"
 }
 
+/// Folders that live beside mods but are not mods themselves: shell/system
+/// directories, tool shader caches, and package-manager leftovers. They are
+/// skipped even when a stray INI sits inside them.
+const NON_MOD_FOLDERS: &[&str] = &[
+    "$recycle.bin",
+    "system volume information",
+    "__macosx",
+    "shaderfixes",
+    "shaderfix",
+    "reshade-shaders",
+    "node_modules",
+    "lost+found",
+];
+
+/// INI names that are tool or shell configuration rather than a mod entry
+/// point, so they are never used as a character hint.
+const IGNORED_INI_STEMS: &[&str] = &[
+    "desktop",
+    "d3dx",
+    "d3dxuser",
+    "d3dx_user",
+    "zzmi",
+    "xxmi",
+    "thumbs",
+    "unins000",
+];
+
+/// True for names no mod content ever carries: hidden files, editor and shell
+/// leftovers, temporary and archived copies. A folder named this way is not a
+/// mod, and a file named this way is not evidence of one.
+fn is_noise_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+
+    lower.is_empty()
+        || lower.starts_with('.')
+        || lower.starts_with('~')
+        || lower.ends_with('~')
+        || lower.ends_with(".tmp")
+        || lower.ends_with(".bak")
+        || lower.ends_with(".old")
+        || lower.ends_with(".orig")
+        || lower.ends_with(".log")
+        || lower == "desktop.ini"
+        || lower.starts_with("thumbs.db")
+}
+
+fn is_non_mod_folder(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    NON_MOD_FOLDERS.contains(&lower.as_str())
+}
+
+/// An INI whose stem never names a character (tool config, shell metadata).
+fn is_ignored_ini_stem(stem: &str) -> bool {
+    let lower = stem.trim().to_ascii_lowercase();
+    IGNORED_INI_STEMS.contains(&lower.as_str())
+}
+
 const MAX_INI_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_INI_DEPTH: usize = 4;
 
@@ -84,7 +141,14 @@ where
 
     for (index, (folder_name, base_name, enabled)) in folders.into_iter().enumerate() {
         let path = mods_dir.join(&folder_name);
-        scanned.push(inspect_mod(&path, &folder_name, &base_name, enabled));
+
+        // A folder with no INI is not a mod: 3DMigoto/ZZMI loads mods from INI
+        // files, so a stray directory or a leftover dump would only add a
+        // phantom entry to the library (and a wrong character to a group).
+        match inspect_mod(&path, &folder_name, &base_name, enabled) {
+            Some(scanned_mod) => scanned.push(scanned_mod),
+            None => log::debug!("Skipping {folder_name}: no mod INI found"),
+        }
 
         on_progress(ScanProgress {
             scanned: (index as u32) + 1,
@@ -126,7 +190,10 @@ fn read_mod_folders(mods_dir: &Path) -> AppResult<Vec<(String, String, bool)>> {
 
     for entry in entries.flatten() {
         let folder_name = entry.file_name().to_string_lossy().to_string();
-        if folder_name.starts_with('.') {
+        // System/tool folders and shell or editor leftovers are not mods.
+        // Filtering here keeps them out of the library, not just out of the
+        // character groups.
+        if is_noise_name(&folder_name) || is_non_mod_folder(&folder_name) {
             continue;
         }
 
@@ -148,7 +215,14 @@ fn read_mod_folders(mods_dir: &Path) -> AppResult<Vec<(String, String, bool)>> {
     Ok(folders)
 }
 
-fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -> ScannedMod {
+/// Read one candidate folder. `None` when the tree holds no INI at all, which
+/// means ZZMI has nothing to load: the folder is not a mod.
+fn inspect_mod(
+    path: &Path,
+    folder_name: &str,
+    base_name: &str,
+    enabled: bool,
+) -> Option<ScannedMod> {
     let metadata = metadata::read(path);
     let display_name = display_name(&metadata, base_name);
 
@@ -161,6 +235,10 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
 
     let mut info = IniInfo::default();
     collect_ini_info(path, path, 0, &mut info);
+
+    if !info.has_ini {
+        return None;
+    }
 
     // The hashes inside the INIs are the mod's actual target; names are only
     // hints. A folder called `1Mod` or `mod_0042` carries no character, and a
@@ -182,6 +260,9 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
     );
 
     let character_inferred = guess.inferred();
+    let character_manual = metadata
+        .as_ref()
+        .map_or(false, |meta| meta.character_manual);
     let character = guess.name;
 
     let mut hashes: Vec<String> = info
@@ -192,13 +273,14 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
     hashes.sort();
     hashes.dedup();
 
-    ScannedMod {
+    Some(ScannedMod {
         installed: InstalledMod {
             folder_name: folder_name.to_string(),
             base_name: base_name.to_string(),
             display_name,
             character,
             character_inferred,
+            character_manual,
             enabled,
             linked,
             thumbnail_path,
@@ -208,7 +290,7 @@ fn inspect_mod(path: &Path, folder_name: &str, base_name: &str, enabled: bool) -
             metadata,
         },
         hash_refs: info.hashes,
-    }
+    })
 }
 
 /// The name shown for a mod: the sidecar's, or the folder-derived base name.
@@ -320,6 +402,8 @@ pub fn staged_character(
 /// mod cannot stall the scan.
 #[derive(Default)]
 struct IniInfo {
+    /// True once any INI that counts as mod content was seen.
+    has_ini: bool,
     hashes: Vec<ScannedHash>,
     hotkey_count: u32,
     /// INI file names and the folders that hold them.
@@ -344,7 +428,7 @@ fn collect_ini_info(dir: &Path, root: &Path, depth: usize, info: &mut IniInfo) {
 
     let mut entries: Vec<PathBuf> = entries
         .flatten()
-        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter(|entry| !is_noise_name(&entry.file_name().to_string_lossy()))
         .map(|entry| entry.path())
         .collect();
     entries.sort();
@@ -355,7 +439,9 @@ fn collect_ini_info(dir: &Path, root: &Path, depth: usize, info: &mut IniInfo) {
         };
 
         if file_type.is_dir() {
-            collect_ini_info(&path, root, depth + 1, info);
+            if !is_non_mod_folder(&path.file_name().unwrap_or_default().to_string_lossy()) {
+                collect_ini_info(&path, root, depth + 1, info);
+            }
             continue;
         }
         if !file_type.is_file() {
@@ -389,6 +475,8 @@ fn collect_ini_info(dir: &Path, root: &Path, depth: usize, info: &mut IniInfo) {
 
 /// Read one INI: hashes, hotkeys, name hints and its text.
 fn collect_ini(path: &Path, root: &Path, info: &mut IniInfo) {
+    info.has_ini = true;
+
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -510,7 +598,9 @@ fn ini_name_hints(path: &Path, root: &Path) -> Vec<String> {
 
     if let Some(stem) = path.file_stem() {
         let stem = stem.to_string_lossy();
-        if !stem.trim().is_empty() {
+        // `desktop.ini`, `d3dx_user.ini` and friends are configuration, not a
+        // character: they must never vote on which group the mod lands in.
+        if !stem.trim().is_empty() && !is_ignored_ini_stem(&stem) {
             hints.push(stem.to_string());
         }
     }
@@ -519,7 +609,7 @@ fn ini_name_hints(path: &Path, root: &Path) -> Vec<String> {
         if parent != root {
             if let Some(folder) = parent.file_name() {
                 let folder = folder.to_string_lossy();
-                if !folder.trim().is_empty() {
+                if !folder.trim().is_empty() && !is_noise_name(&folder) {
                     hints.push(folder.to_string());
                 }
             }
@@ -545,7 +635,7 @@ fn collect_name_hints(dir: &Path, root: &Path, depth: usize) -> Vec<String> {
 
     let mut entries: Vec<PathBuf> = entries
         .flatten()
-        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter(|entry| !is_noise_name(&entry.file_name().to_string_lossy()))
         .map(|entry| entry.path())
         .collect();
     entries.sort();
@@ -556,7 +646,9 @@ fn collect_name_hints(dir: &Path, root: &Path, depth: usize) -> Vec<String> {
         };
 
         if file_type.is_dir() {
-            hints.extend(collect_name_hints(&path, root, depth + 1));
+            if !is_non_mod_folder(&path.file_name().unwrap_or_default().to_string_lossy()) {
+                hints.extend(collect_name_hints(&path, root, depth + 1));
+            }
             continue;
         }
         if !file_type.is_file() || !is_ini_file(&path) {
@@ -741,9 +833,17 @@ mod tests {
     fn only_a_preview_image_scans_as_the_thumbnail() {
         let root = temp_mods_dir();
 
+        write_file(
+            &root.join("Texture Only/mod.ini"),
+            "[TextureOverrideBody]\nshader = ps\n",
+        );
         write_file(&root.join("Texture Only/body_diffuse.png"), "stub");
         write_file(&root.join("Texture Only/body_normal.png"), "stub");
         write_file(&root.join("Texture Only/thumbnail.png"), "stub");
+        write_file(
+            &root.join("Has Preview/mod.ini"),
+            "[TextureOverrideBody]\nshader = ps\n",
+        );
         write_file(&root.join("Has Preview/body_diffuse.png"), "stub");
         write_file(&root.join("Has Preview/Preview_2.png"), "stub");
         write_file(&root.join("Has Preview/Preview.png"), "stub");
@@ -834,6 +934,10 @@ mod tests {
         let _guard = characters::registry_test_lock();
         let root = temp_mods_dir();
 
+        write_file(
+            &root.join("NewChar/mod.ini"),
+            "[TextureOverrideBody]\nshader = ps\n",
+        );
         write_file(
             &root.join("NewChar/.zzmm.json"),
             r#"{"character":"Nova Quill"}"#,
@@ -934,7 +1038,7 @@ mod tests {
 
         write_file(
             &root.join("Outfit 01/mod.ini"),
-            "; Ellen Joe summer dress\n[TextureOverrideEllenBody]\nshader = ps\n",
+            "; Ellen Joe summer dress\n; Ellen Joe alt outfit\n[TextureOverrideBody]\nshader = ps\n",
         );
 
         let result = scan(&root, |_| {}).expect("scan");
@@ -954,6 +1058,7 @@ mod tests {
             "[TextureOverrideBody]\nshader = ps\n",
         );
         write_file(&root.join("Outfit 01/GracebodyADiffuse.dds"), "stub");
+        write_file(&root.join("Outfit 01/GracehairBDiffuse.dds"), "stub");
 
         let result = scan(&root, |_| {}).expect("scan");
         assert_eq!(result.mods[0].character, "Grace Howard");
@@ -999,6 +1104,71 @@ mod tests {
         let result = scan(&root, |_| {}).expect("scan");
         assert_eq!(result.mods[0].character, "Uncategorized");
         assert!(!result.mods[0].character_inferred);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// Folders that carry no INI — a stray texture dump, a mip folder — and
+    /// tool/system folders are not mods: they never reach the library, so they
+    /// cannot become a character group. Shell INIs and archived copies inside a
+    /// real mod neither classify it.
+    #[test]
+    fn skips_what_is_not_a_mod() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("Real Mod/mod.ini"),
+            "[TextureOverrideVelinaFace]\nhash = 19ead1b7\n",
+        );
+        write_file(&root.join("Real Mod/desktop.ini"), "[.ShellClassInfo]\n");
+        write_file(
+            &root.join("Real Mod/Ellen.ini.bak"),
+            "; Ellen Joe\n; Ellen Joe\n",
+        );
+        write_file(&root.join("Leftover Dump/body_diffuse.dds"), "stub");
+        write_file(
+            &root.join("ShaderFixes/fix.ini"),
+            "[ShaderOverride]\nhash = feedface\n",
+        );
+        write_file(&root.join("StreamingAssets.zip"), "stub");
+
+        let result = scan(&root, |_| {}).expect("scan");
+
+        assert_eq!(result.mods.len(), 1);
+        assert_eq!(result.mods[0].folder_name, "Real Mod");
+        assert_eq!(result.mods[0].character, "Velina Airgid");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A manual choice lives in the sidecar and survives a rescan, even when
+    /// the folder name and the INI hashes point at another character.
+    #[test]
+    fn a_manual_category_survives_a_rescan() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("EllenMod/mod.ini"),
+            "[TextureOverrideVelinaFace]\nhash = 19ead1b7\n",
+        );
+
+        let first = scan(&root, |_| {}).expect("first scan");
+        assert_eq!(first.mods[0].character, "Velina Airgid");
+        assert!(!first.mods[0].character_manual);
+
+        crate::mods::actions::set_character(&root, "EllenMod", Some("Nova Quill"))
+            .expect("set character");
+
+        let second = scan(&root, |_| {}).expect("rescan");
+        assert_eq!(second.mods[0].character, "Nova Quill");
+        assert!(second.mods[0].character_manual);
+
+        // Clearing the choice hands the mod back to automatic detection.
+        crate::mods::actions::set_character(&root, "EllenMod", None).expect("clear character");
+
+        let third = scan(&root, |_| {}).expect("third scan");
+        assert_eq!(third.mods[0].character, "Velina Airgid");
+        assert!(!third.mods[0].character_manual);
 
         fs::remove_dir_all(&root).ok();
     }

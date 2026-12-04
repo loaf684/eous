@@ -66,6 +66,14 @@ export interface BrowsePage {
   source: string;
 }
 
+/** The dashboard's single category shelf (mirrors
+ *  `src-tauri/src/api/gamebanana.rs`). Grouping and trimming happen in Rust. */
+export interface BrowseShelf {
+  categoryId: number;
+  label: string;
+  items: ModSummary[];
+}
+
 export interface ModFile {
   id: number;
   name: string;
@@ -80,8 +88,10 @@ export interface ModDetail {
   id: number;
   name: string;
   author: string | null;
-  /** GameBanana returns this as plain text, not HTML. */
+  /** The raw `_sText` GameBanana sent; render `descriptionSegments` instead. */
   description: string;
+  /** `description` parsed into safe text/link segments by the backend. */
+  descriptionSegments: GameBananaSegment[];
   category: string | null;
   subCategory: string | null;
   /** GameBanana's root category ("Character Skins", "UI", "Bangboo Skins"). */
@@ -106,6 +116,15 @@ export interface CategoryChip {
   name: string;
   count: number;
 }
+
+/**
+ * One run of a parsed GameBanana description (mirrors
+ * `src-tauri/src/api/description.rs`). The backend parses `_sText` once, so the
+ * UI only renders these segments.
+ */
+export type GameBananaSegment =
+  | { type: "text"; text: string }
+  | { type: "link"; text: string; href: string };
 
 /** One GameBanana subcategory and the category it resolved to. */
 export interface CategoryMapping {

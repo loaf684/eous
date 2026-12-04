@@ -3,8 +3,8 @@ import { UserRoundSearch } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
 import { SuggestionInput } from "@/components/ui/SuggestionInput";
+import { useCharacterCatalog } from "@/lib/characterCatalog";
 import { compareModCategories } from "@/lib/modCategoryOrder";
-import { useBrowseStore } from "@/store/browse";
 import { useCharacterFixStore, type CharacterFix } from "@/store/characterFix";
 import { useModsStore } from "@/store/mods";
 
@@ -119,13 +119,13 @@ export function CharacterFixDialog({
 }
 
 /**
- * What the user can type: the characters already in the library first (the
- * common answer is "the same as this other mod of mine"), then GameBanana's own
- * categories, which is where a character newer than this build lives.
+ * What the user can pick: the backend's category catalog — the roster plus the
+ * GameBanana categories the daily sync saw, which is where a character newer
+ * than this build lives — and the custom labels already in the library.
  */
 function useCharacterSuggestions(): string[] {
   const mods = useModsStore((state) => state.result?.mods);
-  const autoNames = useBrowseStore((state) => state.characterMap?.autoNames);
+  const catalog = useCharacterCatalog();
 
   return useMemo(() => {
     const seen = new Set<string>();
@@ -137,11 +137,13 @@ function useCharacterSuggestions(): string[] {
       names.push(trimmed);
     };
 
+    for (const entry of catalog) {
+      if (entry.kind !== "system") add(entry.name);
+    }
     for (const mod of mods ?? []) add(mod.character);
-    for (const name of autoNames ?? []) add(name);
 
     return names.sort(compareModCategories);
-  }, [mods, autoNames]);
+  }, [mods, catalog]);
 }
 
 /** The queue's head, wired to the mod store: one installed mod at a time. */

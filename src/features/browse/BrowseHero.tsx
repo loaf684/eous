@@ -11,8 +11,11 @@ import {
 import type { LucideIcon } from "lucide-react";
 
 import { formatCount } from "@/lib/format";
-import { parseGameBananaDescription } from "@/lib/gamebananaText";
-import type { ModDetail, ModSummary } from "@/types/gamebanana";
+import type {
+  GameBananaSegment,
+  ModDetail,
+  ModSummary,
+} from "@/types/gamebanana";
 
 export interface BrowseStats {
   /** `null` until the library has been scanned on this visit. */
@@ -33,8 +36,11 @@ interface BrowseHeroProps {
 }
 
 /** GameBanana descriptions are rich text; the hero only needs a short teaser. */
-function teaserText(raw: string | null | undefined, limit = 240): string {
-  const text = parseGameBananaDescription(raw)
+function teaserText(
+  segments: GameBananaSegment[] | null | undefined,
+  limit = 240,
+): string {
+  const text = (segments ?? [])
     .map((segment) => segment.text)
     .join(" ")
     .replace(/\s+/g, " ")
@@ -105,7 +111,7 @@ export function BrowseHero({
     setFailedSrc(null);
   }, [mod.id]);
 
-  const description = teaserText(detail?.description);
+  const description = teaserText(detail?.descriptionSegments);
 
   return (
     <div className="group/card relative mt-7 overflow-hidden border border-ink-700 bg-ink-900">

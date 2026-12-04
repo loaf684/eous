@@ -1042,42 +1042,6 @@ mod tests {
         assert_eq!(map.resolve("   ").character, None);
     }
 
-    /// Maintenance task, not part of the offline suite: regenerates the bundled
-    /// baseline from a live fetch.
-    ///
-    /// `cargo test --lib regenerate_baseline -- --ignored --nocapture`
-    #[test]
-    #[ignore = "network: regenerates assets/character-map.baseline.json"]
-    fn regenerate_baseline_from_live_api() {
-        let raw = tauri::async_runtime::block_on(fetch_live()).expect("live GameBanana fetch");
-        let children = tauri::async_runtime::block_on(fetch_container_children(container_candidates(
-            &raw,
-        )));
-        let mut map =
-            CharacterMap::build(SKINS_CATEGORY_ID, &raw, &children, now_secs()).expect("live map");
-        // The bundled copy is a fallback, not a fresh sync: no timestamp, so a
-        // machine that has never synced refreshes on first launch.
-        map.fetched_at = None;
-        map.source = "baseline".to_string();
-
-        let status = map.status(false);
-        eprintln!(
-            "endpoint={} subcategories={} roster={} auto={} autoNames={:?}",
-            status.endpoint,
-            status.subcategories,
-            status.roster,
-            status.auto,
-            status.auto_names
-        );
-
-        let json = serde_json::to_string_pretty(&map).expect("serialize baseline");
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets")
-            .join("character-map.baseline.json");
-        std::fs::write(&path, format!("{json}\n")).expect("write baseline");
-        eprintln!("wrote {}", path.display());
-    }
-
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "zzmm-character-map-{tag}-{}",

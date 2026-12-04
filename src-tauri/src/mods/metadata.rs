@@ -19,6 +19,11 @@ pub struct ModMetadata {
     pub name: Option<String>,
     #[serde(default)]
     pub character: Option<String>,
+    /// True when `character` is the user's own choice from the mod detail
+    /// panel. Manual labels are never re-derived by the scanner, so a rescan
+    /// cannot overwrite them; clearing the choice removes the label.
+    #[serde(default)]
+    pub character_manual: bool,
     #[serde(default)]
     pub version: Option<String>,
     /// Original creator on GameBanana, when the installer knows it.

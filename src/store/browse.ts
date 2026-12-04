@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import type {
+  BrowseShelf,
   BrowseSort,
   CategoryChip,
   CharacterMapStatus,
@@ -44,22 +45,6 @@ export interface BrowseFilters {
   character: string;
   nsfw: NsfwFilter;
 }
-
-/** The dashboard's single category shelf: the trending feed's character mods. */
-export interface BrowseShelf {
-  /** Root category this shelf holds, and the filter "See all" widens to. */
-  categoryId: number;
-  /** Category name, used as the shelf heading. */
-  label: string;
-  items: ModSummary[];
-}
-
-/** The only category shelved on the dashboard (GameBanana: "Character Skins"). */
-const CHARACTER_CATEGORY = "character";
-const SHELF_LIMIT = 12;
-const SHELF_PAGES = 2;
-/** A row this thin is not worth its heading. */
-const SHELF_MIN_ITEMS = 3;
 
 interface BrowseStore {
   filters: BrowseFilters;
@@ -337,99 +322,20 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
       const nsfw = state.filters.nsfw;
       set({ railsLoading: true, railsError: null });
 
-      // Shelf headings are real category names, so the list has to settle first
-      // (the page loads it in parallel; either call can win).
-      if (get().categories.length === 0) await get().loadCategories();
-
-      // The dashboard's own trending feed: never the result page, so sorting and
-      // "Load more" cannot relabel or reshuffle the shelves under the pointer.
-      const pages = await Promise.allSettled(
-        Array.from({ length: SHELF_PAGES }, (_, index) =>
-          api.gamebanana.browse({
-            cursor: index + 1,
-            sort: "trending",
-            nsfw,
-          }),
-        ),
-      );
-
-      const feed: ModSummary[] = [];
-      const feedIds = new Set<number>();
-
-      for (const page of pages) {
-        if (page.status !== "fulfilled") continue;
-        for (const mod of page.value.items) {
-          if (feedIds.has(mod.id)) continue;
-          feedIds.add(mod.id);
-          feed.push(mod);
-        }
-      }
-
-      const failure = pages.find(
-        (page): page is PromiseRejectedResult => page.status === "rejected",
-      );
-
-      if (feed.length === 0) {
-        // A newer load (or a mode change) already owns the state.
+      // Sorting, grouping and trimming are the backend's job; this only tracks
+      // which response is still current.
+      try {
+        const shelves = await api.gamebanana.rails(nsfw);
+        if (seq !== railsSeq) return;
+        set({ rails: shelves, railsLoading: false, railsError: null });
+      } catch (error) {
         if (seq !== railsSeq) return;
         set({
           rails: [],
           railsLoading: false,
-          railsError: failure ? toUserMessage(failure.reason) : null,
+          railsError: toUserMessage(error),
         });
-        return;
       }
-
-      // The dashboard renders one shelf: the character category. Other root
-      // categories stay reachable from the catalog filters; there is no second
-      // category row and no generic catch-all row.
-      const groups = new Map<string, ModSummary[]>();
-
-      for (const mod of feed) {
-        const name = mod.category?.trim();
-        if (!name) continue;
-
-        const key = name.toLowerCase();
-        const list = groups.get(key);
-        if (list) list.push(mod);
-        else groups.set(key, [mod]);
-      }
-
-      const character = [...groups.entries()]
-        .filter(
-          ([key, items]) =>
-            key.includes(CHARACTER_CATEGORY) && items.length >= SHELF_MIN_ITEMS,
-        )
-        .sort((a, b) => b[1].length - a[1].length)[0];
-
-      const categories = get().categories;
-      const shelves: BrowseShelf[] = [];
-
-      if (character) {
-        const [key, items] = character;
-        const categoryId = categories.find(
-          (entry) => entry.name.toLowerCase() === key,
-        )?.id;
-
-        // "See all" must widen to a real category chip; without one the shelf
-        // would advertise a filter that does not exist.
-        if (categoryId !== undefined) {
-          shelves.push({
-            categoryId,
-            label: items[0].category?.trim() ?? key,
-            items: items.slice(0, SHELF_LIMIT),
-          });
-        }
-      }
-
-      if (seq !== railsSeq) return;
-
-      set({
-        rails: shelves,
-        railsLoading: false,
-        railsError:
-          shelves.length === 0 && failure ? toUserMessage(failure.reason) : null,
-      });
     },
 
     loadSpotlightDetail: async (modId) => {

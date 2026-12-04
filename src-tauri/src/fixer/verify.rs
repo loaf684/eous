@@ -153,19 +153,6 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         assert!(key.verify(&signed, &signature, false).is_err());
     }
 
-    /// Manual end-to-end check after a feed publication:
-    /// `ZZMM_TEST_DB=database.json ZZMM_TEST_DB_SIG=database.json.sig cargo test
-    /// --lib published_database_signature_verifies -- --ignored --nocapture`
-    #[test]
-    #[ignore = "manual: requires a downloaded published database"]
-    fn published_database_signature_verifies() {
-        let database = std::env::var("ZZMM_TEST_DB").expect("ZZMM_TEST_DB");
-        let signature = std::env::var("ZZMM_TEST_DB_SIG").expect("ZZMM_TEST_DB_SIG");
-        let bytes = std::fs::read(database).expect("database");
-        let signature = std::fs::read_to_string(signature).expect("signature");
-        verify_payload(DATABASE_PREFIX, &bytes, &signature).expect("published signature");
-    }
-
     #[test]
     fn the_database_and_manifest_domains_are_distinct() {
         assert_ne!(

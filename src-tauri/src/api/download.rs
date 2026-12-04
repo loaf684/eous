@@ -437,6 +437,7 @@ async fn install_download(
         game_banana_file_id: Some(file.id),
         name: Some(detail.name.clone()),
         character: character.clone(),
+        character_manual: false,
         version: file.version.clone().or_else(|| detail.version.clone()),
         author: detail.author.clone(),
         installed_at: Some(iso_utc_now()),

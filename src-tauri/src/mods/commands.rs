@@ -7,7 +7,8 @@ use crate::mods::loadouts::{self, LoadoutApplyResult, LoadoutSummary};
 use crate::mods::model::{
     ApplyModStatesResult, ModDetails, ModScanResult, ModStateUpdate,
 };
-use crate::mods::{actions, asset_scope, scanner};
+use crate::mods::catalog::CategoryEntry;
+use crate::mods::{actions, asset_scope, catalog, scanner};
 use crate::state::AppState;
 
 const SCAN_PROGRESS_EVENT: &str = "mods:scan-progress";
@@ -125,6 +126,15 @@ pub async fn set_mod_character(
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+/// Every category the mod detail panel can assign a mod to: the roster, the
+/// GameBanana names the daily sync saw, then `UI`, `Bangboo Skins` and
+/// `Uncategorized`. Listing them from the backend keeps a manual choice and
+/// automatic detection using one spelling.
+#[tauri::command]
+pub fn list_character_categories() -> Vec<CategoryEntry> {
+    catalog::entries()
 }
 
 #[tauri::command]

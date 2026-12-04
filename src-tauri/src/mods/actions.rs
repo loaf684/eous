@@ -296,8 +296,9 @@ pub fn set_notes(mods_dir: &Path, folder_name: &str, notes: &str) -> AppResult<(
     Ok(())
 }
 
-/// Persist a user-chosen character name in the mod's sidecar. An empty value
-/// clears the override so the scanner falls back to the folder-name heuristic.
+/// Persist a user-chosen character name in the mod's sidecar and mark it
+/// manual, so every later scan keeps it verbatim. An empty value clears both the
+/// label and the mark, and the scanner falls back to its own detection.
 pub fn set_character(mods_dir: &Path, folder_name: &str, character: Option<&str>) -> AppResult<()> {
     let dir = mod_dir(mods_dir, folder_name)?;
     let existing = metadata::read(&dir);
@@ -318,6 +319,7 @@ pub fn set_character(mods_dir: &Path, folder_name: &str, character: Option<&str>
         return Err(AppError::InvalidCharacter(trimmed.to_string()));
     }
 
+    meta.character_manual = !trimmed.is_empty();
     meta.character = if trimmed.is_empty() {
         None
     } else {

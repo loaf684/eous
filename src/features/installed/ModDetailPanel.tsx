@@ -34,6 +34,7 @@ import { Switch } from "@/components/ui/Switch";
 import { KeyCapture } from "@/features/hotkeys/KeyCapture";
 import { ModelViewer } from "@/features/preview/ModelViewer";
 import { cn } from "@/lib/cn";
+import { useCharacterCatalog } from "@/lib/characterCatalog";
 import { compareModCategories } from "@/lib/modCategoryOrder";
 import { formatBytes, formatIsoDate } from "@/lib/format";
 import { useHotkeysStore } from "@/store/hotkeys";
@@ -373,14 +374,28 @@ export function ModDetailPanel({
     null,
   );
 
+  // What the character picker offers: the backend's own catalog, so a manual
+  // choice uses the same spelling automatic detection does, plus the custom
+  // labels already present in this library.
+  const catalog = useCharacterCatalog();
+
   const characterOptions = useMemo(() => {
     const seen = new Set<string>();
-    for (const item of allMods ?? []) {
-      const value = item.character.trim();
-      if (value && value !== "Uncategorized") seen.add(value);
+    const names: string[] = [];
+    const add = (value: string) => {
+      const trimmed = value.trim();
+      if (!trimmed || trimmed === "Uncategorized" || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      names.push(trimmed);
+    };
+
+    for (const entry of catalog) {
+      if (entry.kind !== "system") add(entry.name);
     }
-    return [...seen].sort(compareModCategories);
-  }, [allMods]);
+    for (const item of allMods ?? []) add(item.character);
+
+    return names.sort(compareModCategories);
+  }, [allMods, catalog]);
 
   const gameBananaId = mod.metadata?.gameBananaModId ?? null;
   const sourceUrl = gameBananaId
@@ -634,6 +649,14 @@ export function ModDetailPanel({
       mod.folderName,
       characterDraft.trim() || null,
     );
+    setSavingCharacter(false);
+    if (saved) setEditingCharacter(false);
+  };
+
+  // Drop the manual choice and go back to automatic detection.
+  const resetCharacter = async () => {
+    setSavingCharacter(true);
+    const saved = await setCharacter(mod.folderName, null);
     setSavingCharacter(false);
     if (saved) setEditingCharacter(false);
   };
@@ -1236,8 +1259,8 @@ export function ModDetailPanel({
                           onChange={setCharacterDraft}
                           suggestions={characterOptions}
                           maxLength={80}
-                          placeholder="Character name"
-                          ariaLabel="Character name"
+                          placeholder="Character or category"
+                          ariaLabel="Character or category"
                           autoFocus
                           className="min-w-0 flex-1"
                           inputClassName="h-7 rounded-lg border-ink-600 bg-ink-950 px-2 text-[11px]"
@@ -1256,6 +1279,16 @@ export function ModDetailPanel({
                         </button>
                         <button
                           type="button"
+                          onClick={() => void resetCharacter()}
+                          disabled={savingCharacter}
+                          aria-label="Reset to automatic detection"
+                          title="Reset to automatic detection"
+                          className="rounded p-1 text-zinc-500 transition-colors hover:text-acid-300 disabled:opacity-50"
+                        >
+                          <RefreshCw className="h-3 w-3" aria-hidden />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setEditingCharacter(false)}
                           aria-label="Cancel character edit"
                           className="rounded p-1 text-zinc-500 transition-colors hover:text-zinc-300"
@@ -1264,27 +1297,37 @@ export function ModDetailPanel({
                         </button>
                       </form>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCharacterDraft(
-                            mod.character === "Uncategorized"
-                              ? ""
-                              : mod.character,
-                          );
-                          setEditingCharacter(true);
-                        }}
-                        title="Change character"
-                        className="group inline-flex max-w-full items-center gap-1 text-[12px] text-zinc-300 transition-colors hover:text-acid-300"
-                      >
-                        <span className="truncate">
-                          {mod.character || "Uncategorized"}
-                        </span>
-                        <Pencil
-                          className="h-2.5 w-2.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
-                          aria-hidden
-                        />
-                      </button>
+                      <span className="inline-flex max-w-full items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCharacterDraft(
+                              mod.character === "Uncategorized"
+                                ? ""
+                                : mod.character,
+                            );
+                            setEditingCharacter(true);
+                          }}
+                          title="Change character or category"
+                          className="group inline-flex min-w-0 items-center gap-1 text-[12px] text-zinc-300 transition-colors hover:text-acid-300"
+                        >
+                          <span className="truncate">
+                            {mod.character || "Uncategorized"}
+                          </span>
+                          <Pencil
+                            className="h-2.5 w-2.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+                            aria-hidden
+                          />
+                        </button>
+                        {mod.characterManual ? (
+                          <span
+                            title="Chosen by you; rescans keep this category"
+                            className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
+                          >
+                            manual
+                          </span>
+                        ) : null}
+                      </span>
                     )}
                   </dd>
                 </div>

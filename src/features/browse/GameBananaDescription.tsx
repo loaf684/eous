@@ -1,18 +1,20 @@
-import { Fragment, useMemo } from "react";
+import { Fragment } from "react";
 
-import { parseGameBananaDescription } from "@/lib/gamebananaText";
 import { useModsStore } from "@/store/mods";
+import type { GameBananaSegment } from "@/types/gamebanana";
 
 interface GameBananaDescriptionProps {
-  raw: string | null | undefined;
+  /** Parsed by the backend (`api::description`); never raw HTML. */
+  segments?: GameBananaSegment[];
 }
 
 /**
  * Render GameBanana's untrusted description without `dangerouslySetInnerHTML`.
  * Links go through the Rust opener so the webview never navigates away.
  */
-export function GameBananaDescription({ raw }: GameBananaDescriptionProps) {
-  const segments = useMemo(() => parseGameBananaDescription(raw), [raw]);
+export function GameBananaDescription({
+  segments = [],
+}: GameBananaDescriptionProps) {
   const openUrl = useModsStore((state) => state.openUrl);
 
   return (

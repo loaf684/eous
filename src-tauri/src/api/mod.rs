@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 pub mod cache;
 pub mod client;
 pub mod commands;
+pub mod description;
 pub mod download;
 pub mod gamebanana;
 pub mod model;

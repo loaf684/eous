@@ -168,7 +168,24 @@ pub const UI_CATEGORY: &str = "UI";
 pub const BANGBOO_CATEGORY: &str = "Bangboo Skins";
 
 /// The single category an unrecognised mod falls back to.
-const UNCATEGORIZED: &str = "Uncategorized";
+pub const UNCATEGORIZED: &str = "Uncategorized";
+
+/// Every roster display name, in the roster's own order.
+pub fn roster_names() -> impl Iterator<Item = &'static str> {
+    ROSTER.iter().map(|(display, _)| *display)
+}
+
+/// The GameBanana category names the last sync saw, with their GameBanana
+/// spelling. Used by the category catalog the UI lists.
+pub fn auto_category_names() -> Vec<String> {
+    let categories = auto_categories()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let mut names: Vec<String> = categories.values().cloned().collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn guess(metadata: Option<&ModMetadata>, base_name: &str) -> String {
@@ -191,7 +208,10 @@ pub fn guess_with_context(
 /// the resolution order [`guess_with_signals`] implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharacterSource {
-    /// An explicit `.zzmm.json` label the installer or the user wrote.
+    /// A character the user picked in the mod detail panel. It is written to
+    /// the sidecar with `characterManual`, so a rescan never re-derives it.
+    Manual,
+    /// An explicit `.zzmm.json` label the installer wrote.
     Sidecar,
     /// GameBanana's own `UI` / `Bangboo Skins` root category.
     Category,
@@ -278,13 +298,15 @@ pub fn guess_with_content(
 /// The character of a mod identified from all of its evidence, in an explicit
 /// precedence order — strongest first:
 ///
-/// 1. the `.zzmm.json` sidecar (an explicit label is never replaced);
-/// 2. GameBanana's `UI` / `Bangboo Skins` target when the folder or display
+/// 1. a `characterManual` sidecar label: the user's choice, never re-derived;
+/// 2. the `.zzmm.json` sidecar an installer wrote (an explicit label is never
+///    replaced);
+/// 3. GameBanana's `UI` / `Bangboo Skins` target when the folder or display
 ///    name is one;
-/// 3. the fixer database, via the mod's `hash =` lines;
-/// 4. the folder, display and INI file names;
-/// 5. the names of the resources inside the mod (`.ib`, `.buf`, `.dds`, `.png`);
-/// 6. free text: INI bodies/comments and readme/txt/md/json files.
+/// 4. the fixer database, via the mod's `hash =` lines;
+/// 5. the folder, display and INI file names;
+/// 6. the names of the resources inside the mod (`.ib`, `.buf`, `.dds`, `.png`);
+/// 7. free text: INI bodies/comments and readme/txt/md/json files.
 ///
 /// A weaker source may only suggest a name; it never overrides a stronger one.
 /// Candidates come from both the roster and the auto-registered GameBanana
@@ -293,11 +315,41 @@ pub fn guess_with_content(
 /// GameBanana categories are only consulted when no roster name matches the
 /// source at all. When two different candidates tie on the longest match inside
 /// the same source, the result is `Uncategorized` rather than a coin flip.
+///
+/// The two content sources at the bottom are treated as corroboration, not
+/// evidence: one stray texture or one mention in a changelog names nobody. A
+/// character is accepted from them only when at least two independent labels
+/// (resource files, text lines) name it and it is the only one that often. A
+/// folder name that *resembles* a character without naming one blocks those
+/// sources entirely, so a typo falls back to `Uncategorized` instead of the
+/// character whose textures happen to be shared.
 pub fn guess_with_signals(
     metadata: Option<&ModMetadata>,
     signals: &ModSignals,
 ) -> CharacterGuess {
-    // 1. A sidecar label is a shortcut to a real character, not a category of
+    // 1. A manual choice is the user's answer. It is stored verbatim and never
+    // re-derived, which is what keeps a rescan from undoing it.
+    if let Some(meta) = metadata {
+        if meta.character_manual {
+            if let Some(label) = meta.character.as_deref() {
+                let label = label.trim();
+                if !label.is_empty() {
+                    // A choice that spells a known name is shown with the
+                    // catalog's own spelling so `ellen` and `Ellen Joe` cannot
+                    // become two groups; anything else (a custom label, a name
+                    // only GameBanana knows) is kept exactly as typed.
+                    let name = canonical_label(label)
+                        .map(str::to_string)
+                        .or_else(|| auto_category(label))
+                        .unwrap_or_else(|| label.to_string());
+
+                    return CharacterGuess::new(name, CharacterSource::Manual);
+                }
+            }
+        }
+    }
+
+    // 2. A sidecar label is a shortcut to a real character, not a category of
     // its own: it is passed through the same roster so `Velina` and
     // `Velina Airgid` collapse into one entry, and a stray tag like `Anim.`
     // cannot survive.
@@ -318,7 +370,7 @@ pub fn guess_with_signals(
     // `[4K] Zhu Yuan` resolve to the character, not the bracketed tag.
     let roster = best_roster_match(signals.base_name, signals.display_name, signals.name_hints);
 
-    // 2. UI and Bangboo mods are not character skins. Only the folder and
+    // 3. UI and Bangboo mods are not character skins. Only the folder and
     // display name are safe hints: character skins routinely ship a `ui.ini`,
     // so INI names would misclassify them. A UI pack may also contain a
     // character's hashes, so this stays ahead of the content match.
@@ -328,37 +380,43 @@ pub fn guess_with_signals(
         return CharacterGuess::new(category, CharacterSource::Category);
     }
 
-    // 3. The hashes inside the INIs are the mod's actual target. They resolve a
+    // 4. The hashes inside the INIs are the mod's actual target. They resolve a
     // generic folder name (`1Mod`, `mod_0042`) that no name hint could.
     if let Some(character) = signals.content_character {
         return CharacterGuess::new(character, CharacterSource::Hash);
     }
 
-    let names = std::iter::once(signals.base_name)
+    let name_labels: Vec<&str> = std::iter::once(signals.base_name)
         .chain(std::iter::once(signals.display_name))
-        .chain(signals.name_hints.iter().map(String::as_str));
+        .chain(signals.name_hints.iter().map(String::as_str))
+        .collect();
 
-    match best_candidate(names) {
-        // 4. Folder, display and INI file names.
+    match best_candidate(name_labels.iter().copied()) {
+        // 5. Folder, display and INI file names.
         Candidate::Name(name) => return CharacterGuess::new(name, CharacterSource::NameHint),
         Candidate::Ambiguous => return CharacterGuess::new(UNCATEGORIZED, CharacterSource::None),
         Candidate::None => {}
     }
 
-    match best_candidate(signals.resource_hints.iter().map(String::as_str)) {
-        // 5. Resource file names inside the mod.
-        Candidate::Name(name) => {
-            return CharacterGuess::new(name, CharacterSource::ResourceName)
-        }
-        Candidate::Ambiguous => return CharacterGuess::new(UNCATEGORIZED, CharacterSource::None),
-        Candidate::None => {}
+    // A name that resembles a character without naming one (`Orphee
+    // Magnuson`, `Ellen Jo`) is a near miss. Reading the contents of such a mod
+    // is how a new or mistyped character used to land on a character whose
+    // shared textures it ships, so stop and let the user answer.
+    if has_near_miss(&name_labels) {
+        return CharacterGuess::new(UNCATEGORIZED, CharacterSource::None);
     }
 
-    match best_candidate(signals.text_hints.iter().map(String::as_str)) {
-        // 6. Free text in INI bodies/comments and readme files.
-        Candidate::Name(name) => return CharacterGuess::new(name, CharacterSource::ContentText),
-        Candidate::Ambiguous => return CharacterGuess::new(UNCATEGORIZED, CharacterSource::None),
-        Candidate::None => {}
+    match corroborated(signals.resource_hints.iter().map(String::as_str)) {
+        // 6. Resource file names inside the mod, when several agree.
+        Some(name) => return CharacterGuess::new(name, CharacterSource::ResourceName),
+        None => {}
+    }
+
+    match corroborated(signals.text_hints.iter().map(String::as_str)) {
+        // 7. Free text in INI bodies/comments and readme files, when it names
+        // one character repeatedly and nobody else.
+        Some(name) => return CharacterGuess::new(name, CharacterSource::ContentText),
+        None => {}
     }
 
     // Nothing authoritative matched. Never invent a category from a free-text
@@ -825,6 +883,130 @@ fn best_candidate<'a>(labels: impl IntoIterator<Item = &'a str>) -> Candidate {
     }
 
     best_from(&prepared, &auto_token_index()).unwrap_or(Candidate::None)
+}
+
+/// A character named independently by at least two labels of one weak source
+/// (resource files, free-text lines), and by no other character that often.
+///
+/// One stray asset from another character's pack, or one name in a credits
+/// list, is not evidence: a single mention never decides. Two mentions of the
+/// same character are accepted only when no second character is named as often,
+/// so a genuinely mixed pack stays `Uncategorized` instead of picking a side.
+fn corroborated<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let prepared: Vec<PreparedLabel> = labels.into_iter().filter_map(prepare).collect();
+    if prepared.is_empty() {
+        return None;
+    }
+
+    let auto = auto_token_index();
+    let mut votes: HashMap<String, usize> = HashMap::new();
+
+    for label in &prepared {
+        let single = std::slice::from_ref(label);
+        // Roster first, exactly like `best_candidate`.
+        let candidate = best_from(single, &[])
+            .or_else(|| best_from(single, &auto))
+            .unwrap_or(Candidate::None);
+
+        if let Candidate::Name(name) = candidate {
+            *votes.entry(name).or_default() += 1;
+        }
+    }
+
+    let mut accepted = votes
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .map(|(name, _)| name);
+
+    let first = accepted.next()?;
+    if accepted.next().is_some() {
+        return None;
+    }
+
+    Some(first)
+}
+
+/// Tokens shorter than this are too close to ordinary words to judge by
+/// resemblance (`Ben`, `Aga`, `Seed`).
+const NEAR_MISS_MIN_CHARS: usize = 5;
+
+/// True when a strong label carries a token that differs from a roster alias by
+/// a single typo. Such a mod is probably for that character, but filling it in
+/// would be a guess: the safe answer is to ask (`Uncategorized`).
+fn has_near_miss(labels: &[&str]) -> bool {
+    for label in labels {
+        for token in tokenize(label) {
+            if token.chars().count() < NEAR_MISS_MIN_CHARS || is_generic(&token) {
+                continue;
+            }
+
+            let Some(first) = token.as_bytes().first().copied() else {
+                continue;
+            };
+
+            for alias in ALIASES.iter() {
+                for alias_token in &alias.tokens {
+                    if alias_token.chars().count() < NEAR_MISS_MIN_CHARS
+                        || alias_token.as_bytes().first().copied() != Some(first)
+                    {
+                        continue;
+                    }
+
+                    // Identical tokens are an exact match, which the name pass
+                    // above would already have found; only typos stay.
+                    if token != *alias_token && differs_by_one(&token, alias_token) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// True when `a` and `b` differ by exactly one insertion, deletion or
+/// substitution. Cheap scan with a bound of one; both inputs are lowercase
+/// tokens.
+fn differs_by_one(a: &str, b: &str) -> bool {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+
+    match a.len().abs_diff(b.len()) {
+        0 => {
+            let mut differences = 0;
+            for (left, right) in a.iter().zip(b.iter()) {
+                if left != right {
+                    differences += 1;
+                    if differences > 1 {
+                        return false;
+                    }
+                }
+            }
+            differences == 1
+        }
+        1 => {
+            let (shorter, longer) = if a.len() < b.len() { (&a, &b) } else { (&b, &a) };
+            let mut short = 0;
+            let mut long = 0;
+            let mut skipped = false;
+
+            while short < shorter.len() && long < longer.len() {
+                if shorter[short] == longer[long] {
+                    short += 1;
+                    long += 1;
+                } else if skipped {
+                    return false;
+                } else {
+                    skipped = true;
+                    long += 1;
+                }
+            }
+
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The longest auto-registered GameBanana category a single label names on whole
@@ -1300,8 +1482,11 @@ mod tests {
     }
 
     #[test]
-    fn names_a_mod_from_free_text_when_nothing_else_matches() {
-        let text = vec!["; Made for Ellen Joe by a fan".to_string()];
+    fn free_text_corroborates_a_character_it_names_twice() {
+        let text = vec![
+            "; Made for Ellen Joe by a fan".to_string(),
+            "; Ellen Joe summer edit".to_string(),
+        ];
         let guess = guess_with_signals(None, &content_signals("Outfit 01", &[], &text));
 
         assert_eq!(guess.name, "Ellen Joe");
@@ -1309,10 +1494,75 @@ mod tests {
         assert!(guess.inferred());
     }
 
+    /// A character named once is a hint, not an answer: a stray texture from a
+    /// shared pack, or a single credit line, must not move the mod.
+    #[test]
+    fn a_single_mention_or_resource_never_decides() {
+        let text = vec!["; Made for Ellen Joe by a fan".to_string()];
+        assert_eq!(
+            guess_with_signals(None, &content_signals("Outfit 01", &[], &text)).name,
+            UNCATEGORIZED
+        );
+
+        let resources = vec!["GracebodyADiffuse".to_string()];
+        assert_eq!(
+            guess_with_signals(None, &content_signals("Outfit 01", &resources, &[])).name,
+            UNCATEGORIZED
+        );
+    }
+
+    /// A folder name that merely resembles a character (`Orphee Magnuson` for
+    /// `Orphie Magnusson`) is never filled in from the mod's contents.
+    #[test]
+    fn a_mistyped_name_is_not_guessed_from_content() {
+        let resources = vec![
+            "EllenbodyADiffuse".to_string(),
+            "EllenhairBDiffuse".to_string(),
+        ];
+        let guess = guess_with_signals(None, &content_signals("Orphee Magnuson", &resources, &[]));
+
+        assert_eq!(guess.name, UNCATEGORIZED);
+        assert_eq!(guess.source, CharacterSource::None);
+    }
+
+    /// The user's own choice is stored with `characterManual` and returned
+    /// verbatim, so a rescan never re-derives it.
+    #[test]
+    fn a_manual_choice_is_never_re_derived() {
+        let mut metadata = metadata_character("Nova Quill");
+        metadata.character_manual = true;
+
+        let text = vec![
+            "; Ellen Joe outfit".to_string(),
+            "; Ellen Joe recolour".to_string(),
+        ];
+        let guess = guess_with_signals(
+            Some(&metadata),
+            &content_signals("EllenMod", &[], &text),
+        );
+
+        assert_eq!(guess.name, "Nova Quill");
+        assert_eq!(guess.source, CharacterSource::Manual);
+        assert!(!guess.inferred());
+
+        // A manual label that spells a known name keeps the catalog's spelling,
+        // so hand-typed casing cannot split a character into two groups.
+        let mut short = metadata_character("ellen");
+        short.character_manual = true;
+        assert_eq!(
+            guess_with_signals(Some(&short), &content_signals("Outfit 01", &[], &[])).name,
+            "Ellen Joe"
+        );
+    }
+
     #[test]
     fn names_a_mod_from_a_resource_file_name() {
-        // `GracebodyADiffuse` glues the character to a body word.
-        let resources = vec!["GracebodyADiffuse".to_string()];
+        // `GracebodyADiffuse` glues the character to a body word; two of them
+        // agreeing is what makes it evidence.
+        let resources = vec![
+            "GracebodyADiffuse".to_string(),
+            "GracehairBDiffuse".to_string(),
+        ];
         let guess = guess_with_signals(None, &content_signals("Outfit 01", &resources, &[]));
 
         assert_eq!(guess.name, "Grace Howard");
@@ -1322,7 +1572,10 @@ mod tests {
 
     #[test]
     fn resource_names_win_over_free_text() {
-        let resources = vec!["GracebodyADiffuse".to_string()];
+        let resources = vec![
+            "GracebodyADiffuse".to_string(),
+            "GracehairBDiffuse".to_string(),
+        ];
         let text = vec!["; Ellen Joe reference shot".to_string()];
         let guess = guess_with_signals(None, &content_signals("Outfit 01", &resources, &text));
 
@@ -1335,7 +1588,10 @@ mod tests {
         let _guard = registry_test_lock();
         set_auto_categories(vec!["Kafka".to_string()]);
 
-        let text = vec!["; Kafka, Blade of the End".to_string()];
+        let text = vec![
+            "; Kafka, Blade of the End".to_string(),
+            "; Kafka recolour".to_string(),
+        ];
         let guess = guess_with_signals(None, &content_signals("Outfit 01", &[], &text));
 
         assert_eq!(guess.name, "Kafka");
@@ -1370,8 +1626,11 @@ mod tests {
 
     #[test]
     fn stronger_evidence_still_wins_over_content() {
-        let resources = vec!["GracebodyADiffuse".to_string()];
-        let text = vec!["; Ellen Joe".to_string()];
+        let resources = vec![
+            "GracebodyADiffuse".to_string(),
+            "GracehairBDiffuse".to_string(),
+        ];
+        let text = vec!["; Ellen Joe".to_string(), "; Ellen Joe again".to_string()];
         let base = content_signals("Outfit 01", &resources, &text);
 
         // The sidecar is an explicit label and stays above the hashes.

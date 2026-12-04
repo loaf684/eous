@@ -1,11 +1,14 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
+
+use serde::Serialize;
 
 use crate::api::cache;
 use crate::api::client::{encode, get_json};
 use crate::api::model::{
-    to_detail, BrowsePage, BrowseParams, CategoryChip, ModDetail, NsfwLevel, RawDetail,
-    RawGameProfile, RawPage, RawRecord, UpdateCheckResult, UpdateInfo,
+    to_detail, BrowsePage, BrowseParams, CategoryChip, ModDetail, ModSummary, NsfwLevel,
+    RawDetail, RawGameProfile, RawPage, RawRecord, UpdateCheckResult, UpdateInfo,
 };
 use crate::api::GAME_ID;
 use crate::error::{AppError, AppResult};
@@ -343,6 +346,119 @@ pub async fn detail(cache_dir: &Path, mod_id: u64, ttl: Duration) -> AppResult<M
 
 pub async fn detail_for_browse(cache_dir: &Path, mod_id: u64) -> AppResult<ModDetail> {
     detail(cache_dir, mod_id, DETAIL_TTL).await
+}
+
+// ---------------------------------------------------------------------------
+// Storefront shelves
+// ---------------------------------------------------------------------------
+
+/// The dashboard's single category shelf: the trending feed's character mods.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseShelf {
+    /// Root category this shelf holds, and the filter "See all" widens to.
+    pub category_id: u64,
+    /// Category name, used as the shelf heading.
+    pub label: String,
+    pub items: Vec<ModSummary>,
+}
+
+/// The only category shelved on the dashboard (GameBanana: "Character Skins").
+const CHARACTER_CATEGORY: &str = "character";
+const SHELF_LIMIT: usize = 12;
+const SHELF_PAGES: u32 = 2;
+/// A row this thin is not worth its heading.
+const SHELF_MIN_ITEMS: usize = 3;
+
+/// The storefront's category shelf. It is its own trending feed — never the
+/// result page — so sorting and "load more" cannot reshuffle the shelf under
+/// the pointer. The grouping rule lives here so the UI only renders the result.
+pub async fn rails(cache_dir: &Path, nsfw: Option<String>) -> AppResult<Vec<BrowseShelf>> {
+    let mut pages = Vec::with_capacity(SHELF_PAGES as usize);
+    let mut failure: Option<AppError> = None;
+
+    for cursor in 1..=SHELF_PAGES {
+        let params = BrowseParams {
+            cursor: Some(cursor),
+            sort: Some("trending".to_string()),
+            nsfw: nsfw.clone(),
+            ..BrowseParams::default()
+        };
+
+        match browse(cache_dir, &params).await {
+            Ok(page) => pages.push(page),
+            Err(error) => failure = Some(error),
+        }
+    }
+
+    let mut feed: Vec<ModSummary> = Vec::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    for page in pages {
+        for item in page.items {
+            if seen.insert(item.id) {
+                feed.push(item);
+            }
+        }
+    }
+
+    if feed.is_empty() {
+        return match failure {
+            Some(error) => Err(error),
+            None => Ok(Vec::new()),
+        };
+    }
+
+    // One group per root-category name; only the character category is shelved.
+    let mut groups: HashMap<String, (String, Vec<ModSummary>)> = HashMap::new();
+    for item in feed {
+        let Some(name) = item
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+
+        let key = name.to_lowercase();
+        groups
+            .entry(key)
+            .or_insert_with(|| (name.to_string(), Vec::new()))
+            .1
+            .push(item);
+    }
+
+    let character = groups
+        .into_iter()
+        .filter(|(key, (_, items))| {
+            key.contains(CHARACTER_CATEGORY) && items.len() >= SHELF_MIN_ITEMS
+        })
+        .max_by_key(|(_, (_, items))| items.len());
+
+    let Some((key, (_, items))) = character else {
+        return Ok(Vec::new());
+    };
+
+    // "See all" must widen to a real category chip; without one the shelf would
+    // advertise a filter that does not exist.
+    let categories = categories(cache_dir).await?;
+    let Some(chip) = categories
+        .iter()
+        .find(|chip| chip.name.to_lowercase() == key)
+    else {
+        return Ok(Vec::new());
+    };
+
+    let label = items
+        .first()
+        .and_then(|item| item.category.clone())
+        .unwrap_or_else(|| key.clone());
+
+    Ok(vec![BrowseShelf {
+        category_id: chip.id,
+        label: label.trim().to_string(),
+        items: items.into_iter().take(SHELF_LIMIT).collect(),
+    }])
 }
 
 // ---------------------------------------------------------------------------

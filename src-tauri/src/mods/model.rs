@@ -18,6 +18,9 @@ pub struct InstalledMod {
     /// True when `character` was inferred only from the mod's contents — a
     /// resource file name or free text — and not from its names or hashes.
     pub character_inferred: bool,
+    /// True when the user picked `character` in the detail panel. Scans return
+    /// it verbatim, so the UI can show it as a manual choice.
+    pub character_manual: bool,
     pub enabled: bool,
     /// True when the mod is linked to a GameBanana entry. A notes-only
     /// sidecar does not count, so saving a note never hides "Unlinked".
