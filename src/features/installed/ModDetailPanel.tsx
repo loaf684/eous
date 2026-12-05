@@ -495,19 +495,15 @@ export function ModDetailPanel({
   const togglesOverridden = Object.keys(toggleValues).length > 0;
   const hasSavedToggles = Object.keys(savedValues).length > 0;
   // Staged values differ from what the game loads: the Save button appears and
-  // the status says the preview is ahead of the game. Only the controls the
-  // preview actually shows count: a stored value the mesh does not gate is not
-  // something the user can act on here, and treating it as a difference would
-  // leave the row dirty forever.
+  // the status says the preview is ahead of the game. Only values the user
+  // actually staged count — an empty stage means the preview already shows what
+  // the game loads, so nothing is dirty and Save stays disabled. A stored value
+  // the mesh does not gate is not something the user can act on here either.
   const togglesDirty = useMemo(() => {
     const offered = new Set((previewForMod?.toggles ?? []).map((toggle) => toggle.name));
-    const names = new Set([
-      ...Object.keys(toggleValues),
-      ...Object.keys(savedValues),
-    ]);
-    for (const name of names) {
+    for (const [name, value] of Object.entries(toggleValues)) {
       if (!offered.has(name)) continue;
-      if ((toggleValues[name] ?? "") !== (savedValues[name] ?? "")) return true;
+      if (value !== (savedValues[name] ?? "")) return true;
     }
     return false;
   }, [toggleValues, savedValues, previewForMod]);
