@@ -519,11 +519,6 @@ fn build_preview(
         }
     }
 
-    // The colour map, the index buffer and the vertex buffers of one override
-    // can each live in a different INI (ZZMI's importer splits them), so a
-    // `hash =` group is only complete once every file is merged.
-    harvest.share_hash_colours();
-
     if buffers.is_empty() {
         warnings.push(
             "No [Resource*] buffers were found in the INI; scanning the mod folder for .buf files."
@@ -749,49 +744,29 @@ fn build_preview(
         // UVs are only accepted when they line up with the position count.
         let mut uvs: Option<Vec<[f32; 2]>> = None;
 
-        // The texcoord a mod pairs with this position, best evidence first: the
-        // sibling whose name names the same component, the `vb1` a draw bound
-        // beside it, then a buffer that matches it by size (dumps ship one
-        // buffer per attribute — `b004` position, `b005` texcoord — with nothing
-        // else tying them together). `decode::read_uvs` validates each in turn.
-        let mut candidates: Vec<IniResource> = Vec::new();
-        if let Some(named) = find_sibling(&buffers, &key, IniResource::is_texcoord, &harvest) {
-            candidates.push(named);
-        }
-        if let Some(bound) = texcoord_from_draw(&buffers, &position.section, &harvest) {
-            if !candidates
-                .iter()
-                .any(|kept| kept.section.eq_ignore_ascii_case(&bound.section))
-            {
-                candidates.push(bound);
+        if let Some(texcoord) = find_sibling(&buffers, &key, IniResource::is_texcoord, &harvest) {
+            match resolve_file(&root, &texcoord) {
+                Some(uv_path) => match read_limited(&uv_path) {
+                    Ok(uv_bytes) => {
+                        match decode::read_uvs(&uv_bytes, texcoord.stride, vertex_count) {
+                            Some((_, decoded)) => {
+                                uvs = Some(decoded);
+                            }
+                            None => warnings.push(format!(
+                                "{label}: texcoord buffer does not match the vertex count; rendering without UVs."
+                            )),
+                        }
+                    }
+                    Err(error) => warnings.push(format!(
+                        "{label}: could not read {}: {error}",
+                        texcoord.filename.clone().unwrap_or_default()
+                    )),
+                },
+                None => warnings.push(format!(
+                    "{label}: texcoord {} was not found on disk.",
+                    texcoord.filename.clone().unwrap_or_default()
+                )),
             }
-        }
-        for candidate in same_size_texcoords(&root, &buffers, position, vertex_count) {
-            if !candidates
-                .iter()
-                .any(|kept| kept.section.eq_ignore_ascii_case(&candidate.section))
-            {
-                candidates.push(candidate);
-            }
-        }
-
-        for candidate in &candidates {
-            let Some(uv_path) = resolve_file(&root, candidate) else {
-                continue;
-            };
-            let Ok(uv_bytes) = read_limited(&uv_path) else {
-                continue;
-            };
-            if let Some((_, decoded)) = decode::read_uvs(&uv_bytes, candidate.stride, vertex_count) {
-                uvs = Some(decoded);
-                break;
-            }
-        }
-
-        if uvs.is_none() && !candidates.is_empty() {
-            warnings.push(format!(
-                "{label}: texcoord buffer does not match the vertex count; rendering without UVs."
-            ));
         }
 
         // A component can be split over several index buffers. Sections that
@@ -1295,12 +1270,6 @@ fn harvest_all(parsed: &[ParsedIni], state: &ToggleState) -> Harvest {
     for (_, _, lines) in parsed {
         merged.absorb(variants::harvest(lines, state));
     }
-
-    // The colour map, the index buffer and the vertex buffers of one override
-    // can each live in a different INI (ZZMI's importer splits them), so a
-    // `hash =` group is only complete once every file is merged.
-    merged.share_hash_colours();
-
     merged
 }
 
@@ -1585,88 +1554,6 @@ fn vertex_distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
     (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-/// Buffers that match this position by size and could carry its UVs, most
-/// likely first. A dump ships one buffer per attribute (`b004` position, `b002`
-/// blend, `b005` texcoord) declared in that order, and the equal vertex count is
-/// what identifies the texcoord among them; `decode::read_uvs` still has to
-/// accept the layout before the part is drawn with it.
-fn same_size_texcoords(
-    root: &Path,
-    buffers: &[IniResource],
-    position: &IniResource,
-    vertex_count: usize,
-) -> Vec<IniResource> {
-    /// Byte strides a texcoord is written with, most common in ZZZ dumps first.
-    const UV_STRIDES: &[usize] = &[20, 8, 24, 12, 16, 28, 36, 32];
-
-    let position_stride = position.stride.unwrap_or_default();
-    let mut found: Vec<(usize, IniResource)> = Vec::new();
-
-    for buffer in buffers {
-        if buffer.section.eq_ignore_ascii_case(&position.section) || buffer.is_index() {
-            continue;
-        }
-        let Some(stride) = buffer.stride.filter(|stride| *stride > 0) else {
-            continue;
-        };
-        if stride == position_stride {
-            continue;
-        }
-        let Some(rank) = UV_STRIDES.iter().position(|likely| *likely == stride) else {
-            continue;
-        };
-        let Some(path) = resolve_file(root, buffer) else {
-            continue;
-        };
-        let Ok(bytes) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if bytes.len() as usize / stride != vertex_count {
-            continue;
-        }
-
-        found.push((rank, buffer.clone()));
-    }
-
-    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.section.cmp(&b.1.section)));
-    found.into_iter().map(|(_, buffer)| buffer).collect()
-}
-
-/// The texcoord a dump bound beside this position. Dumps name their buffers
-/// `b004`/`b005`, so no component name can pair them: the `vb1` the draw itself
-/// bound is the evidence. [`decode::read_uvs`] validates the guess, so a buffer
-/// that turns out not to be UV data leaves the part without UVs as before.
-fn texcoord_from_draw(
-    buffers: &[IniResource],
-    position_section: &str,
-    harvest: &Harvest,
-) -> Option<IniResource> {
-    let bindings = harvest.vertices_for_position(position_section);
-    let resolve = |slot: Option<&str>| -> Option<IniResource> {
-        bindings
-            .iter()
-            .find(|(bound, _)| slot.is_none_or(|wanted| bound == wanted))
-            .and_then(|(_, resource)| {
-                buffers
-                    .iter()
-                    .find(|buffer| buffer.section.eq_ignore_ascii_case(resource))
-            })
-            .cloned()
-    };
-
-    resolve(Some("vb1")).or_else(|| {
-        bindings
-            .iter()
-            .filter_map(|(_, resource)| {
-                buffers
-                    .iter()
-                    .find(|buffer| buffer.section.eq_ignore_ascii_case(resource))
-            })
-            .find(|buffer| buffer.is_texcoord())
-            .cloned()
-    })
 }
 
 /// True when this index buffer may be drawn with this position: its highest
@@ -3718,130 +3605,6 @@ drawindexed = 3, 0, 0
         assert!(!user.contains("disabled_disablemod"), "{user}");
     }
 
-    /// `Eldreda Sunbringer Night Vine`'s shape: the mod names its buffers `b004`
-    /// (position) and `b005` (texcoord), so nothing in the file names pairs
-    /// them. The `vb1` the draw binds is the evidence, and the preview used to
-    /// paint the whole model with a single texel of its atlas.
-    #[test]
-    fn uv_data_comes_from_the_vertex_buffer_the_draw_bound() {
-        let scratch = Scratch::new("UvFromDraw");
-        scratch.write_text(
-            "mesh.ini",
-            "[TextureOverrideMesh]\n\n\
-             hash = abc\n\
-             vb0 = ref ResourcePos\n\
-             vb1 = ref ResourceUv\n\
-             ib = ref ResourceMeshIB\n\
-             drawindexed = 6, 0, 0\n\
-             \n\
-             [ResourceMeshIB]\n\
-             filename = b003.ib\n\
-             format = DXGI_FORMAT_R16_UINT\n\
-             \n\
-             [ResourcePos]\n\
-             filename = b004.buf\n\
-             stride = 40\n\
-             \n\
-             [ResourceUv]\n\
-             filename = b005.buf\n\
-             stride = 20\n",
-        );
-
-        // Six 40-byte vertices, then a 20-byte texcoord next to them.
-        scratch.write("b004.buf", &vec![0u8; 6 * 40]);
-
-        // A 20-byte stride of which the first 8 bytes are the UV pair: the
-        // values sweep the atlas, which is what the decoder insists on.
-        let mut uvs = Vec::new();
-        for (u, v) in [
-            (0.0f32, 0.0f32),
-            (0.5, 0.0),
-            (1.0, 0.0),
-            (0.0, 0.5),
-            (0.5, 0.5),
-            (1.0, 0.5),
-        ] {
-            uvs.extend_from_slice(&u.to_le_bytes());
-            uvs.extend_from_slice(&v.to_le_bytes());
-            uvs.extend_from_slice(&[0u8; 12]);
-        }
-        scratch.write("b005.buf", &uvs);
-        scratch.write(
-            "b003.ib",
-            &[0u16, 1, 2, 3, 4, 5]
-                .iter()
-                .flat_map(|index| index.to_le_bytes())
-                .collect::<Vec<u8>>(),
-        );
-
-        let preview = scratch.build().expect("preview");
-        assert_eq!(preview.parts.len(), 1, "{:?}", preview.parts);
-        assert!(
-            !preview.parts[0].uvs.is_empty(),
-            "the draw's vb1 is the texcoord: {:?}",
-            preview.warnings
-        );
-    }
-
-    /// Diagnostic: print the harvest's colour/hash grouping for one mod folder.
-    /// `ZZMM_SWEEP_DIR=<Mods folder> ZZMM_SWEEP_ONLY=<folder> ZZMM_DIAG=1 cargo test --lib diag_hash_textures -- --ignored --nocapture`
-    #[test]
-    #[ignore = "manual: needs ZZMM_SWEEP_DIR and ZZMM_SWEEP_ONLY"]
-    fn diag_hash_textures() {
-        let Some(root) = std::env::var_os("ZZMM_SWEEP_DIR").map(PathBuf::from) else {
-            return;
-        };
-        let folder = std::env::var("ZZMM_SWEEP_ONLY").unwrap_or_default();
-        let dir = root.join(&folder);
-        let mut parsed: Vec<ParsedIni> = Vec::new();
-        for (relative, path, _size) in collect_ini_files(&dir) {
-            let Ok((content, _encoding)) = text::read(&path) else {
-                continue;
-            };
-            parsed.push((relative, path, parser::split_lines(&content)));
-        }
-        println!("files: {}", parsed.len());
-        let state = ToggleState::default();
-        let harvest = harvest_all(&parsed, &state);
-
-        let mut sections: Vec<&String> = harvest.section_hashes.keys().collect();
-        sections.sort();
-        for section in sections {
-            let hash = harvest.section_hashes.get(section).cloned().unwrap_or_default();
-            println!(
-                "SECTION {section} hash={hash} diffuse={:?} indices={:?}",
-                harvest.section_diffuse.get(section),
-                harvest.section_indices.get(section)
-            );
-        }
-        let mut indices: Vec<&String> = harvest.index_texture.keys().collect();
-        indices.sort();
-        for index in indices {
-            println!("INDEX {index} -> {:?}", harvest.index_texture.get(index));
-        }
-        let mut draws: Vec<&String> = harvest.draws.keys().collect();
-        draws.sort();
-        for index in draws {
-            let ranges = harvest.draws.get(index).cloned().unwrap_or_default();
-            println!(
-                "DRAWS {index} owner={:?} ranges={} textures={:?}",
-                harvest.position_for_index(index),
-                ranges.len(),
-                ranges
-                    .iter()
-                    .map(|range| range.texture.clone())
-                    .collect::<Vec<_>>()
-            );
-        }
-        let maps: Vec<String> = harvest.textures.keys().cloned().collect();
-        println!("TEXTURES by section: {} entries", maps.len());
-        for (key, value) in &harvest.textures {
-            if key.contains("身体") || key.contains("腿") {
-                println!("TEXTURE {key} -> {value}");
-            }
-        }
-    }
-
     /// Maintenance sweep over an installed library:
     /// `ZZMM_SWEEP_DIR=<Mods folder> cargo test --lib sweep_installed_mods -- --ignored --nocapture`
     #[test]
@@ -3868,13 +3631,8 @@ drawindexed = 3, 0, 0
             let started = std::time::Instant::now();
             match build_preview(&root, &folder, None) {
                 Ok(preview) => eprintln!(
-                    "OK   {folder} | parts={} | tex={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
+                    "OK   {folder} | parts={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
                     preview.parts.len(),
-                    preview
-                        .parts
-                        .iter()
-                        .filter(|part| part.texture.is_some())
-                        .count(),
                     preview.toggles.len(),
                     started.elapsed().as_millis(),
                     preview

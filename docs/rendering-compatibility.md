@@ -97,31 +97,6 @@ requires a particular folder layout, model format, or material naming scheme.
    mismatched index/vertex pairing (a dump's captured index buffer drawn with the
    modded mesh) rendered as spikes across the model.
 
-### Where the texture comes from
-
-The colour map and the vertex buffer of one draw can each sit in a *different*
-INI and a different `hash =` group: ZZMI's importer splits an override, so the
-mesh INI binds the index buffer while the same-named section in a sibling INI
-binds `Resource\ZZMI\Diffuse`, and the mesh's own override carries only `vb0`.
-3DMigoto merges the group, so the preview does too:
-
-1. the colour the draw itself bound;
-2. a colour the *same* `hash =` group binds in any of its sections (including a
-   different INI);
-3. a colour a branch binds whose condition the preview cannot evaluate
-   (`if !$\SlotFix\is_outline_shader && vs != 8940.22` — the game takes it, so it
-   is kept as a guess and used only when nothing deterministic colours the draw);
-4. nothing: the part is painted with the neutral material and the preview says
-   so. A mod that only swaps textures for the *game's* own mesh ships no colour
-   for the ranges it leaves to the game, and inventing one would sample the
-   wrong sheet over the model.
-
-The texcoord is paired the same way: the sibling whose name names the same
-component, then the `vb1` a draw bound beside the position, then a buffer that
-matches the position's vertex count at a UV stride. Dumps name their buffers
-`b004`/`b005`, so the name is no help and the size is the evidence;
-`decode::read_uvs` validates the layout before the part is drawn with it.
-
 ## Texture resolution order
 
 Each `drawindexed` range records the colour map bound when it was submitted.

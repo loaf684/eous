@@ -138,22 +138,6 @@ pub struct Harvest {
     /// filled buffer, but only the source can be decoded, so both name the same
     /// geometry (`Sunbringer Lindverne Bunny`'s body).
     pub compute_sources: BTreeMap<String, Vec<String>>,
-    /// Section → the colour a branch the preview cannot evaluate would bind
-    /// (`if !$\SlotFix\is_outline_shader && vs != 8940.22`). A dump colours the
-    /// game's own mesh that way, and the guess beats a sibling's atlas when a
-    /// draw has no deterministic colour.
-    pub weak_diffuse: HashMap<String, Vec<String>>,
-    /// Section → the colour maps its own lines bound. A `hash =` group spreads
-    /// its slots over several sections (a dump binds the diffuse in one INI and
-    /// the index buffer in another), so this is what [`Harvest::share_hash_colours`]
-    /// hands to the sections that draw without one.
-    pub section_diffuse: HashMap<String, Vec<String>>,
-    /// Section → the index buffers it bound.
-    pub section_indices: HashMap<String, Vec<String>>,
-    /// Position resource → `(slot, resource)` of the vertex buffers a draw
-    /// submitted with it. Dumps name their buffers `b004`/`b005`, so this is the
-    /// only link between a position and the texcoord it must be read with.
-    pub position_vertices: HashMap<String, Vec<(String, String)>>,
     /// Resources explicitly cleared with `= null` (`ib = null`). The game
     /// unbinds the slot, so a draw after the clear must not inherit the
     /// previous binding.
@@ -193,16 +177,6 @@ impl Harvest {
         self.textures
             .get(&position_section.to_ascii_lowercase())
             .map(String::as_str)
-    }
-
-    /// `(slot, resource)` of the vertex buffers a draw submitted beside this
-    /// position. The caller picks the texcoord: dumps name their buffers
-    /// `b004`/`b005`, so nothing else pairs a position with its UVs.
-    pub fn vertices_for_position(&self, position_section: &str) -> &[(String, String)] {
-        self.position_vertices
-            .get(&position_section.to_ascii_lowercase())
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
     }
 
     /// True when a position binding name denotes `position_section`: the same
@@ -347,21 +321,6 @@ impl Harvest {
                 .entry(name)
                 .or_default()
                 .extend(sources);
-        }
-        for (section, list) in other.weak_diffuse {
-            self.weak_diffuse.entry(section).or_default().extend(list);
-        }
-        for (section, list) in other.section_diffuse {
-            self.section_diffuse.entry(section).or_default().extend(list);
-        }
-        for (section, list) in other.section_indices {
-            self.section_indices.entry(section).or_default().extend(list);
-        }
-        for (position, list) in other.position_vertices {
-            self.position_vertices
-                .entry(position)
-                .or_default()
-                .extend(list);
         }
         self.cleared.extend(other.cleared);
         self.section_hashes.extend(other.section_hashes);
@@ -655,7 +614,6 @@ pub fn apply_present_assignments(lines: &[IniLine], state: &mut ToggleState) {
                     frames.push(Frame {
                         any_taken: taken,
                         active: taken,
-                        unknown: false,
                     });
                     continue;
                 }
@@ -664,7 +622,6 @@ pub fn apply_present_assignments(lines: &[IniLine], state: &mut ToggleState) {
                         let taken = !frame.any_taken && evaluate(rest, state).unwrap_or(false);
                         frame.active = taken;
                         frame.any_taken |= taken;
-                        frame.unknown = false;
                     }
                     continue;
                 }
@@ -817,13 +774,6 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
     // writes it (`cs-u0 = copy ResourceLindBunnyPosed`) from a file-backed input
     // (`cs-t1 = copy ResourceLindBunnyPosLind`). Only that input can be decoded,
     // so it counts as bound wherever the filled buffer does.
-    // 3DMigoto merges every override that shares a `hash =`: a dump rebinds each
-    // slot in its own section (the mesh INI's `…BodyA` binds the colour map, the
-    // same-named section in the sibling INI binds the index buffer), and the game
-    // calls them as one override. Hand a group's colour map to the sections that
-    // draw its mesh without binding one themselves.
-    out.share_hash_colours();
-
     out.compute_sources = compute_written_sources(&sections);
     for (name, sources) in &out.compute_sources {
         if out.bound_positions.contains(name) {
@@ -832,114 +782,6 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
     }
 
     out
-}
-
-impl Harvest {
-    /// Hand each `hash =` group's colour maps to the draws of that group which
-    /// bind none. The group is 3DMigoto's unit of override —
-    /// `[TextureOverride…BodyA]` in the mesh INI carries `Resource\ZZMI\Diffuse`
-    /// while the same-named section in the sibling INI carries `ib = …BodyAIB` —
-    /// and without this the part renders with the neutral material. Call it once
-    /// the whole mod is harvested: the slots are spread over its INI files.
-    pub fn share_hash_colours(&mut self) {
-    let mut shared: HashMap<String, String> = HashMap::new();
-    for (section, hash) in &self.section_hashes {
-        let Some(resources) = self.section_diffuse.get(section) else {
-            continue;
-        };
-        let Some(resource) = resources.first() else {
-            continue;
-        };
-        shared
-            .entry(hash.clone())
-            .or_insert_with(|| resource.clone());
-    }
-    if shared.is_empty() {
-        return;
-    }
-
-    // A colour the mod binds in a branch the preview cannot evaluate is a better
-    // guess than a sibling section's atlas: it is the mod's own answer for these
-    // draws (`Resource119` = the captured original texture).
-    let mut guessed: HashMap<String, String> = HashMap::new();
-    for (section, resources) in &self.weak_diffuse {
-        let Some(hash) = self.section_hashes.get(section) else {
-            continue;
-        };
-        let Some(resource) = resources.first() else {
-            continue;
-        };
-        guessed
-            .entry(hash.clone())
-            .or_insert_with(|| resource.clone());
-    }
-
-    // Every index buffer of the group draws with the group's colour, however the
-    // slots were spread over the INIs: a dump binds the diffuse in the mesh INI
-    // and the index buffer in a sibling one, and their sections even share a
-    // name, so the per-section maps cannot tell them apart.
-    let mut by_index: Vec<(String, String)> = Vec::new();
-    for (section, indices) in &self.section_indices {
-        let Some(hash) = self.section_hashes.get(section) else {
-            continue;
-        };
-        for index in indices {
-            by_index.push((index.clone(), hash.clone()));
-        }
-    }
-
-    for (index, hash) in by_index {
-        let Some(resource) = guessed.get(&hash).or_else(|| shared.get(&hash)) else {
-            continue;
-        };
-        let resource = resource.clone();
-
-        self.index_texture
-            .entry(index.clone())
-            .or_insert_with(|| resource.clone());
-        if let Some(ranges) = self.draws.get_mut(&index) {
-            for range in ranges.iter_mut() {
-                if range.texture.is_none() {
-                    range.texture = Some(resource.clone());
-                }
-            }
-        }
-    }
-
-    let updates: Vec<(String, String)> = self
-        .section_hashes
-        .iter()
-        .filter(|(section, _)| !self.section_diffuse.contains_key(*section))
-        .filter_map(|(section, hash)| {
-            shared
-                .get(hash)
-                .map(|resource| (section.clone(), resource.clone()))
-        })
-        .collect();
-
-    for (section, resource) in updates {
-        self.section_diffuse
-            .entry(section.clone())
-            .or_default()
-            .push(resource.clone());
-        self.textures
-            .entry(section.clone())
-            .or_insert_with(|| resource.clone());
-
-        for index in self.section_indices.get(&section).cloned().unwrap_or_default() {
-            self.index_texture
-                .entry(index.clone())
-                .or_insert_with(|| resource.clone());
-            if let Some(ranges) = self.draws.get_mut(&index) {
-                for range in ranges.iter_mut() {
-                    if range.texture.is_none() {
-                        range.texture = Some(resource.clone());
-                    }
-                }
-            }
-        }
-    }
-}
 }
 
 /// Buffers a mod's own compute shader fills, mapped to the file-backed
@@ -1027,14 +869,7 @@ struct SectionRun {
     drawn_ibs: std::collections::BTreeSet<String>,
     current_ib: Option<String>,
     current_position: Option<String>,
-    /// `(slot, resource)` of the `vb1`/`vb2`/`vb3` bindings currently in effect:
-    /// the texcoord the draw uses is one of them (`vb1` by convention).
-    current_vertices: Vec<(String, String)>,
     current_diffuse: Option<String>,
-    /// Diffuse bound inside a branch whose condition the preview cannot
-    /// evaluate: the game may take it, so it is used when no deterministic
-    /// binding colours the draw (a dump captures the game's own atlas that way).
-    weak_diffuse: Option<String>,
     current_ps0: Option<String>,
     /// (slot, resource) of the last active colour binding on a slot other than
     /// `ps-t0` — in ZZZ that is the `ps-t3` diffuse. Mods that swap the colour
@@ -1070,10 +905,6 @@ struct SectionRun {
 struct Draw {
     ib: Option<String>,
     position: Option<String>,
-    /// `(slot, resource)` of the `vb1`/`vb2`/`vb3` bindings in effect. A dump
-    /// names its buffers `b004`/`b005`, so the slot is the only way to tell the
-    /// texcoord from the blend buffer.
-    vertices: Vec<(String, String)>,
     diffuse: Option<String>,
     ps0: Option<String>,
     /// Colour texture bound to a non-`ps-t0` slot (ZZZ's `ps-t3`) when this
@@ -1109,22 +940,18 @@ fn walk(
 
         match word.to_ascii_lowercase().as_str() {
             "if" => {
-                let evaluation = evaluate(rest, state).ok();
-                let taken = evaluation.unwrap_or(false);
+                let taken = evaluate(rest, state).unwrap_or(false);
                 frames.push(Frame {
                     any_taken: taken,
                     active: taken,
-                    unknown: evaluation.is_none(),
                 });
                 continue;
             }
             "elif" => {
                 if let Some(frame) = frames.last_mut() {
-                    let evaluation = evaluate(rest, state).ok();
-                    let taken = !frame.any_taken && evaluation.unwrap_or(false);
+                    let taken = !frame.any_taken && evaluate(rest, state).unwrap_or(false);
                     frame.active = taken;
                     frame.any_taken |= taken;
-                    frame.unknown |= evaluation.is_none();
                 }
                 continue;
             }
@@ -1208,11 +1035,7 @@ fn walk(
                         run.draws.push(Draw {
                             ib: run.current_ib.clone(),
                             position: run.current_position.clone(),
-                            vertices: run.current_vertices.clone(),
-                            diffuse: run
-                                .current_diffuse
-                                .clone()
-                                .or_else(|| run.weak_diffuse.clone()),
+                            diffuse: run.current_diffuse.clone(),
                             ps0: run.current_ps0.clone(),
                             color: run
                                 .current_color
@@ -1270,12 +1093,6 @@ fn walk(
                     run.current_recolor = None;
                     out.active.insert(resource);
                 }
-            } else if frames.iter().any(|frame| frame.unknown) && run.weak_diffuse.is_none() {
-                // The branch rests on shader state the preview cannot evaluate
-                // (`if !$\SlotFix\is_outline_shader && vs != 8940.22`): the game
-                // takes it, so remember its colour as the guess for draws that
-                // bind nothing else.
-                run.weak_diffuse = resource_name(value);
             }
             continue;
         }
@@ -1315,9 +1132,6 @@ fn walk(
                         run.current_ib = None;
                         run.ib_cleared = true;
                     }
-                    Some(Slot::Vertex) => {
-                        run.current_vertices.retain(|(slot, _)| slot != &key);
-                    }
                     Some(Slot::Texture) => {
                         if key == "ps-t0" {
                             run.current_ps0 = None;
@@ -1344,10 +1158,6 @@ fn walk(
                 Some(Slot::Index) => {
                     run.current_ib = Some(resource.clone());
                     run.ib_cleared = false;
-                }
-                Some(Slot::Vertex) => {
-                    run.current_vertices.retain(|(slot, _)| slot != &key);
-                    run.current_vertices.push((key.clone(), resource.clone()));
                 }
                 Some(Slot::Texture) if key == "ps-t0" => run.current_ps0 = Some(resource.clone()),
                 Some(Slot::Texture) => {
@@ -1444,7 +1254,6 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
         .diffuse
         .first()
         .cloned()
-        .or_else(|| run.weak_diffuse.clone())
         .or_else(|| run.current_ps0.clone())
         .or_else(|| {
             let bound: Vec<(&str, &str)> = textures
@@ -1481,42 +1290,6 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
     // A section may draw several IB/VB pairs one after another (Yuzuha draws
     // skin, then swaps to the outfit buffer). Attribute every range to the IB
     // and VB that were bound when that specific draw was submitted.
-    // Every index buffer this section binds, whether it submits an explicit
-    // `drawindexed` or relies on `drawindexed = auto`: the colour a sibling
-    // section of the same `hash =` group binds is what paints those draws.
-    let bound_indices: Vec<String> = indexes
-        .iter()
-        .filter(|(_, active)| *active)
-        .map(|(resource, _)| (*resource).to_string())
-        .collect();
-    if !bound_indices.is_empty() {
-        let entry = out.section_indices.entry(run.section.clone()).or_default();
-        for index in bound_indices {
-            if !entry.contains(&index) {
-                entry.push(index);
-            }
-        }
-    }
-
-    if let Some(colour) = &run.weak_diffuse {
-        let entry = out.weak_diffuse.entry(run.section.clone()).or_default();
-        if !entry.contains(colour) {
-            entry.push(colour.clone());
-        }
-    }
-
-    // What this section binds itself: the colour maps it resolved and the index
-    // buffers it submits. Both are shared with the rest of its `hash =` group.
-    if !run.diffuse.is_empty() || texture.is_some() {
-        let entry = out.section_diffuse.entry(run.section.clone()).or_default();
-        entry.extend(run.diffuse.iter().cloned());
-        if let Some(texture) = &texture {
-            if !entry.contains(texture) {
-                entry.push(texture.clone());
-            }
-        }
-    }
-
     let active_index: Option<&str> = indexes
         .iter()
         .find(|(_, active)| *active)
@@ -1569,21 +1342,10 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
         out.index_first
             .entry(ib.to_string())
             .or_insert(run.match_first);
-
         if let Some(position) = draw.position.as_deref().or(active_position) {
             out.index_position
                 .entry(ib.to_string())
                 .or_insert_with(|| position.to_string());
-
-            let vertices = out
-                .position_vertices
-                .entry(position.to_string())
-                .or_default();
-            for binding in &draw.vertices {
-                if !vertices.contains(binding) {
-                    vertices.push(binding.clone());
-                }
-            }
         }
         if let Some(texture) = draw
             .diffuse
@@ -1789,10 +1551,6 @@ struct Frame {
     any_taken: bool,
     /// The current branch runs.
     active: bool,
-    /// The condition rests on state the preview cannot evaluate (`vs !=
-    /// 8940.22`, the outline-shader slots). A binding inside such a branch is a
-    /// guess: it is kept as a fallback for when nothing else colours the draw.
-    unknown: bool,
 }
 
 /// Remove a trailing `;` comment from a settings line.
@@ -2588,80 +2346,6 @@ mod tests {
         // The shader's other inputs are not positions, and the copy slot itself
         // is not a resource.
         assert!(!harvest.bound_positions.contains("cs-u0"));
-    }
-
-    /// ZZMI's importer splits one override over several INIs: the mesh INI binds
-    /// the index buffer, the same-named section in the colour INI binds
-    /// `Resource\ZZMI\Diffuse`. 3DMigoto merges them by `hash =`, so the preview
-    /// must paint the mesh with that colour instead of the neutral material.
-    #[test]
-    fn a_hash_group_shares_its_colour_with_the_ini_that_draws_the_mesh() {
-        let mesh = parser::split_lines(
-            "[TextureOverrideBodyA]\r\n\
-             hash = abc\r\n\
-             ib = ResourceBodyAIB\r\n\
-             drawindexed = 6, 0, 0\r\n\
-             \r\n\
-             [ResourceBodyAIB]\r\n\
-             filename = BodyA.ib\r\n\
-             format = DXGI_FORMAT_R16_UINT\r\n",
-        );
-        let colours = parser::split_lines(
-            "[TextureOverrideBodyA]\r\n\
-             hash = abc\r\n\
-             Resource\\ZZMI\\Diffuse = ref ResourceBodyDiffuse\r\n\
-             run = CommandList\\ZZMI\\SetTextures\r\n\
-             \r\n\
-             [ResourceBodyDiffuse]\r\n\
-             filename = Body.dds\r\n",
-        );
-
-        let mut merged = harvest(&mesh, &state(&[]));
-        merged.absorb(harvest(&colours, &state(&[])));
-        merged.share_hash_colours();
-
-        assert_eq!(
-            merged.texture_for_index("ResourceBodyAIB"),
-            Some("resourcebodydiffuse")
-        );
-        let ranges = merged.draws_for("ResourceBodyAIB").expect("ranges");
-        assert!(ranges
-            .iter()
-            .all(|range| range.texture.as_deref() == Some("resourcebodydiffuse")));
-    }
-
-    /// A dump colours the game's own mesh under a condition only the game can
-    /// answer (`if !$\SlotFix\is_outline_shader && vs != 8940.22`). The preview
-    /// cannot evaluate it, so the colour is kept as a guess and used where a
-    /// draw binds nothing else — without it the body renders with a sibling
-    /// section's atlas, which samples the wrong sheet over the model.
-    #[test]
-    fn a_colour_under_an_unevaluable_condition_is_kept_as_a_guess() {
-        let lines = parser::split_lines(
-            "[TextureOverrideBodyA]\r\n\
-             hash = abc\r\n\
-             Resource\\ZZMI\\Diffuse = ref ResourceCaptured\r\n\
-             ib = ResourceBodyAIB\r\n\
-             drawindexed = 6, 0, 0\r\n\
-             \r\n\
-             [TextureOverrideBodyB]\r\n\
-             hash = abc\r\n\
-             if (!$\\SlotFix\\is_outline_shader) && (vs != 8940.22)\r\n\
-             \tResource\\ZZMI\\Diffuse = ref ResourceCaptured\r\n\
-             \tib = ResourceBodyAIB\r\n\
-             \tdrawindexed = 6, 0, 0\r\n\
-             endif\r\n",
-        );
-
-        let mut merged = harvest(&lines, &state(&[]));
-        merged.share_hash_colours();
-
-        // The group's colour reaches the index buffer either way: bound plainly
-        // or guessed from the branch the game would take.
-        assert_eq!(
-            merged.texture_for_index("ResourceBodyAIB"),
-            Some("resourcecaptured")
-        );
     }
 
     /// The user's keys flip a value either directly (`$x = 0, 1`) or through a
