@@ -375,13 +375,23 @@ impl Harvest {
                 .extend(sections);
         }
         for (resource, ranges) in other.draws {
-            let entry = self.draws.entry(resource).or_default();
+            let entry = self.draws.entry(resource.clone()).or_default();
             for range in ranges {
-                if !entry
-                    .iter()
-                    .any(|existing| existing.count == range.count && existing.start == range.start)
-                {
+                let Some(existing) = entry
+                    .iter_mut()
+                    .find(|existing| existing.count == range.count && existing.start == range.start)
+                else {
                     entry.push(range);
+                    continue;
+                };
+                // A section that `run`s the command list which submits the draw
+                // knows the colour map in effect at that draw; the command list
+                // walked on its own does not (it binds none). The INIs are
+                // folded alphabetically, so the bare record arrives first and
+                // must not win: `TextureOverride…` binds the outfit atlas and
+                // the same ranges in `CommandList…` carry nothing.
+                if existing.texture.is_none() && range.texture.is_some() {
+                    *existing = range;
                 }
             }
         }

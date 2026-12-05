@@ -1864,11 +1864,18 @@ fn select_index_plan(
             let ranges = harvest.draws_for(&resource.section).map(|ranges| {
                 let mut unique: Vec<variants::DrawRange> = Vec::new();
                 for range in ranges {
-                    if !unique
-                        .iter()
-                        .any(|kept| kept.count == range.count && kept.start == range.start)
-                    {
+                    let Some(kept) = unique
+                        .iter_mut()
+                        .find(|kept| kept.count == range.count && kept.start == range.start)
+                    else {
                         unique.push(range.clone());
+                        continue;
+                    };
+                    // The same draw appears in the section that submits it and
+                    // in the command list walked on its own; only the first
+                    // knows the colour map in effect.
+                    if kept.texture.is_none() && range.texture.is_some() {
+                        *kept = range.clone();
                     }
                 }
                 unique
