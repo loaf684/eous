@@ -40,7 +40,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::api::client::get_json;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::mods::characters;
 
 /// `https://gamebanana.com/mods/cats/30305` — the Zenless Zone Zero
@@ -698,6 +698,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AppError;
 
     const FIXTURE: &str = r#"[
         {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341", "_nItemCount": 151},
