@@ -501,31 +501,6 @@ pub fn write_user_value(content: &str, key: &str, value: &str) -> Option<String>
     Some(out)
 }
 
-/// Drop one persisted value from the loader's user-ini text, returning `None`
-/// when the key is not there so a reset with nothing to remove leaves the file
-/// (and its line endings) untouched.
-pub fn remove_user_value(content: &str, key: &str) -> Option<String> {
-    let wanted = key.to_ascii_lowercase();
-    let newline = if content.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
-    let before = lines.len();
-
-    lines.retain(|line| match split_assignment(line) {
-        Some((lhs, _)) => lhs.trim().to_ascii_lowercase() != wanted,
-        None => true,
-    });
-
-    if lines.len() == before {
-        return None;
-    }
-
-    let mut out = lines.join(newline);
-    if content.ends_with('\n') {
-        out.push_str(newline);
-    }
-    Some(out)
-}
-
 /// `[Constants]` declarations: variables and their in-game default values.
 pub fn collect_defaults(lines: &[IniLine], state: &mut ToggleState) {
     for section in parser::sections(lines) {

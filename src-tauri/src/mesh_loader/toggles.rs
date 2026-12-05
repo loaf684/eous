@@ -140,14 +140,6 @@ impl ToggleStore {
         dropped.sort();
         dropped
     }
-
-    /// Forget every value for one mod, returning what was removed so its
-    /// `d3dx_user.ini` keys can be cleared too.
-    pub fn remove_mod(&mut self, folder: &str) -> Vec<StoredToggle> {
-        let entries = self.entries(folder);
-        self.mods.remove(&folder_key(folder));
-        entries
-    }
 }
 
 /// Fold one folder name into its store key. The `DISABLED_` prefix is dropped
@@ -237,9 +229,8 @@ mod tests {
         let disabled = store.entries("DISABLED_HatMod");
         assert_eq!(disabled.len(), 1, "{disabled:?}");
         assert_eq!(disabled[0].value, "1");
-        // The same key, so a re-enable does not see a second, empty entry.
-        assert_eq!(store.remove_mod("DISABLED_HatMod").len(), 1);
-        assert!(store.entries("HatMod").is_empty());
+        // One key for both spellings, so re-enabling reads the same entry.
+        assert_eq!(store.entries("HatMod").len(), 1);
     }
 
     #[test]

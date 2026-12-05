@@ -588,9 +588,8 @@ archive.
   `d3dx_user.ini` and to the app's own store
   (`preview-toggles.json` in the app config folder, keyed by the mod folder and
   the INI that declares each variable). **Reset** is the undo: it drops the
-  staged values and puts the preview back on the ones the game already loads —
-  only the separate **Clear** (shown once nothing is staged) forgets the saved
-  values so the mod's own `[Constants]` defaults apply again. The panel marks
+  staged values and puts the preview back on the ones the game already loads.
+  The panel marks
   staged values the game does not have yet ("Not saved", an amber badge on the
   stage) and disables Save while nothing differs; a stored value the preview has
   no control for is ignored when deciding that, so it cannot leave the row
@@ -910,7 +909,6 @@ IPC commands:
 | `load_mod_preview`   | Buffers + textures for one mod; accepts toggle overrides |
 | `get_preview_toggles` | The toggle values the app remembers for one mod        |
 | `save_preview_toggles` | Persist one mod's toggle values for preview and game  |
-| `reset_preview_toggles` | Forget them so the mod's `[Constants]` defaults apply |
 | `fixer_scan`         | Read-only: which mods carry outdated hashes            |
 | `fixer_apply`        | Rewrite chosen INIs, snapshotted per mod for undo      |
 | `fixer_undo`         | Put one mod back from its single undo snapshot         |

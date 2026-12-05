@@ -57,8 +57,6 @@ interface PreviewStore {
   /** Drop the staged values and go back to the ones the game already loads. */
   discardToggles: () => Promise<void>;
   setToggleSync: (status: PreviewToggleSync) => void;
-  /** Forget the saved values, so the mod's own defaults apply again. */
-  resetToggles: () => Promise<void>;
   togglePart: (name: string) => void;
   setAllPartsVisible: (visible: boolean) => void;
   /** Show every part again; the panel calls this as it closes. */
@@ -228,24 +226,6 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // leaves no trace. `savedValues` is the app's record of what was saved
       // for this mod, so this restores the last state rather than clearing it.
       await build(folder, get().savedValues, true);
-    },
-
-    resetToggles: async () => {
-      const folder = get().modFolder;
-      if (!folder) return;
-
-      let failure: string | null = null;
-      try {
-        await api.preview.reset(folder);
-      } catch (error) {
-        failure = toUserMessage(error);
-      }
-
-      // Forget the mod's saved values everywhere, so its own `[Constants]`
-      // default is what both the preview and the game apply again.
-      await build(folder, {}, true);
-      set({ toggleSave: null, toggleSync: null, savedValues: {} });
-      if (failure) set({ error: failure });
     },
 
     togglePart: (name) =>

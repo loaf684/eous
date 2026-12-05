@@ -205,10 +205,9 @@ function ToggleSaveStatus({
  *
  * Changing a toggle only changes the preview: the game keeps loading whatever is
  * saved until the user presses Save. **Reset** is therefore the undo — it drops
- * the staged values and puts the preview back on the values the game loads —
- * and only the separate **Clear** (offered when nothing is staged) forgets the
- * saved values so the mod's own defaults apply again. Save stays disabled while
- * nothing differs, so no button claims a write it would not make.
+ * the staged values and puts the preview back on the values the game loads.
+ * Save stays disabled while nothing differs, so no button claims a write it
+ * would not make.
  */
 export function ToggleActions({
   staged,
@@ -219,7 +218,6 @@ export function ToggleActions({
   busy,
   onSave,
   onDiscard,
-  onClear,
 }: {
   /** True while any staged value differs from what the preview would show. */
   staged: boolean;
@@ -232,7 +230,6 @@ export function ToggleActions({
   busy: boolean;
   onSave: () => void;
   onDiscard: () => void;
-  onClear: () => void;
 }) {
   if (!staged && !saved && !hasSaved) return null;
 
@@ -275,16 +272,6 @@ export function ToggleActions({
           title="Drop the staged values and put the preview back on the values the game loads"
         >
           Reset
-        </button>
-      ) : hasSaved ? (
-        <button
-          type="button"
-          onClick={onClear}
-          disabled={busy}
-          className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-500 transition-colors hover:text-zinc-200 disabled:opacity-40"
-          title="Forget the saved values, so the mod's own defaults apply again in the preview and in the game"
-        >
-          Clear
         </button>
       ) : null}
     </div>
@@ -346,7 +333,6 @@ export function ModDetailPanel({
   const setToggle = usePreviewStore((state) => state.setToggle);
   const saveToggles = usePreviewStore((state) => state.saveToggles);
   const discardToggles = usePreviewStore((state) => state.discardToggles);
-  const resetToggles = usePreviewStore((state) => state.resetToggles);
 
   const [activeImage, setActiveImage] = useState(0);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
@@ -535,7 +521,6 @@ export function ModDetailPanel({
       busy={previewBusy}
       onSave={() => void saveToggles()}
       onDiscard={() => void discardToggles()}
-      onClear={() => void resetToggles()}
     />
   );
 

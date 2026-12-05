@@ -3,7 +3,6 @@ import type {
   MeshPreview,
   PreviewToggleSave,
   PreviewToggleState,
-  PreviewTogglesReset,
 } from "@/types/preview";
 
 export const previewApi = {
@@ -56,13 +55,5 @@ export const previewApi = {
       folderName,
       values: list,
     });
-  },
-
-  /**
-   * Forget the mod's stored values, in the app's record and in `d3dx_user.ini`,
-   * so the mod's own `[Constants]` defaults apply again.
-   */
-  reset(folderName: string): Promise<PreviewTogglesReset> {
-    return call<PreviewTogglesReset>("reset_preview_toggles", { folderName });
   },
 };

@@ -123,10 +123,3 @@ export interface PreviewToggleState {
   file: string;
 }
 
-/** What resetting a mod's toggles removed, so its INI defaults apply again. */
-export interface PreviewTogglesReset {
-  /** `d3dx_user.ini` that was cleared, when one was found. */
-  file: string | null;
-  backup: string | null;
-  removed: string[];
-}

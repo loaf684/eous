@@ -124,16 +124,6 @@ impl SyncRegistry {
             }
         }
     }
-
-    /// Stop owning one mod's lines, so a reset cannot be undone by a running
-    /// watcher re-applying the values it just removed.
-    pub fn forget_mod(&mut self, folder: &str) {
-        for entry in self.files.values_mut() {
-            if let Ok(mut keys) = entry.keys.lock() {
-                keys.retain(|key| key.folder != folder);
-            }
-        }
-    }
 }
 
 fn merge_keys(keys: &mut Vec<OwnedKey>, owned: &[OwnedKey]) {

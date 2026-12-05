@@ -142,19 +142,6 @@ pub struct PreviewToggleState {
     pub file: String,
 }
 
-/// What a reset removed, so the panel can say the mod's `[Constants]` defaults
-/// apply again.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemovedToggles {
-    /// `d3dx_user.ini` that was cleared, when one was found.
-    pub file: Option<String>,
-    /// Backup kept on the first write of a session.
-    pub backup: Option<String>,
-    /// Variables whose stored value (and game-file line) was removed.
-    pub removed: Vec<String>,
-}
-
 /// The toggle values the app remembers for one mod.
 #[tauri::command]
 pub async fn get_preview_toggles(
@@ -166,30 +153,6 @@ pub async fn get_preview_toggles(
 
     tauri::async_runtime::spawn_blocking(move || {
         read_preview_toggles(&mods, &config_dir, &folder_name)
-    })
-    .await
-    .map_err(|error| AppError::Task(error.to_string()))?
-}
-
-/// Forget every toggle value stored for one mod, dropping the same keys from
-/// the game's `d3dx_user.ini` so its `[Constants]` defaults apply again.
-#[tauri::command]
-pub async fn reset_preview_toggles(
-    state: State<'_, AppState>,
-    folder_name: String,
-) -> AppResult<RemovedToggles> {
-    let mods = mods_dir(&state)?;
-    let config_dir = state.paths.config_dir.clone();
-
-    // Stop owning this mod's keys before clearing them, so a running watcher
-    // cannot re-apply the values the reset is about to remove.
-    let (_, base_name) = scanner::split_disabled(&folder_name);
-    if let Ok(mut registry) = state.toggle_sync.lock() {
-        registry.forget_mod(&toggles::folder_key(&base_name));
-    }
-
-    tauri::async_runtime::spawn_blocking(move || {
-        clear_preview_toggles(&mods, &config_dir, &folder_name)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -442,63 +405,6 @@ fn read_preview_toggles(
         dropped,
         migrated,
         file: store_path.display().to_string(),
-    })
-}
-
-/// Forget one mod's stored values and the matching `d3dx_user.ini` keys, so the
-/// next build falls back to the mod's own `[Constants]` defaults.
-fn clear_preview_toggles(
-    mods: &Path,
-    config_dir: &Path,
-    folder_name: &str,
-) -> AppResult<RemovedToggles> {
-    let root = actions::mod_dir(mods, folder_name)?;
-    let (_, base_name) = scanner::split_disabled(folder_name);
-    let declared = toggle_declarations(&root);
-
-    let store_path = toggles::path_in(config_dir);
-    let mut store = toggles::load(&store_path);
-    let removed = store.remove_mod(&base_name);
-    if !removed.is_empty() {
-        toggles::save(&store_path, &store)?;
-    }
-
-    let mut names: BTreeSet<String> = removed.into_iter().map(|entry| entry.name).collect();
-
-    let Some(user_ini) = find_user_ini(&user_config_dirs(mods, &root)) else {
-        return Ok(RemovedToggles {
-            file: None,
-            backup: None,
-            removed: names.into_iter().collect(),
-        });
-    };
-
-    let (content, encoding) = text::read(&user_ini)?;
-    let mut updated = content;
-    let mut cleared = false;
-    // Clear every declared toggle, not just the stored ones: a value the game
-    // wrote itself, with no store entry yet, must not survive a reset.
-    for (ini, name) in &declared {
-        let key = variants::user_config_key(&base_name, ini, name);
-        if let Some(next) = variants::remove_user_value(&updated, &key) {
-            updated = next;
-            cleared = true;
-            names.insert(name.clone());
-        }
-    }
-
-    let backup = if cleared {
-        let backup = text::backup_once(&user_ini)?;
-        text::write_atomic(&user_ini, &text::encode(&updated, encoding))?;
-        backup
-    } else {
-        None
-    };
-
-    Ok(RemovedToggles {
-        file: Some(user_ini.display().to_string()),
-        backup,
-        removed: names.into_iter().collect(),
     })
 }
 
@@ -3335,39 +3241,6 @@ drawindexed = 3, 0, 0
             "{user}"
         );
         assert!(!user.contains("disabled_disablemod"), "{user}");
-    }
-
-    #[test]
-    fn a_reset_clears_the_store_and_the_games_file() {
-        let scratch = hat_mod("ResetMod");
-        write_preview_toggles(
-            &scratch.root,
-            &scratch.config_dir(),
-            &scratch.folder,
-            &[PreviewToggleValue {
-                name: "show_hat".to_string(),
-                value: "1".to_string(),
-            }],
-        )
-        .expect("saved");
-
-        let removed =
-            clear_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
-                .expect("reset");
-        assert_eq!(removed.removed, vec!["show_hat".to_string()]);
-
-        let user = fs::read_to_string(scratch.root.join("d3dx_user.ini")).expect("read");
-        assert!(!user.contains("show_hat"), "{user}");
-        let store = toggles::load(&toggles::path_in(&scratch.config_dir()));
-        assert!(store.entries("ResetMod").is_empty());
-
-        // With nothing stored, the preview falls back to the INI default.
-        let state =
-            read_preview_toggles(&scratch.root, &scratch.config_dir(), &scratch.folder)
-                .expect("state");
-        assert!(state.values.is_empty(), "{state:?}");
-        let preview = build_preview(&scratch.root, &scratch.folder, None).expect("preview");
-        assert_eq!(preview.parts[0].name, "HatOff", "{:?}", preview.parts);
     }
 
     #[test]
