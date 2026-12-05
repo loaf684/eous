@@ -42,7 +42,7 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshot-installed.png" alt="ZZMM Installed page filtered to Anby, showing two enabled mod cards" width="100%" />
+      <img src="docs/screenshot-installed.png" alt="ZZMM Installed page filtered to Belle, showing three enabled mod cards" width="100%" />
       <br />
       <strong>Installed: mod library grouped by character</strong>
     </td>
@@ -54,9 +54,9 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshot-hotkeys.png" alt="ZZMM hotkey editor showing conflicts across enabled mods, inline rebinding controls, and a per-mod notes field" width="100%" />
+      <img src="docs/screenshot-hotkeys.png" alt="ZZMM hotkey editor showing conflicts across enabled mods with inline rebinding controls" width="100%" />
       <br />
-      <strong>Hotkeys: conflict warnings, inline rebinding, per-mod notes</strong>
+      <strong>Hotkeys: conflict warnings and inline rebinding</strong>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshot-preview.png" alt="3D model preview of a Belle mod with part visibility and in-game toggle controls" width="100%" />
@@ -75,17 +75,15 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
 
 ## Features
 
-- **Library** — scan the Mods folder, group by character, enable/disable with the `DISABLED_` prefix, and flag hash conflicts between enabled mods. Grouping reads the sidecar, the fixer database's hashes, the folder/INI names, the names of the resources a mod ships, and finally INI comments and readme files, so a hand-installed mod with a generic folder name is still filed by character; names found that way carry a `content` badge and are only accepted when the files agree on one character. Anything that is not a mod — a folder with no INI, a texture dump, a shader cache, a temp or system folder — is not listed at all, and a name that merely resembles a character (`Orphee Magnuson`) lands in **Uncategorized** instead of being guessed from the mod's contents.
-- **Loadouts** — snapshot the library's enabled/disabled state and restore it later without touching mods added afterward.
+- **Library** — scan the Mods folder, group the mods by character, enable or disable them with the `DISABLED_` prefix, and flag hash conflicts between enabled mods. Grouping reads the `.zzmm.json` sidecar, the fixer database's hashes, the folder and INI names, the resource names a mod ships, and finally its INI comments and readme, so a hand-installed mod with a generic folder name is still filed by character; a name read out of the mod's files carries a `content` badge and is only accepted when those files agree on one character. Anything that is not a mod — a folder with no INI, a texture dump, a shader cache, a temp or system folder — is not listed, and a name that merely resembles a character (`Orphee Magnuson`) lands in **Uncategorized** instead of being guessed.
+- **Characters** — every character group gets a portrait: the bundled roster, or GameBanana's own icon for a category the daily sync added since, so a new character needs no app update. A mod ZZMM cannot place (an archive named after nobody, a pack with no character names in it) asks once which character it belongs to, and moves into that group. Any mod's category can also be changed by hand from its detail panel — the picker lists the roster plus the GameBanana categories — and the choice is stored with the mod (a `manual` badge), so later scans keep it until you reset it to automatic detection.
 - **GameBanana** — browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
-- **Mod updates** — compare stored file IDs against GameBanana; updates install beside the old folder and disable it instead of deleting.
-- **App updates** — check the signed release feed on launch and install a newer ZZMM without leaving the app. The installer upgrades in place; settings, the fixer database, and downloaded mods are kept.
 - **Archives** — drop `.zip` / `.7z` / `.rar` anywhere; wrapper folders and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
-- **Mod Fixer** — scan every INI in the Mods folder against the community hash database, review the proposed rewrites, apply selected fixes with a per-mod undo snapshot, and keep an ignore list for rows that should stay untouched. The page shows the active database version, checks a signed data feed, and can install a newer verified database without downloading or running upstream Python; the bundled asset remains the offline fallback.
-- **3D preview** — render a mod's mesh and decoded DDS textures from its INI, with per-part visibility, wireframe, and controls for the mod's part/visibility toggles (bind pose). Closing the panel puts every part back on, so the next visit starts from the whole model. The preview shows the mod's own colour: a Modding Studio mod's recolour pass (its `recolor.hlsl` constants) is applied, so a "Black Dress" whose atlas is red is black here too. Toggle changes are staged in the preview and written to the game only when you press Save.
-- **Characters** — the sidebar portrait for a character comes from the bundled roster, and for a category GameBanana added since falls back to GameBanana's own icon from the daily category sync, so a new character needs no app update. Installing a mod ZZMM cannot place (an archive named after nobody, a pack with no character names in it) asks once which character it belongs to, and the mod moves into that group. Any mod's category can also be changed by hand from its detail panel: the picker offers the roster plus the GameBanana categories the daily sync knows, and the choice is stored with the mod (a `manual` badge) so later scans leave it alone until you reset it to automatic detection.
-- **Hotkeys** — view and rebind hotkeys inline, detect conflicts across enabled mods, attach notes to a mod, and create a one-time `.ini.bak` on first save.
-- **Window memory** — restore the last window position, size, and maximized state, clamped to the current display's work area.
+- **Mod updates** — compare the stored file IDs against GameBanana; an update installs beside the old folder and disables it instead of deleting it.
+- **Mod Fixer** — scan every INI in the Mods folder against the community hash database, review the proposed rewrites, apply the selected fixes with a per-mod undo snapshot, and keep an ignore list for the rows that must stay untouched. The page shows the active database version, checks a signed data feed, and can install a newer verified database without downloading or running upstream Python; the bundled asset stays as the offline fallback.
+- **3D preview** — render a mod's mesh and decoded DDS textures from its INI, with per-part visibility, wireframe, and controls for the mod's part and visibility toggles (bind pose). A mod's own recolour pass is applied, so a "Black Dress" whose atlas is red is black here too. Toggle changes are staged in the preview and written to the game only when you press Save, and closing the panel puts every part back on.
+- **Hotkeys** — view and rebind hotkeys inline, detect conflicts across enabled mods, keep per-mod notes, and write a one-time `.ini.bak` on the first save.
+- **Loadouts** — snapshot which mods are enabled and switch back to that setup later, without touching mods added afterward.
 
 ## Requirements
 
