@@ -21,7 +21,7 @@ A desktop mod manager for Zenless Zone Zero, built for the ZZMI / XXMI (3DMigoto
 
 </div>
 
-ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder, groups mods by character, installs `.zip` / `.7z` / `.rar` archives, checks GameBanana for updates, and previews meshes and textures in 3D. Local-first, with no account and no telemetry.
+ZZMM keeps your Zenless Zone Zero mod library organized: it scans your Mods folder, groups mods by character, installs `.zip` / `.7z` / `.rar` archives, checks GameBanana for updates, and previews meshes and textures in 3D. Local-first, with no account and no telemetry.
 
 ## Contents
 
@@ -75,15 +75,24 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
 
 ## Features
 
-- **Library** — scan the Mods folder, group the mods by character, enable or disable them with the `DISABLED_` prefix, and flag hash conflicts between enabled mods. Grouping reads the `.zzmm.json` sidecar, the fixer database's hashes, the folder and INI names, the resource names a mod ships, and finally its INI comments and readme, so a hand-installed mod with a generic folder name is still filed by character; a name read out of the mod's files carries a `content` badge and is only accepted when those files agree on one character. Anything that is not a mod — a folder with no INI, a texture dump, a shader cache, a temp or system folder — is not listed, and a name that merely resembles a character (`Orphee Magnuson`) lands in **Uncategorized** instead of being guessed.
-- **Characters** — every character group gets a portrait: the bundled roster, or GameBanana's own icon for a category the daily sync added since, so a new character needs no app update. A mod ZZMM cannot place (an archive named after nobody, a pack with no character names in it) asks once which character it belongs to, and moves into that group. Any mod's category can also be changed by hand from its detail panel — the picker lists the roster plus the GameBanana categories — and the choice is stored with the mod (a `manual` badge), so later scans keep it until you reset it to automatic detection.
-- **GameBanana** — browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
-- **Archives** — drop `.zip` / `.7z` / `.rar` anywhere; wrapper folders and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
-- **Mod updates** — compare the stored file IDs against GameBanana; an update installs beside the old folder and disables it instead of deleting it.
-- **Mod Fixer** — scan every INI in the Mods folder against the community hash database, review the proposed rewrites, apply the selected fixes with a per-mod undo snapshot, and keep an ignore list for the rows that must stay untouched. The page shows the active database version, checks a signed data feed, and can install a newer verified database without downloading or running upstream Python; the bundled asset stays as the offline fallback.
-- **3D preview** — render a mod's mesh and decoded DDS textures from its INI, with per-part visibility, wireframe, and controls for the mod's part and visibility toggles (bind pose). A mod's own recolour pass is applied, so a "Black Dress" whose atlas is red is black here too. Toggle changes are staged in the preview and written to the game only when you press Save, and closing the panel puts every part back on.
-- **Hotkeys** — view and rebind hotkeys inline, detect conflicts across enabled mods, keep per-mod notes, and write a one-time `.ini.bak` on the first save.
-- **Loadouts** — snapshot which mods are enabled and switch back to that setup later, without touching mods added afterward.
+- **Library** — Scan the Mods folder, group mods by character, and enable or disable them with the `DISABLED_` prefix. Hash conflicts between enabled mods are flagged.
+  - Grouping uses the `.zzmm.json` sidecar, the fixer database's hashes, folder and INI names, resource names, and finally INI comments and readmes — so a hand-installed mod with a generic folder name is still filed correctly.
+  - A name read from a mod's files carries a `content` badge, and is only accepted when those files agree on one character.
+  - Folders with no INI, texture dumps, shader caches, and temp/system folders are not listed as mods.
+  - Ambiguous names (e.g. `Orphee Magnuson`) land in **Uncategorized** instead of being guessed.
+- **Characters** — Every character group gets a portrait: the bundled roster, or GameBanana's own icon for a category added by the daily sync, so a new character needs no app update.
+  - A mod ZZMM cannot place asks once which character it belongs to, then moves into that group.
+  - You can also change any mod's category by hand from its detail panel. The choice is stored with the mod (a `manual` badge) and kept on later scans until you reset it to automatic detection.
+- **GameBanana** — Browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
+- **Archives** — Drop `.zip` / `.7z` / `.rar` anywhere. Wrapper folders and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
+- **Mod updates** — Compare stored file IDs against GameBanana. An update installs beside the old folder and disables it instead of deleting it.
+- **Mod Fixer** — Scan every INI in the Mods folder against the community hash database, review the proposed rewrites, and apply the selected fixes with a per-mod undo snapshot. Keep an ignore list for rows that must stay untouched.
+  - The page shows the active database version, checks a signed data feed, and can install a newer verified database without downloading or running upstream Python. The bundled asset stays as the offline fallback.
+- **3D preview** — Render a mod's mesh and decoded DDS textures from its INI, with per-part visibility, wireframe, and controls for the mod's part and visibility toggles (bind pose).
+  - A mod's own recolour pass is applied, so a "Black Dress" whose atlas is red is black here too.
+  - Toggle changes are staged in the preview and written to the game only when you press Save. Closing the panel puts every part back on.
+- **Hotkeys** — View and rebind hotkeys inline, detect conflicts across enabled mods, keep per-mod notes, and write a one-time `.ini.bak` on the first save.
+- **Loadouts** — Snapshot which mods are enabled and switch back to that setup later, without touching mods added afterward.
 
 ## Requirements
 
@@ -100,24 +109,11 @@ Download a prebuilt release — two executables, nothing else:
 | `ZZMM_<version>_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
 | `ZZMM_<version>_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
 
-`latest.json` in the same release is the signed in-app updater manifest; the
-installer's signature lives inside it, so no separate `.sig` files are
-published.
+`latest.json` in the same release is the signed in-app updater manifest; the installer's signature lives inside it, so no separate `.sig` files are published.
 
-The portable executable installs nothing itself, but its in-app updates do: the
-`windows-x86_64` updater target is an NSIS installer on purpose. **Check for
-updates** run from an unbundled `ZZMM_<version>_x64_portable.exe` therefore
-installs or upgrades the per-user NSIS copy under `%LOCALAPPDATA%\ZZMM` — the
-installer relaunches that copy — and never rewrites the portable file you
-launched, which keeps its version. To stay fully portable, download the new
-portable exe instead of updating in place.
+> **Portable users, read this first:** Check for updates from the portable exe installs/upgrades the per-user NSIS copy under `%LOCALAPPDATA%\ZZMM` — the installer relaunches that copy — and never rewrites the portable file you launched, which keeps its version. To stay fully portable, download the new portable exe instead of updating in place.
 
-The executables are not Authenticode-signed, so Windows SmartScreen may warn
-about an unknown publisher. In-app updates are separately signed with the
-project's updater key and verified before the installer runs; the updater
-private key is never shipped. Running an installer over an existing ZZMM keeps
-`%APPDATA%\app.zzmm.desktop` (settings, loadouts, fixer state) and the linked
-Mods folder untouched.
+The executables are not Authenticode-signed, so Windows SmartScreen may warn about an unknown publisher. In-app updates are separately signed with the project's updater key and verified before the installer runs; the updater private key is never shipped. Running an installer over an existing ZZMM keeps `%APPDATA%\app.zzmm.desktop` (settings, loadouts, fixer state) and the linked Mods folder untouched.
 
 ### Build from source
 
@@ -131,10 +127,7 @@ pnpm tauri build    # build zzmm.exe and the NSIS installer
 
 `pnpm dev` serves only the UI; Tauri commands need `pnpm tauri dev`.
 
-`pnpm tauri build` also signs the updater packages, so it requires
-`TAURI_SIGNING_PRIVATE_KEY`. Contributors without the key can build a local
-installer with
-`pnpm tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"`.
+`pnpm tauri build` also signs the updater packages, so it requires `TAURI_SIGNING_PRIVATE_KEY`. Contributors without the key can build a local installer with `pnpm tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"`.
 
 | Artifact | Path |
 | --- | --- |
@@ -145,8 +138,7 @@ installer with
 
 1. Install XXMI Launcher and let it set up ZZMI.
 2. Link your `.../XXMI Launcher/ZZMI/Mods` folder in **Settings** (auto-detection suggests common paths).
-3. Install a mod by dropping an archive or browsing GameBanana. It is enabled
-   automatically, unless another mod for the same character is already installed.
+3. Install a mod by dropping an archive or browsing GameBanana. It is enabled automatically, unless another mod for the same character is already installed.
 4. Press **F10** in-game to reload ZZMI.
 
 ## Architecture
@@ -178,12 +170,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 ## Known limitations
 
 - Windows only; encrypted ZIP/RAR archives and some 7z codecs are unsupported.
-- Character grouping is heuristic; ambiguous names land in **Uncategorized**
-  rather than being guessed from a mod's contents. Any mod's category can be
-  set by hand from its detail panel — the choice is stored in the mod and later
-  scans keep it until you reset it to automatic detection. UI and
-  Bangboo-targeted mods group under GameBanana's **UI** and **Bangboo Skins**
-  categories instead.
+- Character grouping is heuristic; ambiguous names land in **Uncategorized** rather than being guessed. UI and Bangboo-targeted mods group under GameBanana's **UI** and **Bangboo Skins** categories instead.
 - The 3D preview shows the bind pose (no skinning, morphs, or normal maps); textures are capped at 1024 px and the base mip only.
 - Hotkey conflicts compare keys, not `condition` expressions.
 - GameBanana descriptions render as plain text, and the API exposes no download-count sort.
@@ -200,8 +187,7 @@ cargo test  --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-`package.json` has no JS lint and no app test script; `test:scripts` covers only
-`scripts/`. Regenerate icons with `node scripts/generate-icon.mjs` and `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`.
+`package.json` has no JS lint and no app test script; `test:scripts` covers only `scripts/`. Regenerate icons with `node scripts/generate-icon.mjs` and `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`.
 
 Signed release builds need `TAURI_SIGNING_PRIVATE_KEY`; see [docs/RELEASING.md](docs/RELEASING.md) for the keypair, the `plugins.updater.pubkey` field, GitHub secrets, and `scripts/make-updater-manifest.mjs`.
 
