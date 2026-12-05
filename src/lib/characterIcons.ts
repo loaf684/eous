@@ -1,3 +1,5 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
+
 // Character portraits are the "Agent … Circle Icon" files from the Zenless
 // Zone Zero Wiki (https://zenless-zone-zero.fandom.com). They are bundled so
 // the sidebar works offline; unknown or custom names fall back to an initial.
@@ -101,7 +103,10 @@ export function characterIcon(character: string): string | null {
  * for a release.
  */
 export function characterIconFrom(
-  icons: ReadonlyArray<{ character: string; url: string }> | null | undefined,
+  icons:
+    | ReadonlyArray<{ character: string; url: string; path?: string | null }>
+    | null
+    | undefined,
   character: string,
 ): string | null {
   if (!icons || icons.length === 0) return null;
@@ -109,5 +114,8 @@ export function characterIconFrom(
   if (!key) return null;
 
   const match = icons.find((icon) => normalize(icon.character) === key);
-  return match ? match.url : null;
+  if (!match) return null;
+  // The synced copy is local: the wiki's CDN answers a browser request with an
+  // error, so the app downloads the file and the asset protocol serves it.
+  return match.path ? convertFileSrc(match.path) : match.url;
 }

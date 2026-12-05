@@ -59,6 +59,19 @@ pub fn run() {
             let paths = paths::AppPaths::resolve(app.handle())?;
             store::ensure_config_dir(&paths)?;
 
+            // Synced character portraits live under the config folder and are
+            // served through the asset protocol, like mod thumbnails.
+            let icons_dir = mods::character_map::icons_dir(&paths.config_dir);
+            if let Err(error) = std::fs::create_dir_all(&icons_dir) {
+                log::warn!(
+                    "Could not create the character icon folder {}: {error}",
+                    icons_dir.display()
+                );
+            }
+            if let Err(error) = mods::asset_scope::allow(app.handle(), &icons_dir) {
+                log::warn!("Could not grant character icon access: {error}");
+            }
+
             let settings = store::load(&paths.settings_file);
 
             log::info!(

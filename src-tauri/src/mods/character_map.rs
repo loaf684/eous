@@ -128,6 +128,12 @@ pub struct CategoryMapping {
     /// squares, not character portraits.
     #[serde(default)]
     pub wiki_icon_url: Option<String>,
+    /// Absolute path of the cached copy of that portrait. The wiki's CDN
+    /// answers browser requests with 403 (a real user agent) or 404 (any
+    /// referer), so the app downloads the file itself and the sidebar renders
+    /// the local copy over the asset protocol.
+    #[serde(default)]
+    pub wiki_icon_path: Option<String>,
     /// True when GameBanana files only *categories* under this one: it holds the
     /// real characters (`Sunbringer` holds Eldreda, Lindverne and Dracaene), so
     /// it is not a character itself. It is kept so the row survives a sync and a
@@ -197,7 +203,11 @@ pub struct CharacterIcon {
     /// The category a mod is filed under: a roster name, a GameBanana name, or a
     /// container's own name.
     pub character: String,
+    /// The wiki file the portrait came from.
     pub url: String,
+    /// Absolute path of the downloaded copy, served over the asset protocol.
+    /// `None` until the sync has cached the file (or when it could not).
+    pub path: Option<String>,
 }
 
 /// Serialized snapshot for the Settings diagnostic surface.
@@ -385,9 +395,16 @@ impl CharacterMap {
             .iter()
             .filter(|entry| !entry.container)
             .filter_map(|entry| {
-                entry.wiki_icon_url.as_ref().map(|url| CharacterIcon {
+                let url = entry.wiki_icon_url.as_ref()?;
+                let path = entry
+                    .wiki_icon_path
+                    .as_ref()
+                    .filter(|path| Path::new(path).is_file())
+                    .cloned();
+                Some(CharacterIcon {
                     character: entry.character.clone(),
                     url: url.clone(),
+                    path,
                 })
             })
             .collect()
@@ -485,6 +502,7 @@ fn push_mapping(
         character: roster.map(str::to_string).unwrap_or_else(|| name.to_string()),
         auto: roster.is_none(),
         wiki_icon_url: None,
+        wiki_icon_path: None,
         container,
     });
 }
@@ -683,19 +701,11 @@ async fn fetch_container_children(ids: Vec<u64>) -> HashMap<u64, Vec<RawSubCateg
 /// without an app release.
 const WIKI_API: &str = "https://zenless-zone-zero.fandom.com/api.php";
 
-/// Width of the portrait variant the synced feed points at. The wiki serves the
-/// *original* file on a slow path that WebView2 times out on (the same file
-/// under `scale-to-width-down` loads instantly), so the feed links the scaled
-/// variant; a few hundred pixels is plenty for a 24 px avatar.
-const WIKI_ICON_WIDTH: u32 = 128;
-
 /// MediaWiki accepts at most 50 titles per query.
 const WIKI_TITLES_PER_QUERY: usize = 50;
 
 #[derive(Debug, Default, Deserialize)]
 struct WikiImage {
-    #[serde(default)]
-    thumburl: Option<String>,
     #[serde(default)]
     url: Option<String>,
 }
@@ -852,7 +862,6 @@ async fn fetch_wiki_chunk(titles: &[String]) -> AppResult<HashMap<String, String
         return Ok(HashMap::new());
     }
 
-    let width = WIKI_ICON_WIDTH.to_string();
     let query = reqwest::Url::parse_with_params(
         WIKI_API,
         &[
@@ -861,7 +870,6 @@ async fn fetch_wiki_chunk(titles: &[String]) -> AppResult<HashMap<String, String
             ("formatversion", "2"),
             ("prop", "imageinfo"),
             ("iiprop", "url"),
-            ("iiurlwidth", width.as_str()),
             ("redirects", "1"),
             ("titles", titles.join("|").as_str()),
         ],
@@ -878,7 +886,10 @@ async fn fetch_wiki_chunk(titles: &[String]) -> AppResult<HashMap<String, String
         let Some(image) = page.imageinfo.first() else {
             continue;
         };
-        if let Some(url) = image.thumburl.clone().or_else(|| image.url.clone()) {
+        // The original file: a circle icon is a few kilobytes of webp, the
+        // scaled variant answers 503 for some characters, and the app renders
+        // its own download rather than the remote URL.
+        if let Some(url) = image.url.clone() {
             urls.insert(page.title.replace('_', " "), url);
         }
     }
@@ -894,6 +905,160 @@ async fn fetch_wiki_chunk(titles: &[String]) -> AppResult<HashMap<String, String
     }
 
     Ok(urls)
+}
+
+/// Folder under the config directory where the synced portraits are kept.
+pub const ICON_DIR: &str = "character-icons";
+
+pub fn icons_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join(ICON_DIR)
+}
+
+/// File name of a character's cached portrait: the category key with runs of
+/// punctuation folded into one dash.
+fn icon_file_name(character: &str) -> String {
+    let key = category_key(character);
+    let mut slug = String::with_capacity(key.len());
+    let mut dash = false;
+    for character in key.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character);
+            dash = false;
+        } else if !dash && !slug.is_empty() {
+            slug.push('-');
+            dash = true;
+        }
+    }
+
+    let slug = slug.trim_end_matches('-');
+    let slug = if slug.is_empty() { "character" } else { slug };
+    format!("{slug}.webp")
+}
+
+/// Download each character's portrait into [`ICON_DIR`] and record its path, so
+/// the sidebar renders a local file over the asset protocol instead of asking
+/// the wiki for it in the webview. The CDN refuses browser requests (403 for a
+/// browser user agent, 404 with any referer) while a plain client fetch
+/// succeeds. A file already cached for the same source URL is reused, and a
+/// failed download leaves the path empty so the frontend can fall back to the
+/// remote URL.
+async fn cache_wiki_icons(config_dir: &Path, map: &mut CharacterMap, previous: &CharacterMap) {
+    let dir = icons_dir(config_dir);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        log::warn!(
+            "Could not create the character icon folder {}: {error}",
+            dir.display()
+        );
+        return;
+    }
+
+    let mut wanted: HashSet<String> = HashSet::new();
+    for entry in &mut map.entries {
+        if entry.container {
+            continue;
+        }
+        let Some(url) = entry.wiki_icon_url.clone() else {
+            entry.wiki_icon_path = None;
+            continue;
+        };
+
+        let file = dir.join(icon_file_name(&entry.character));
+        wanted.insert(file.to_string_lossy().to_ascii_lowercase());
+
+        let unchanged = previous
+            .entry(&entry.character)
+            .is_some_and(|old| old.wiki_icon_url.as_deref() == Some(url.as_str()));
+        if unchanged && file.is_file() {
+            entry.wiki_icon_path = Some(file.to_string_lossy().to_string());
+            continue;
+        }
+
+        match download_icon(&url, &file).await {
+            Ok(()) => {
+                entry.wiki_icon_path = Some(file.to_string_lossy().to_string());
+                tokio::time::sleep(ICON_DOWNLOAD_SPACING).await;
+            }
+            Err(error) => {
+                log::debug!(
+                    "Could not cache the wiki portrait for {}: {error}",
+                    entry.character
+                );
+                // A copy already on disk stays: the URL may have changed while
+                // the portrait did not.
+                entry.wiki_icon_path = file
+                    .is_file()
+                    .then(|| file.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    let cached = map
+        .entries
+        .iter()
+        .filter(|entry| entry.wiki_icon_path.is_some())
+        .count();
+    log::info!("Cached {cached} character portraits in {}", dir.display());
+
+    // Drop the portraits of characters the map no longer has.
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        for entry in read.flatten() {
+            let path = entry.path();
+            let keep = wanted.contains(&path.to_string_lossy().to_ascii_lowercase());
+            let is_webp = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("webp"));
+            if !keep && is_webp {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// How often one portrait is requested before the sync gives up on it this
+/// round. The wiki's CDN answers a burst with 503; a retry after a short pause
+/// succeeds, and a character still missing is retried by the next sync.
+const ICON_DOWNLOAD_ATTEMPTS: u32 = 3;
+
+/// Pause between two downloads so a fresh library does not hammer the CDN.
+const ICON_DOWNLOAD_SPACING: Duration = Duration::from_millis(120);
+
+async fn download_icon(url: &str, target: &Path) -> AppResult<()> {
+    let mut attempt = 0;
+    loop {
+        match fetch_icon(url).await {
+            Ok(bytes) => {
+                std::fs::write(target, bytes)?;
+                return Ok(());
+            }
+            Err(error) if attempt + 1 < ICON_DOWNLOAD_ATTEMPTS => {
+                attempt += 1;
+                let delay = Duration::from_millis(400 * u64::from(attempt));
+                log::debug!("Retrying {url} in {delay:?}: {error}");
+                tokio::time::sleep(delay).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn fetch_icon(url: &str) -> AppResult<Vec<u8>> {
+    let response = crate::api::client::client()?
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| AppError::Network(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(AppError::Network(format!(
+            "{url} answered {}",
+            response.status()
+        )));
+    }
+
+    response
+        .bytes()
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|error| AppError::Network(error.to_string()))
 }
 
 /// Refresh the mapping from GameBanana, at most once per [`REFRESH_INTERVAL`]
@@ -953,6 +1118,7 @@ where
                     next.apply_wiki_icons(&wiki);
                     next.merge_previous(&current);
                     next.merge_wiki_icons(&current);
+                    cache_wiki_icons(config_dir, &mut next, &current).await;
                     save(config_dir, &next);
                     publish(&next);
                     next.status(true)
@@ -1125,6 +1291,14 @@ mod tests {
         );
         assert_eq!(icon("Dracaene Sunbringer"), None);
         assert_eq!(icon("Sunbringer"), None);
+    }
+
+    #[test]
+    fn a_portraits_file_name_folds_the_name_to_one_slug() {
+        assert_eq!(icon_file_name("Ellen Joe"), "ellen-joe.webp");
+        assert_eq!(icon_file_name("Hanabi  /  Yutori"), "hanabi-yutori.webp");
+        assert_eq!(icon_file_name("Roxy Ifrita-Pryce"), "roxy-ifrita-pryce.webp");
+        assert_eq!(icon_file_name("  "), "character.webp");
     }
 
     #[test]

@@ -142,7 +142,10 @@ export interface CategoryMapping {
 /** One character's portrait from the Zenless Zone Zero Wiki, for the sidebar. */
 export interface CharacterIcon {
   character: string;
+  /** The wiki file the portrait came from. */
   url: string;
+  /** Downloaded copy served over the asset protocol, when the sync cached it. */
+  path: string | null;
 }
 
 /** Snapshot of the persisted GameBanana -> roster mapping. */
