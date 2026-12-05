@@ -1371,7 +1371,7 @@ fn select_index_plan(
         .filter(|buffer| buffer.is_index())
         .filter(|buffer| !harvest.hides(&buffer.section))
         .filter(|buffer| !harvest.has_index_bindings() || harvest.binds_index(&buffer.section))
-        .filter(|buffer| index_belongs(buffer, key, &position_core, harvest))
+        .filter(|buffer| index_belongs(buffer, key, &position_core, position_section, harvest))
         .filter(|buffer| position.is_none_or(|own| same_variant(own, buffer)))
         .cloned()
         .collect();
@@ -1380,8 +1380,27 @@ fn select_index_plan(
         // Nothing is named after this component, yet the mod binds index buffers
         // that 3DMigoto draws with this vertex buffer — a body VB beside pieces
         // named after themselves (`SunbringerUpperIB`, `SunbringerLowerIB`,
-        // `…HeadEarsIB`). Take every bound index buffer, each as its own part, so
-        // such a mod renders instead of reporting an empty mesh.
+        // `…HeadEarsIB`). Take the index buffers this very position is drawn
+        // with, so such a mod renders instead of reporting an empty mesh. An
+        // index buffer another position owns stays there: a body VB must not
+        // swallow the horns' IB just because its own name does not match.
+        candidates = buffers
+            .iter()
+            .filter(|buffer| buffer.is_index())
+            .filter(|buffer| !harvest.hides(&buffer.section))
+            .filter(|buffer| !harvest.has_index_bindings() || harvest.binds_index(&buffer.section))
+            .filter(|buffer| {
+                harvest
+                    .position_for_index(&buffer.section)
+                    .is_none_or(|bound| harvest.is_position_alias(bound, position_section))
+            })
+            .cloned()
+            .collect();
+    }
+
+    if candidates.is_empty() {
+        // Fail open: a mod whose draws bind no position at all still renders,
+        // as it did before the ownership check existed.
         candidates = buffers
             .iter()
             .filter(|buffer| buffer.is_index())
@@ -1405,7 +1424,15 @@ fn select_index_plan(
     };
     if candidates.iter().any(self_named) {
         candidates.retain(|buffer| {
-            self_named(buffer) || resources::component_core(&buffer.part_key()).is_empty()
+            self_named(buffer)
+                || resources::component_core(&buffer.part_key()).is_empty()
+                // A slice drawn with this very position is part of it however
+                // its file is named: one merged vertex buffer can carry a head,
+                // a body and their accessories under separate index buffers
+                // (`Sunbringer Lindverne Bunny`).
+                || harvest
+                    .position_for_index(&buffer.section)
+                    .is_some_and(|bound| harvest.is_position_alias(bound, position_section))
         });
     }
 
@@ -1423,10 +1450,12 @@ fn select_index_plan(
             .map(resources::component_core)
             .filter(|role| !role.is_empty())
             .unwrap_or_else(|| resources::component_core(&candidate.section));
-        if chosen
-            .iter()
-            .any(|(own_first, own_role, _)| *own_first == first && *own_role == role)
-        {
+        let ranges = harvest.draws_for(&candidate.section);
+        if chosen.iter().any(|(own_first, own_role, own)| {
+            *own_first == first
+                && *own_role == role
+                && same_draw_ranges(harvest.draws_for(&own.section), ranges)
+        }) {
             continue;
         }
         chosen.push((first, role, candidate));
@@ -1453,8 +1482,20 @@ fn select_index_plan(
         .collect()
 }
 
-fn index_belongs(index: &IniResource, key: &str, position_core: &str, harvest: &Harvest) -> bool {
+fn index_belongs(
+    index: &IniResource,
+    key: &str,
+    position_core: &str,
+    position_section: &str,
+    harvest: &Harvest,
+) -> bool {
     if let Some(mapped) = harvest.position_for_index(&index.section) {
+        // The draw binds what the mod's compute shader filled; the geometry is
+        // the file the shader read, which is this position.
+        if harvest.is_position_alias(mapped, position_section) {
+            return true;
+        }
+
         let mapped_core = resources::component_core(mapped);
         // A mapped alias (`ResourceOutfitVB` → `outfit`) need not spell the
         // full component name; fall through to the IB's own name before
@@ -1479,6 +1520,25 @@ fn index_belongs(index: &IniResource, key: &str, position_core: &str, harvest: &
         &resources::component_core(&index_key),
         &resources::component_core(key),
     )
+}
+
+/// True when two index buffers submit the same draws, which makes them
+/// alternative resolutions of one slice (the game picks one). Two buffers of a
+/// section that draws them in sequence submit different ranges and both belong.
+fn same_draw_ranges(a: Option<&[variants::DrawRange]>, b: Option<&[variants::DrawRange]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let mut left: Vec<(u32, u32)> = a.iter().map(|range| (range.start, range.count)).collect();
+            let mut right: Vec<(u32, u32)> = b.iter().map(|range| (range.start, range.count)).collect();
+            left.sort_unstable();
+            left.dedup();
+            right.sort_unstable();
+            right.dedup();
+            left == right
+        }
+        _ => false,
+    }
 }
 
 fn index_rank(
@@ -3262,7 +3322,6 @@ drawindexed = 3, 0, 0
         assert!(!user.contains("disabled_disablemod"), "{user}");
     }
 
-    #[test]
     /// Maintenance sweep over an installed library:
     /// `ZZMM_SWEEP_DIR=<Mods folder> cargo test --lib sweep_installed_mods -- --ignored --nocapture`
     #[test]
@@ -4030,13 +4089,19 @@ mod texture_tests {
         assert_eq!(toggled.toggles[0].value, "1");
     }
 
-    /// `Sunbringer Lindverne Bunny`'s shape: the body is drawn from a buffer the
-    /// mod's own compute shader filled, so the position the draw binds
-    /// (`ResourceLindBunnyPosed`) has no file — the geometry lives in the file
-    /// the shader reads (`ResourceLindBunnyPosLind`). The preview used to report
-    /// no part at all, and then only the sibling that happened to fuzzy-match.
+    /// `Sunbringer Lindverne Bunny`'s shape, all three traps at once:
+    ///
+    /// * the body position is a buffer the mod's own compute shader fills
+    ///   (`[ResourceBodyPosed]`, no file, written from `BodyPos_Lind.buf`), so
+    ///   the draw binds something that cannot be decoded while its source can;
+    /// * one section draws the head slice and then the body, binding two index
+    ///   buffers in sequence under the same `match_first_index` — consecutive
+    ///   slices, not alternatives of one draw;
+    /// * the horns have their own position and index buffer, which the body's
+    ///   fallback used to swallow and then draw against the wrong vertices (the
+    ///   spikes the preview showed).
     #[test]
-    fn renders_a_body_drawn_from_a_compute_filled_buffer() {
+    fn renders_a_compute_filled_body_with_the_index_buffers_it_draws() {
         let mods = std::env::temp_dir().join(format!(
             "zzmm-compute-preview-{}",
             std::process::id()
@@ -4055,7 +4120,10 @@ mod texture_tests {
         let root = mods.join("ComputePosed");
         fs::create_dir_all(&root).expect("compute dir");
         fs::write(root.join("BodyPos_Lind.buf"), vertices(6)).expect("pos vb");
-        fs::write(root.join("BodyIB.buf"), indices(&[0, 1, 2])).expect("body ib");
+        fs::write(root.join("BodyIB.buf"), indices(&[0, 1, 2, 3, 4, 5])).expect("body ib");
+        fs::write(root.join("HeadEarsIB.buf"), indices(&[0, 1, 2])).expect("head ib");
+        fs::write(root.join("HornsPos.buf"), vertices(3)).expect("horns vb");
+        fs::write(root.join("HornsIB.buf"), indices(&[0, 1, 2])).expect("horns ib");
         fs::write(
             root.join("body.ini"),
             "[TextureOverrideBodyPosition]\r\n\
@@ -4071,7 +4139,16 @@ mod texture_tests {
              [TextureOverrideBodyA]\r\n\
              hash = c0975bbf\r\n\
              vb0 = ResourceBodyPosed\r\n\
+             ib = ResourceHeadEarsIB\r\n\
+             drawindexed = 3, 0, 0\r\n\
              ib = ResourceBodyIB\r\n\
+             drawindexed = 3, 0, 0\r\n\
+             drawindexed = 3, 3, 0\r\n\
+             \r\n\
+             [TextureOverrideHorns]\r\n\
+             hash = 41a44a7a\r\n\
+             vb0 = ResourceHornsPos\r\n\
+             ib = ResourceHornsIB\r\n\
              drawindexed = 3, 0, 0\r\n\
              \r\n\
              [ResourceBodyPosed]\r\n\
@@ -4087,13 +4164,44 @@ mod texture_tests {
              [ResourceBodyIB]\r\n\
              type = Buffer\r\n\
              format = DXGI_FORMAT_R16_UINT\r\n\
-             filename = BodyIB.buf\r\n",
+             filename = BodyIB.buf\r\n\
+             \r\n\
+             [ResourceHeadEarsIB]\r\n\
+             type = Buffer\r\n\
+             format = DXGI_FORMAT_R16_UINT\r\n\
+             filename = HeadEarsIB.buf\r\n\
+             \r\n\
+             [ResourceHornsPos]\r\n\
+             type = Buffer\r\n\
+             stride = 40\r\n\
+             filename = HornsPos.buf\r\n\
+             \r\n\
+             [ResourceHornsIB]\r\n\
+             type = Buffer\r\n\
+             format = DXGI_FORMAT_R16_UINT\r\n\
+             filename = HornsIB.buf\r\n",
         )
         .expect("compute ini");
 
         let preview = build_preview(&mods, "ComputePosed", None).expect("compute preview");
-        assert_eq!(preview.parts.len(), 1);
-        assert_eq!(preview.parts[0].triangle_count, 1);
+        let mut tris: Vec<u32> = preview
+            .parts
+            .iter()
+            .map(|part| part.triangle_count)
+            .collect();
+        tris.sort_unstable();
+        assert_eq!(preview.parts.len(), 3, "{:?}", preview.parts);
+        assert_eq!(tris, [1, 1, 2], "head slice, horns, body");
+        // The horns are drawn from their own position: the body's fallback must
+        // not claim their index buffer and pair it with the body vertices.
+        assert!(
+            preview
+                .parts
+                .iter()
+                .any(|part| part.triangle_count == 1 && part.vertex_count == 3),
+            "{:?}",
+            preview.parts
+        );
 
         let _ = fs::remove_dir_all(&mods);
     }

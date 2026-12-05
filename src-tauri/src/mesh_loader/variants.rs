@@ -133,6 +133,11 @@ pub struct Harvest {
     /// Index resources that appear on an `ib =` binding line at all. An index
     /// buffer that is only declared is never submitted.
     pub bound_indices: HashSet<String>,
+    /// Buffer a mod's own compute shader fills (`[ResourceXxxPosed]`, no file)
+    /// → the file-backed resources the shader reads it from. The draw binds the
+    /// filled buffer, but only the source can be decoded, so both name the same
+    /// geometry (`Sunbringer Lindverne Bunny`'s body).
+    pub compute_sources: BTreeMap<String, Vec<String>>,
     /// Resources explicitly cleared with `= null` (`ib = null`). The game
     /// unbinds the slot, so a draw after the clear must not inherit the
     /// previous binding.
@@ -172,6 +177,27 @@ impl Harvest {
         self.textures
             .get(&position_section.to_ascii_lowercase())
             .map(String::as_str)
+    }
+
+    /// True when a position binding name denotes `position_section`: the same
+    /// buffer, or one the mod's compute shader fills from it (a `…Posed` alias
+    /// of `…PosLind`). A draw binds the filled buffer while the geometry lives
+    /// in the file, so the two name one position.
+    pub fn is_position_alias(&self, bound: &str, position_section: &str) -> bool {
+        let bound = bound.to_ascii_lowercase();
+        let section = position_section.to_ascii_lowercase();
+        if bound == section {
+            return true;
+        }
+
+        let sources = |name: &str| {
+            self.compute_sources
+                .get(name)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        };
+        sources(&bound).iter().any(|source| source == &section)
+            || sources(&section).iter().any(|source| source == &bound)
     }
 
     pub fn texture_for_index(&self, index_resource: &str) -> Option<&str> {
@@ -290,6 +316,12 @@ impl Harvest {
         self.named_textures.extend(other.named_textures);
         self.bound_positions.extend(other.bound_positions);
         self.bound_indices.extend(other.bound_indices);
+        for (name, sources) in other.compute_sources {
+            self.compute_sources
+                .entry(name)
+                .or_default()
+                .extend(sources);
+        }
         self.cleared.extend(other.cleared);
         self.section_hashes.extend(other.section_hashes);
         self.skipped_hashes.extend(other.skipped_hashes);
@@ -742,9 +774,10 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
     // writes it (`cs-u0 = copy ResourceLindBunnyPosed`) from a file-backed input
     // (`cs-t1 = copy ResourceLindBunnyPosLind`). Only that input can be decoded,
     // so it counts as bound wherever the filled buffer does.
-    for (name, sources) in compute_written_sources(&sections) {
-        if out.bound_positions.contains(&name) {
-            out.bound_positions.extend(sources);
+    out.compute_sources = compute_written_sources(&sections);
+    for (name, sources) in &out.compute_sources {
+        if out.bound_positions.contains(name) {
+            out.bound_positions.extend(sources.iter().cloned());
         }
     }
 

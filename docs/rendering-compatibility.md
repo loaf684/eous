@@ -75,11 +75,18 @@ requires a particular folder layout, model format, or material naming scheme.
    selected by identity, decoded, and split into one render part per slice.
    Faces, vertices, UVs, and the chosen colour map are emitted per part.
    Position ranges that no index buffer references are pruned with a warning.
-   When no index buffer names the position's component, every index buffer the
-   draw binds gets its own part instead of a whole-buffer fallback: `Sunbringer
-   Race Queen` names its index buffers after the pieces it draws
-   (`SunbringerUpperIB`, `SunbringerLowerIB`, `SunbringerHeadEarsIB`) and never
-   mentions the body, which used to leave the preview with no part at all.
+   When no index buffer names the position's component, the index buffers that
+   *this* position is drawn with each get their own part instead of a
+   whole-buffer fallback: `Sunbringer Race Queen` names its index buffers after
+   the pieces it draws (`SunbringerUpperIB`, `SunbringerLowerIB`,
+   `SunbringerHeadEarsIB`) and never mentions the body, which used to leave the
+   preview with no part at all. An index buffer another position is drawn with
+   stays there — otherwise a merged body would draw the horns' indices against
+   its own vertices — and a mod whose draws bind no position at all still falls
+   back to every bound index buffer.
+   Two index buffers are alternatives of one draw only when they submit the same
+   ranges; a section that binds a head slice and then a body under the same
+   `match_first_index` draws consecutive slices, and both are kept.
 
 ## Texture resolution order
 
