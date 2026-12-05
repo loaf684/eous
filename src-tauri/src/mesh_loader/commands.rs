@@ -574,9 +574,12 @@ fn build_preview(
     // 16-file limit from rendering the same geometry twice.
     dedupe_resources_by_path(&root, &mut buffers);
 
+    // A buffer the INI binds as the vertex position counts even when its file
+    // name does not spell "position": dumps and hand-edited mods ship
+    // `LindBunnyPosed.buf` or `BodyPos.buf` beside a `vb0 =` line.
     let position_buffers: Vec<IniResource> = buffers
         .iter()
-        .filter(|buffer| buffer.is_position())
+        .filter(|buffer| buffer.is_position() || harvest.binds_as_position(&buffer.section))
         .cloned()
         .collect();
 
@@ -1114,6 +1117,7 @@ fn toggle_candidates(
             variants::key_toggle_variables(lines)
                 .into_iter()
                 .chain(variants::self_toggled_variables(lines))
+                .chain(variants::key_run_variables(lines))
         })
         .collect();
 
@@ -1371,6 +1375,21 @@ fn select_index_plan(
         .filter(|buffer| position.is_none_or(|own| same_variant(own, buffer)))
         .cloned()
         .collect();
+
+    if candidates.is_empty() {
+        // Nothing is named after this component, yet the mod binds index buffers
+        // that 3DMigoto draws with this vertex buffer — a body VB beside pieces
+        // named after themselves (`SunbringerUpperIB`, `SunbringerLowerIB`,
+        // `…HeadEarsIB`). Take every bound index buffer, each as its own part, so
+        // such a mod renders instead of reporting an empty mesh.
+        candidates = buffers
+            .iter()
+            .filter(|buffer| buffer.is_index())
+            .filter(|buffer| !harvest.hides(&buffer.section))
+            .filter(|buffer| !harvest.has_index_bindings() || harvest.binds_index(&buffer.section))
+            .cloned()
+            .collect();
+    }
 
     // An IB's own component name outranks an alias mapping from a section that
     // also draws a sibling mesh. Belle binds the legs IB beside the body VB, so
@@ -3244,6 +3263,59 @@ drawindexed = 3, 0, 0
     }
 
     #[test]
+    /// Maintenance sweep over an installed library:
+    /// `ZZMM_SWEEP_DIR=<Mods folder> cargo test --lib sweep_installed_mods -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual: needs ZZMM_SWEEP_DIR pointing at a Mods folder"]
+    fn sweep_installed_mods() {
+        let Some(root) = std::env::var_os("ZZMM_SWEEP_DIR").map(PathBuf::from) else {
+            return;
+        };
+
+        let mut folders: Vec<String> = fs::read_dir(&root)
+            .expect("read the sweep folder")
+            .flatten()
+            .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        folders.sort();
+        if let Some(only) = std::env::var_os("ZZMM_SWEEP_ONLY") {
+            let only = only.to_string_lossy().to_string();
+            folders.retain(|folder| folder == &only);
+        }
+
+        for folder in folders {
+            let started = std::time::Instant::now();
+            match build_preview(&root, &folder, None) {
+                Ok(preview) => eprintln!(
+                    "OK   {folder} | parts={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
+                    preview.parts.len(),
+                    preview.toggles.len(),
+                    started.elapsed().as_millis(),
+                    preview
+                        .parts
+                        .iter()
+                        .map(|part| part.name.clone())
+                        .take(10)
+                        .collect::<Vec<_>>(),
+                    preview
+                        .toggles
+                        .iter()
+                        .map(|toggle| toggle.name.clone())
+                        .take(8)
+                        .collect::<Vec<_>>(),
+                ),
+                Err(error) => eprintln!(
+                    "FAIL {folder} | {} | {}ms",
+                    error,
+                    started.elapsed().as_millis()
+                ),
+            }
+        }
+    }
+
+    #[test]
     fn a_commented_draw_in_a_skipped_group_contributes_no_part() {
         // S11Mod's real shape, reproduced: one 18,932-vertex position buffer cut
         // into three disjoint index buffers (0..15603 / 15604..18897 /
@@ -3956,8 +4028,152 @@ mod texture_tests {
         assert_eq!(toggled.parts[0].name, "WeaponOn");
         assert_eq!(toggled.parts[0].vertex_count, 8);
         assert_eq!(toggled.toggles[0].value, "1");
+    }
 
-        let _ = std::fs::remove_dir_all(&mods);
+    /// `Sunbringer Lindverne Bunny`'s shape: the body is drawn from a buffer the
+    /// mod's own compute shader filled, so the position the draw binds
+    /// (`ResourceLindBunnyPosed`) has no file — the geometry lives in the file
+    /// the shader reads (`ResourceLindBunnyPosLind`). The preview used to report
+    /// no part at all, and then only the sibling that happened to fuzzy-match.
+    #[test]
+    fn renders_a_body_drawn_from_a_compute_filled_buffer() {
+        let mods = std::env::temp_dir().join(format!(
+            "zzmm-compute-preview-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&mods);
+
+        let vertices = |count: usize| -> Vec<u8> { vec![0u8; count * 40] };
+        let indices = |values: &[u16]| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for value in values {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes
+        };
+
+        let root = mods.join("ComputePosed");
+        fs::create_dir_all(&root).expect("compute dir");
+        fs::write(root.join("BodyPos_Lind.buf"), vertices(6)).expect("pos vb");
+        fs::write(root.join("BodyIB.buf"), indices(&[0, 1, 2])).expect("body ib");
+        fs::write(
+            root.join("body.ini"),
+            "[TextureOverrideBodyPosition]\r\n\
+             hash = 9d012702\r\n\
+             run = CommandListCSPose\r\n\
+             \r\n\
+             [CommandListCSPose]\r\n\
+             cs-t1 = copy ResourceBodyPosLind\r\n\
+             cs-u0 = copy ResourceBodyPosed\r\n\
+             run = CustomShaderCSPose\r\n\
+             ResourceBodyPosed = copy cs-u0\r\n\
+             \r\n\
+             [TextureOverrideBodyA]\r\n\
+             hash = c0975bbf\r\n\
+             vb0 = ResourceBodyPosed\r\n\
+             ib = ResourceBodyIB\r\n\
+             drawindexed = 3, 0, 0\r\n\
+             \r\n\
+             [ResourceBodyPosed]\r\n\
+             type = Buffer\r\n\
+             stride = 40\r\n\
+             array = 6\r\n\
+             \r\n\
+             [ResourceBodyPosLind]\r\n\
+             type = Buffer\r\n\
+             stride = 40\r\n\
+             filename = BodyPos_Lind.buf\r\n\
+             \r\n\
+             [ResourceBodyIB]\r\n\
+             type = Buffer\r\n\
+             format = DXGI_FORMAT_R16_UINT\r\n\
+             filename = BodyIB.buf\r\n",
+        )
+        .expect("compute ini");
+
+        let preview = build_preview(&mods, "ComputePosed", None).expect("compute preview");
+        assert_eq!(preview.parts.len(), 1);
+        assert_eq!(preview.parts[0].triangle_count, 1);
+
+        let _ = fs::remove_dir_all(&mods);
+    }
+
+    /// `Sunbringer Race Queen`'s shape: the body vertex buffer is drawn with
+    /// index buffers named after the pieces (`SunbringerUpperIB`,
+    /// `SunbringerLowerIB` — nothing says "body", and `vb0` is bound by a
+    /// sibling override that shares the `hash`). The preview used to report no
+    /// part at all; every bound index buffer now gets its own part.
+    ///
+    /// The abbreviated-name half of the same fix (`LindBunnyPos_Lind.buf`, the
+    /// `Lindverne Bunny` shape) is pinned by `resources`' own unit test.
+    #[test]
+    fn renders_a_body_whose_index_buffers_are_named_after_its_pieces() {
+        let mods = std::env::temp_dir().join(format!(
+            "zzmm-versatile-preview-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&mods);
+
+        let vertices = |count: usize| {
+            let mut bytes = Vec::with_capacity(count * 40);
+            for index in 0..count {
+                let base = index as f32 * 0.1;
+                for value in [base, 0.0, base] {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                bytes.extend_from_slice(&[0u8; 28]);
+            }
+            bytes
+        };
+        let indices = |values: &[u16]| -> Vec<u8> {
+            values.iter().flat_map(|index| index.to_le_bytes()).collect()
+        };
+
+        let pieces = mods.join("PieceIBs");
+        fs::create_dir_all(&pieces).expect("piece dir");
+        fs::write(pieces.join("BodyPosition.buf"), vertices(6)).expect("vb");
+        fs::write(pieces.join("Upper.ib"), indices(&[0, 1, 2])).expect("upper ib");
+        fs::write(pieces.join("Lower.ib"), indices(&[3, 4, 5])).expect("lower ib");
+        fs::write(
+            pieces.join("pieces.ini"),
+            "[ResourceBodyPosition]\r\n\
+             filename = BodyPosition.buf\r\n\
+             stride = 40\r\n\
+             \r\n\
+             [ResourceUpperIB]\r\n\
+             filename = Upper.ib\r\n\
+             format = DXGI_FORMAT_R16_UINT\r\n\
+             \r\n\
+             [ResourceLowerIB]\r\n\
+             filename = Lower.ib\r\n\
+             format = DXGI_FORMAT_R16_UINT\r\n\
+             \r\n\
+             [TextureOverrideBodyBlend]\r\n\
+             hash = abc\r\n\
+             vb0 = ResourceBodyPosition\r\n\
+             \r\n\
+             [TextureOverrideBodyA]\r\n\
+             hash = abc\r\n\
+             ib = ResourceUpperIB\r\n\
+             drawindexed = 3, 0, 0\r\n\
+             ib = ResourceLowerIB\r\n\
+             drawindexed = 3, 0, 0\r\n",
+        )
+        .expect("pieces ini");
+
+        let preview = build_preview(&mods, "PieceIBs", None).expect("piece preview");
+        assert_eq!(
+            preview.parts.len(),
+            2,
+            "one part per bound index buffer: {:?}",
+            preview
+                .parts
+                .iter()
+                .map(|part| part.name.clone())
+                .collect::<Vec<_>>()
+        );
+
+        let _ = fs::remove_dir_all(&mods);
     }
 
     fn texture(section: &str, filename: &str) -> IniResource {

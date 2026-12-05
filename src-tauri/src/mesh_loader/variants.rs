@@ -211,6 +211,20 @@ impl Harvest {
         binds_like(&self.bound_positions, section)
     }
 
+    /// True when *this resource* is the one an override binds to a position
+    /// slot. `bound_positions` holds the names written on `vb0`-style lines, so
+    /// a buffer called `LindBunnyPosed` counts even though its file name never
+    /// spells "position" — which is what a rename or a `_Lind` / `_Seed` variant
+    /// suffix leaves behind.
+    pub fn binds_as_position(&self, resource_section: &str) -> bool {
+        // Exact name only: the sibling buffers of one body (its blend, texcoord
+        // and index files) share the component core, so a looser comparison
+        // would promote all of them to position candidates.
+        self.bound_positions
+            .iter()
+            .any(|bound| bound.eq_ignore_ascii_case(resource_section))
+    }
+
     /// True when an index resource, or a sibling naming the same component,
     /// appears on an `ib` binding line.
     pub fn binds_index(&self, section: &str) -> bool {
@@ -723,7 +737,85 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
         fold(&run, &mut out);
     }
 
+    // A draw can bind a buffer the mod's own compute shader fills:
+    // `[ResourceLindBunnyPosed]` has no file, and `[CommandListLindBunnyCSPose]`
+    // writes it (`cs-u0 = copy ResourceLindBunnyPosed`) from a file-backed input
+    // (`cs-t1 = copy ResourceLindBunnyPosLind`). Only that input can be decoded,
+    // so it counts as bound wherever the filled buffer does.
+    for (name, sources) in compute_written_sources(&sections) {
+        if out.bound_positions.contains(&name) {
+            out.bound_positions.extend(sources);
+        }
+    }
+
     out
+}
+
+/// Buffers a mod's own compute shader fills, mapped to the file-backed
+/// resources the shader reads them from.
+fn compute_written_sources(
+    sections: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let file_backed = |name: &str| {
+        sections
+            .get(name)
+            .map(|settings| settings.iter().any(|line| is_setting(line, "filename")))
+            .unwrap_or(false)
+    };
+
+    let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, _) in sections {
+        // Only a resource with no file of its own is filled by a shader.
+        if !name.starts_with("resource") || file_backed(name) {
+            continue;
+        }
+
+        let mut sources: Vec<String> = Vec::new();
+        for (writer, settings) in sections {
+            let allocates = settings
+                .iter()
+                .any(|line| copy_source(line).as_deref() == Some(name.as_str()));
+            if writer == name || !allocates {
+                continue;
+            }
+            sources.extend(
+                settings
+                    .iter()
+                    .filter_map(|line| copy_source(line))
+                    .filter(|source| source != name && file_backed(source)),
+            );
+        }
+
+        sources.sort();
+        sources.dedup();
+        if !sources.is_empty() {
+            aliases.insert(name.clone(), sources);
+        }
+    }
+
+    aliases
+}
+
+/// The resource a `… = copy <resource>` line reads, lower-cased.
+fn copy_source(line: &str) -> Option<String> {
+    let (_, rhs) = split_assignment(line)?;
+    let (word, rest) = split_word(rhs);
+    if !word.eq_ignore_ascii_case("copy") {
+        return None;
+    }
+
+    let token = rest.split_whitespace().next()?.to_ascii_lowercase();
+    if token.is_empty() || token == "null" {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+/// True when the line is the setting `name` (`filename = …`).
+fn is_setting(line: &str, name: &str) -> bool {
+    let (word, _) = split_word(line);
+    word.eq_ignore_ascii_case(name)
 }
 
 #[derive(Debug, Default)]
@@ -1884,6 +1976,75 @@ pub fn self_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
     names
 }
 
+/// Variables the user's own keys flip: every `[Key*]` section, plus every
+/// command list those keys `run` (transitively), anywhere they assign a
+/// `$variable`.
+///
+/// A mod can flip a value in two shapes — `$x = 0, 1` written in the key, or a
+/// literal a command list the key runs writes (`[KeySwap] run =
+/// CommandListCycle` → `$sleeve = 1`) — and the preview must offer the control
+/// either way. A flag the mod derives from game state is written by `[Present]`
+/// or by a command list no key reaches, so it stays out of the controls.
+pub fn key_run_variables(lines: &[IniLine]) -> BTreeSet<String> {
+    let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for section in parser::sections(lines) {
+        let lower = section.name.to_ascii_lowercase();
+        let settings: Vec<String> = (section.header + 1..section.end)
+            .map(|index| strip_comment(&lines[index].text).to_string())
+            .filter(|text| !text.is_empty())
+            .collect();
+        sections.entry(lower).or_default().extend(settings);
+    }
+
+    let mut pending: Vec<String> = sections
+        .keys()
+        .filter(|name| name.starts_with("key"))
+        .cloned()
+        .collect();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut names: BTreeSet<String> = BTreeSet::new();
+
+    while let Some(section) = pending.pop() {
+        if !visited.insert(section.clone()) {
+            continue;
+        }
+        let Some(settings) = sections.get(&section) else {
+            continue;
+        };
+
+        for text in settings {
+            let (word, rest) = split_word(text);
+            if word.eq_ignore_ascii_case("run") {
+                let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+                if let Some(target) = command_list_name(rest) {
+                    pending.push(target.to_ascii_lowercase());
+                }
+                continue;
+            }
+
+            let Some((lhs, rhs)) = split_assignment(text) else {
+                continue;
+            };
+            // Only a write with a value flips anything; `$x` alone just reads.
+            if rhs.trim().is_empty() || !lhs.contains('$') {
+                continue;
+            }
+
+            let variable = lhs
+                .rsplit('$')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if !variable.is_empty() {
+                names.insert(variable);
+            }
+        }
+    }
+
+    names
+}
+
 /// True when `expression` reads `$name` as a whole variable rather than as the
 /// prefix of a longer one (`$page` must not match `$pagecount`).
 fn reads_variable(expression: &str, name: &str) -> bool {
@@ -2096,6 +2257,104 @@ pub fn harvest_signature(harvest: &Harvest) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A buffer the mod's compute shader fills has no file: the geometry the
+    /// preview decodes is the file the shader reads (`Sunbringer Lindverne
+    /// Bunny`, whose body is drawn from a `…Posed` copy of `…PosLind`).
+    #[test]
+    fn a_compute_filled_buffer_binds_the_file_it_copies_from() {
+        let lines = parser::split_lines(
+            "[TextureOverrideBodyPosition]\r\n\
+             hash = 9d012702\r\n\
+             run = CommandListCSPose\r\n\
+             \r\n\
+             [CommandListCSPose]\r\n\
+             cs-t1 = copy ResourceBodyPosLind\r\n\
+             cs-u0 = copy ResourceBodyPosed\r\n\
+             run = CustomShaderCSPose\r\n\
+             ResourceBodyPosed = copy cs-u0\r\n\
+             cs-t1 = null\r\n\
+             \r\n\
+             [TextureOverrideBodyA]\r\n\
+             hash = c0975bbf\r\n\
+             vb0 = ResourceBodyPosed\r\n\
+             vb1 = ResourceBodyTexcoord\r\n\
+             ib = ResourceBodyIB\r\n\
+             drawindexed = 3, 0, 0\r\n\
+             \r\n\
+             [ResourceBodyPosed]\r\n\
+             type = Buffer\r\n\
+             stride = 40\r\n\
+             array = 8\r\n\
+             \r\n\
+             [ResourceBodyPosLind]\r\n\
+             type = Buffer\r\n\
+             stride = 40\r\n\
+             filename = Buffer/BodyPos_Lind.buf\r\n\
+             \r\n\
+             [ResourceBodyTexcoord]\r\n\
+             type = Buffer\r\n\
+             stride = 20\r\n\
+             filename = Buffer/BodyTexcoord.buf\r\n\
+             \r\n\
+             [ResourceBodyIB]\r\n\
+             type = Buffer\r\n\
+             format = DXGI_FORMAT_R32_UINT\r\n\
+             filename = Buffer/BodyIB.buf\r\n",
+        );
+
+        let harvest = harvest(&lines, &state(&[]));
+        assert!(harvest.bound_positions.contains("resourcebodyposed"));
+        assert!(
+            harvest.bound_positions.contains("resourcebodyposlind"),
+            "{:?}",
+            harvest.bound_positions
+        );
+        // The shader's other inputs are not positions, and the copy slot itself
+        // is not a resource.
+        assert!(!harvest.bound_positions.contains("cs-u0"));
+    }
+
+    /// The user's keys flip a value either directly (`$x = 0, 1`) or through a
+    /// command list they run, and both count. A value only `[Present]` or a
+    /// command list no key reaches writes is game state, not a control.
+    #[test]
+    fn keys_and_the_command_lists_they_run_declare_the_controls() {
+        let lines = parser::split_lines(
+            "[Constants]\r\n\
+             global persist $dress = 0\r\n\
+             global persist $bear = 0\r\n\
+             \r\n\
+             [KeyDress]\r\n\
+             key = VK_1\r\n\
+             type = cycle\r\n\
+             $dress = 0, 1\r\n\
+             run = CommandListCycle\r\n\
+             \r\n\
+             [CommandListCycle]\r\n\
+             $sleeve = 1\r\n\
+             $dress = 0\r\n\
+             run = CommandListNested\r\n\
+             \r\n\
+             [CommandListNested]\r\n\
+             $collar = 1\r\n\
+             \r\n\
+             [CommandListSetBear]\r\n\
+             $bear = 1\r\n\
+             \r\n\
+             [Present]\r\n\
+             post $mc_visible = 0\r\n",
+        );
+
+        let names = key_run_variables(&lines);
+        assert!(names.contains("dress"), "{names:?}");
+        // A command list the key runs, and one *that* list runs, both count.
+        assert!(names.contains("sleeve"), "{names:?}");
+        assert!(names.contains("collar"), "{names:?}");
+        // No key reaches these: a game-state flag and the menu's own state.
+        assert!(!names.contains("bear"), "{names:?}");
+        assert!(!names.contains("mc_visible"), "{names:?}");
+    }
 
     #[test]
     fn refuses_a_condition_nested_past_the_depth_bound() {

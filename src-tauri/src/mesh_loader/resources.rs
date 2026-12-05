@@ -56,9 +56,30 @@ impl IniResource {
             || stem.ends_with("indices")
     }
 
+    /// True when the file name reads as a position buffer. Dumps and hand-edited
+    /// mods spell it `…Position` / `…Vertex`, or abbreviate to `LindBunnyPos_Lind`,
+    /// `BodyPos2`. A word that merely contains the letters (`purpose`) is not one.
     pub fn is_position(&self) -> bool {
         let stem = self.lower_stem();
-        stem.contains("position") || stem.contains("vertex")
+        if stem.contains("position") || stem.contains("vertex") {
+            return true;
+        }
+
+        let bytes = stem.as_bytes();
+        let mut from = 0;
+        while let Some(at) = stem[from..].find("pos") {
+            let index = from + at;
+            let next = bytes.get(index + 3).copied();
+            if next.is_none()
+                || matches!(next, Some(b'_') | Some(b'-') | Some(b'.'))
+                || next.is_some_and(|byte| byte.is_ascii_digit())
+            {
+                return true;
+            }
+            from = index + 3;
+        }
+
+        false
     }
 
     pub fn is_texcoord(&self) -> bool {
@@ -74,6 +95,10 @@ impl IniResource {
 
         for marker in [
             "position",
+            // `LindBunnyPos_Lind` / `LindBunnyPos_Seed` are two variants of one
+            // body: sharing a key keeps them from being drawn on top of each
+            // other, and lets their texcoord/index siblings match.
+            "pos",
             "texcoord",
             "texcoords",
             "blend",
@@ -320,6 +345,24 @@ mod tests {
         assert!(resource("Component1IB.buf", None).is_index());
         assert!(resource("ib.buf", Some("DXGI_FORMAT_R16_UINT")).is_index());
         assert!(!resource("Component1Position.buf", None).is_index());
+    }
+
+    /// Exporters abbreviate: `LindBunnyPos_Lind.buf` and
+    /// `SunbringerHornsPos.buf` are position buffers even though the word
+    /// "position" never appears (`Lindverne Bunny`, `Sunbringer Race Queen`,
+    /// which the preview used to report no part for).
+    #[test]
+    fn recognises_abbreviated_position_buffer_names() {
+        assert!(resource("BodyPosition.buf", None).is_position());
+        assert!(resource("MeshVertex.buf", None).is_position());
+        assert!(resource("LindBunnyPos_Lind.buf", None).is_position());
+        assert!(resource("SunbringerHornsPos.buf", None).is_position());
+        assert!(resource("BodyPos2.buf", None).is_position());
+        // A word that merely carries the letters is not one.
+        assert!(!resource("purpose.buf", None).is_position());
+        assert!(!resource("compose.buf", None).is_position());
+        assert!(!resource("BodyBlend.buf", None).is_position());
+        assert!(!resource("Component1Texcoord.buf", None).is_position());
     }
 
     #[test]

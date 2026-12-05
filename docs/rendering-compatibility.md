@@ -13,7 +13,12 @@ requires a particular folder layout, model format, or material naming scheme.
 2. **Index resources.** Each `[Resource...]` is classified as a position buffer,
    another vertex buffer, an index buffer, or a texture (`resources.rs`).
    Name-based suffixes (`Position`, `Texcoord`, `IB`) are hints only; the INI
-   `stride`/`format` remain authoritative for decoding.
+   `stride`/`format` remain authoritative for decoding. The hint also covers an
+   abbreviation: a stem ending in `Pos` or carrying `Pos<digit>`
+   (`LindBunnyPos_Lind.buf`, `SunbringerHornsPos.buf`) is a position buffer,
+   which is how these exporters write one (`Lindverne Bunny`, `Sunbringer Race
+   Queen`), while a word that merely contains the letters (`purpose.buf`,
+   `compose.buf`) is not.
 3. **Harvest draws (`variants.rs`).** The INI is replayed against the saved
    `d3dx_user.ini` state:
    - `[Present]` is replayed first. Menu-driven mods derive the draw toggles
@@ -50,6 +55,18 @@ requires a particular folder layout, model format, or material naming scheme.
      take leaves the original draw in place.
    - Toggle branches apply the saved user values first, then `draw_type`/`active`
      system defaults. Only drawn variants are kept.
+   - A variable a `[Key*]` section — or any command list that key `run`s, however
+     deep — assigns counts as a control, so a mod that flips an outfit piece from
+     a cycle list (`[KeySwap] run = CommandListCycle`, `$sleeve = 1`) offers the
+     same toggle as one that writes `$x = 0, 1` in the key itself (`Robin Mod
+     Toggle GUI`). A flag only `[Present]` or a command list no key reaches
+     writes is game state and stays out of the controls.
+   - A draw can bind a buffer the mod's own compute shader filled: `[Resource
+     LindBunnyPosed]` has no file, and a command list writes it
+     (`cs-u0 = copy ResourceLindBunnyPosed`) from a file-backed input
+     (`cs-t1 = copy ResourceLindBunnyPosLind`). Only that input can be decoded,
+     so it counts as bound with the filled buffer and the part it draws is never
+     pruned as an orphan.
 4. **Scan the folder (`resources::scan_folder`).** Shader-dump mods keep `.buf`,
    `.ib`, and `.dds` files without declaring every one in an INI. The scan adds
    missing textures and is the fallback buffer source when no INI describes any.
@@ -58,6 +75,11 @@ requires a particular folder layout, model format, or material naming scheme.
    selected by identity, decoded, and split into one render part per slice.
    Faces, vertices, UVs, and the chosen colour map are emitted per part.
    Position ranges that no index buffer references are pruned with a warning.
+   When no index buffer names the position's component, every index buffer the
+   draw binds gets its own part instead of a whole-buffer fallback: `Sunbringer
+   Race Queen` names its index buffers after the pieces it draws
+   (`SunbringerUpperIB`, `SunbringerLowerIB`, `SunbringerHeadEarsIB`) and never
+   mentions the body, which used to leave the preview with no part at all.
 
 ## Texture resolution order
 
