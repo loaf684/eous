@@ -590,6 +590,11 @@ fn build_preview(
     }
 
     let mut parts = Vec::new();
+    // Per part, the vertex buffer it was drawn with and the median triangle size
+    // of its own indices: two parts of one buffer describe the same mesh, so a
+    // part whose triangles are an order of magnitude larger is a mismatched
+    // index/vertex pairing, not geometry.
+    let mut part_scales: Vec<(String, Option<f32>)> = Vec::new();
     let mut hidden_parts = 0usize;
     let mut orphan_parts = 0usize;
     let mut culled_tris = 0usize;
@@ -668,6 +673,42 @@ fn build_preview(
         }
     }
 
+    // Index buffers a dump binds in a section that carries no `vb0` (the section
+    // only skips the game's draw and runs command lists) have no INI pairing at
+    // all. Read each buffer's real size once and pair it with the smallest
+    // position that can hold its highest index; the same numbers reveal a buffer
+    // that draws the game's captured mesh, whose ranges reach past the file.
+    let mut index_metrics: HashMap<String, IndexMetrics> = HashMap::new();
+    for buffer in buffers.iter().filter(|buffer| buffer.is_index()) {
+        if let Some(metric) = read_index_metrics(&root, buffer) {
+            index_metrics.insert(buffer.section.to_ascii_lowercase(), metric);
+        }
+    }
+
+    let position_vertices = |resource: &IniResource| -> Option<usize> {
+        let stride = resource.stride.filter(|stride| *stride > 0)? as usize;
+        let path = resolve_file(&root, resource)?;
+        let bytes = std::fs::metadata(path).ok()?.len() as usize;
+        Some(bytes / stride)
+    };
+
+    let mut tight_fit: HashMap<String, String> = HashMap::new();
+    for (section, metric) in &index_metrics {
+        if harvest.position_for_index(section).is_some() {
+            continue;
+        }
+        let owner = positions
+            .iter()
+            .filter_map(|position| {
+                position_vertices(position).map(|count| (position.section.clone(), count))
+            })
+            .filter(|(_, count)| *count > metric.max_index as usize)
+            .min_by_key(|(_, count)| *count);
+        if let Some((owner, _)) = owner {
+            tight_fit.insert(section.clone(), owner);
+        }
+    }
+
     for position in positions.iter().take(MAX_PARTS) {
         let key = position.part_key();
         let label = part_label(position);
@@ -732,7 +773,16 @@ fn build_preview(
         // share a `match_first_index` are alternative resolutions of the same
         // slice; distinct values are consecutive slices (lower body, upper
         // body, accessories) and every active slice belongs in the preview.
-        let plans = select_index_plan(&root, &buffers, &key, &position.section, &harvest);
+        let plans = select_index_plan(
+            &root,
+            &buffers,
+            &key,
+            &position.section,
+            vertex_count,
+            &harvest,
+            &index_metrics,
+            &tight_fit,
+        );
         let mut pieces: Vec<RenderPiece> = Vec::new();
 
         if plans.is_empty() {
@@ -987,6 +1037,9 @@ fn build_preview(
             // (Modding Studio's recolour pass) travelled with the draw ranges it
             // was resolved from, so two ranges that share an atlas and a
             // transform are already one part.
+            let scale = median_triangle_edge(&vertices, &indices);
+            part_scales.push((position.section.to_ascii_lowercase(), scale));
+
             parts.push(MeshPart {
                 name: piece.label,
                 vertex_count: vertex_count as u32,
@@ -1024,6 +1077,68 @@ fn build_preview(
         *count += 1;
         if *count > 1 {
             part.name = format!("{} #{}", part.name, *count);
+        }
+    }
+
+    // A dump can ship the game's captured index buffer and draw it with its own
+    // vertex buffer: the indices pair unrelated vertices and the part renders as
+    // spikes across the model. Its triangles are far larger than the ones the
+    // buffer's real parts are made of, so it is dropped with a warning rather
+    // than drawn.
+    if parts.len() > 1 {
+        let mut owners: Vec<String> = part_scales
+            .iter()
+            .map(|(owner, _)| owner.clone())
+            .collect();
+        owners.sort();
+        owners.dedup();
+
+        let mut keep = vec![true; parts.len()];
+        let mut dropped = 0usize;
+        for owner in owners {
+            let group: Vec<usize> = part_scales
+                .iter()
+                .enumerate()
+                .filter(|(_, (part_owner, scale))| part_owner == &owner && scale.is_some())
+                .map(|(index, _)| index)
+                .collect();
+            if group.len() < 2 {
+                continue;
+            }
+
+            // The middle triangle scale of the group is the mesh's own; a part
+            // six times larger than that does not belong to the buffer. The
+            // median (not the smallest) keeps one already-suspect part from
+            // lowering the bar for the whole group.
+            let mut medians: Vec<f32> = group
+                .iter()
+                .filter_map(|index| part_scales[*index].1)
+                .collect();
+            medians.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let reference = medians[medians.len() / 2];
+            for index in group {
+                if part_scales[index]
+                    .1
+                    .is_some_and(|scale| scale > reference * 6.0)
+                {
+                    keep[index] = false;
+                    dropped += 1;
+                }
+            }
+        }
+
+        if dropped > 0 {
+            let mut retained = Vec::with_capacity(parts.len() - dropped);
+            for (index, part) in parts.into_iter().enumerate() {
+                if keep[index] {
+                    retained.push(part);
+                }
+            }
+            parts = retained;
+            part_scales.clear();
+            warnings.push(format!(
+                "{dropped} part(s) dropped: their index buffers pair vertices that are far apart, so they are not this mesh."
+            ));
         }
     }
 
@@ -1350,6 +1465,156 @@ struct IndexPlan {
     ranges: Option<Vec<variants::DrawRange>>,
 }
 
+/// Size and highest index of one index buffer, read once per preview. A dump
+/// binds its index buffers in sections that carry no `vb0` at all (the section
+/// only skips the game's draw and runs command lists), so the data is the only
+/// evidence of which mesh a buffer draws.
+#[derive(Debug, Clone, Copy)]
+struct IndexMetrics {
+    /// How many indices the file holds.
+    entries: u32,
+    /// The highest index in it: the position must have more vertices than this.
+    max_index: u32,
+}
+
+/// Read an index buffer's size and highest index. `None` when the file is
+/// missing or unreadable, or when the INI does not declare the width — callers
+/// then fail open rather than guess.
+fn read_index_metrics(root: &Path, buffer: &IniResource) -> Option<IndexMetrics> {
+    let layout = decode::IndexLayout::from_format(buffer.format.as_deref())?;
+    let path = resolve_file(root, buffer)?;
+    let bytes = read_limited(&path).ok()?;
+
+    let mut entries = 0u32;
+    let mut max_index = 0u32;
+    match layout {
+        decode::IndexLayout::U16 => {
+            for chunk in bytes.chunks_exact(2) {
+                let value = u16::from_le_bytes([chunk[0], chunk[1]]) as u32;
+                entries += 1;
+                max_index = max_index.max(value);
+            }
+        }
+        decode::IndexLayout::U32 => {
+            for chunk in bytes.chunks_exact(4) {
+                let value = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                entries += 1;
+                max_index = max_index.max(value);
+            }
+        }
+    }
+
+    (entries > 0).then_some(IndexMetrics { entries, max_index })
+}
+
+/// Median length of each triangle's longest edge in a part, sampled over at most
+/// [`EDGE_SAMPLE`] triangles.
+fn median_triangle_edge(vertices: &[[f32; 3]], indices: &[u32]) -> Option<f32> {
+    const EDGE_SAMPLE: usize = 20_000;
+
+    let triangles = indices.len() / 3;
+    if triangles == 0 || vertices.is_empty() {
+        return None;
+    }
+
+    let step = (triangles / EDGE_SAMPLE).max(1);
+    let mut edges: Vec<f32> = Vec::with_capacity(triangles / step + 1);
+    for (index, triangle) in indices.chunks_exact(3).enumerate() {
+        if index % step != 0 {
+            continue;
+        }
+        let Some(a) = triangle.first().and_then(|vertex| vertices.get(*vertex as usize)) else {
+            continue;
+        };
+        let Some(b) = triangle.get(1).and_then(|vertex| vertices.get(*vertex as usize)) else {
+            continue;
+        };
+        let Some(c) = triangle.get(2).and_then(|vertex| vertices.get(*vertex as usize)) else {
+            continue;
+        };
+
+        let longest = vertex_distance(a, b)
+            .max(vertex_distance(b, c))
+            .max(vertex_distance(c, a));
+        if longest.is_finite() {
+            edges.push(longest);
+        }
+    }
+
+    if edges.is_empty() {
+        return None;
+    }
+
+    edges.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Some(edges[edges.len() / 2])
+}
+
+fn vertex_distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// True when this index buffer may be drawn with this position: its highest
+/// index has to fit the vertex buffer, and a buffer the INI never pairs with a
+/// position belongs to the smallest position that can hold it. A buffer whose
+/// active draws reach past the file is the game's captured mesh, not the file
+/// shipped here, so it is left out.
+fn index_fits_position(
+    buffer: &IniResource,
+    position_section: &str,
+    position_vertices: usize,
+    harvest: &Harvest,
+    metrics: &HashMap<String, IndexMetrics>,
+    tight_fit: &HashMap<String, String>,
+) -> bool {
+    let lower = buffer.section.to_ascii_lowercase();
+    let Some(metric) = metrics.get(&lower) else {
+        return true;
+    };
+    if metric.max_index as usize >= position_vertices {
+        return false;
+    }
+
+    // The INI paired it itself (a draw binds this position and this buffer).
+    if harvest.position_for_index(&buffer.section).is_some() {
+        return true;
+    }
+
+    // A buffer whose own name matches this position draws this mesh whatever its
+    // size suggests: `gourd3AIB` holds 24 vertices, which the smaller `gourd1`
+    // would fit exactly, and its name is the only thing that says otherwise.
+    let index_core = resources::component_core(&buffer.part_key());
+    let position_core = resources::component_core(position_section);
+    if !index_core.is_empty()
+        && !position_core.is_empty()
+        && resources::cores_match(&index_core, &position_core)
+    {
+        return true;
+    }
+
+    // A draw that *begins* past the end of the file is drawing some other
+    // buffer: a dump re-draws the game's captured mesh through command lists
+    // that name the captured index buffer, not the one shipped here. A draw
+    // that only asks for more indices than the file holds is the same mesh
+    // (S11 asks for 70221 of a 69273-index buffer) and stays.
+    if let Some(ranges) = harvest.draws_for(&buffer.section) {
+        if ranges
+            .iter()
+            .any(|range| range.start as u64 > metric.entries as u64)
+        {
+            return false;
+        }
+    }
+
+    tight_fit
+        .get(&lower)
+        .is_some_and(|owner| owner.eq_ignore_ascii_case(position_section))
+}
+
+
+
 /// Index buffers that belong to one position. Consecutive slices of a split
 /// mesh have different `match_first_index` values and are all kept; buffers
 /// with the same value are alternative resolutions of one draw, so only the
@@ -1359,12 +1624,25 @@ fn select_index_plan(
     buffers: &[IniResource],
     key: &str,
     position_section: &str,
+    position_vertices: usize,
     harvest: &Harvest,
+    metrics: &HashMap<String, IndexMetrics>,
+    tight_fit: &HashMap<String, String>,
 ) -> Vec<IndexPlan> {
     let position = buffers
         .iter()
         .find(|buffer| buffer.section.eq_ignore_ascii_case(position_section));
     let position_core = resources::component_core(position_section);
+    let fits = |buffer: &IniResource| {
+        index_fits_position(
+            buffer,
+            position_section,
+            position_vertices,
+            harvest,
+            metrics,
+            tight_fit,
+        )
+    };
 
     let mut candidates: Vec<IniResource> = buffers
         .iter()
@@ -1373,6 +1651,7 @@ fn select_index_plan(
         .filter(|buffer| !harvest.has_index_bindings() || harvest.binds_index(&buffer.section))
         .filter(|buffer| index_belongs(buffer, key, &position_core, position_section, harvest))
         .filter(|buffer| position.is_none_or(|own| same_variant(own, buffer)))
+        .filter(|buffer| fits(buffer))
         .cloned()
         .collect();
 
@@ -1394,18 +1673,22 @@ fn select_index_plan(
                     .position_for_index(&buffer.section)
                     .is_none_or(|bound| harvest.is_position_alias(bound, position_section))
             })
+            .filter(|buffer| fits(buffer))
             .cloned()
             .collect();
     }
 
     if candidates.is_empty() {
         // Fail open: a mod whose draws bind no position at all still renders,
-        // as it did before the ownership check existed.
+        // as it did before the ownership check existed — but a buffer whose
+        // indices cannot fit this vertex buffer is still left out, or the part
+        // draws garbage.
         candidates = buffers
             .iter()
             .filter(|buffer| buffer.is_index())
             .filter(|buffer| !harvest.hides(&buffer.section))
             .filter(|buffer| !harvest.has_index_bindings() || harvest.binds_index(&buffer.section))
+            .filter(|buffer| fits(buffer))
             .cloned()
             .collect();
     }
@@ -3355,8 +3638,8 @@ drawindexed = 3, 0, 0
                     preview
                         .parts
                         .iter()
-                        .map(|part| part.name.clone())
-                        .take(10)
+                        .map(|part| format!("{} v{} t{}", part.name, part.vertex_count, part.triangle_count))
+                        .take(8)
                         .collect::<Vec<_>>(),
                     preview
                         .toggles
@@ -4504,7 +4787,10 @@ mod texture_tests {
             &buffers,
             "bellelegs",
             "ResourceBellelegsPosition",
+            0,
             &harvest,
+            &HashMap::new(),
+            &HashMap::new(),
         );
 
         assert_eq!(plans.len(), 1);
@@ -5070,7 +5356,10 @@ mod resource_path_tests {
             &buffers,
             "body",
             "ResourceBodyPosition",
+            0,
             &Harvest::default(),
+            &HashMap::new(),
+            &HashMap::new(),
         );
 
         assert_eq!(plans.len(), 1, "{:?}", plans.len());

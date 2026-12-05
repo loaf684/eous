@@ -387,7 +387,10 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   when the ID is missing) against the newest GameBanana file. Updating installs
   the new file as a new folder and **disables** the old one instead of deleting
   it, so nothing is lost; the new folder lands disabled too, so nothing loads
-  until the user enables it.
+  until the user enables it. A file with the *same version* is the release the
+  user already has — an author re-upload or a second file of one release is not
+  offered as an update — and a file whose ID precedes the installed one is not
+  newer, so a mod that was just installed is never reported as its own update.
 
 #### Character categories
 

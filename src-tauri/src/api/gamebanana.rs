@@ -576,15 +576,37 @@ fn has_update(
     latest_file_id: Option<u64>,
     latest_version: Option<&str>,
 ) -> bool {
+    let installed_version = installed
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|version| !version.is_empty());
+    let latest_version = latest_version
+        .map(str::trim)
+        .filter(|version| !version.is_empty());
+
     if let (Some(installed_id), Some(latest_id)) = (installed.game_banana_file_id, latest_file_id) {
-        return installed_id != latest_id;
+        if installed_id == latest_id {
+            return false;
+        }
+
+        // The same version published as a different file is the release the
+        // user already has (an author re-upload, a second file of one release):
+        // asking them to install `3.0` over `3.0` is noise.
+        if let (Some(installed), Some(latest)) = (installed_version, latest_version) {
+            if installed.eq_ignore_ascii_case(latest) {
+                return false;
+            }
+        }
+
+        // GameBanana file ids increase with time, so a file listed before the
+        // installed one is not newer than what is on disk.
+        return latest_id > installed_id;
     }
 
     // Older metadata may only carry a version string.
-    match (installed.version.as_deref(), latest_version) {
-        (Some(installed), Some(latest)) => {
-            !installed.trim().is_empty() && !installed.trim().eq_ignore_ascii_case(latest.trim())
-        }
+    match (installed_version, latest_version) {
+        (Some(installed), Some(latest)) => !installed.eq_ignore_ascii_case(latest),
         _ => false,
     }
 }
@@ -743,5 +765,54 @@ mod tests {
         assert!(index_url(None, 1, Sort::MostDownloaded).contains("_sSort=Generic_MostDownloaded"));
         assert_eq!(Sort::parse(Some("views")), Sort::MostViewed);
         assert!(!Sort::MostViewed.uses_subfeed());
+    }
+
+    #[test]
+    fn an_update_needs_a_newer_file_or_a_moved_version() {
+        let meta = |file_id: Option<u64>, version: Option<&str>| metadata::ModMetadata {
+            game_banana_file_id: file_id,
+            version: version.map(str::to_string),
+            ..metadata::ModMetadata::default()
+        };
+
+        // The exact file the user installed: nothing to do.
+        assert!(!has_update(
+            &meta(Some(1_920_214), Some("3.0")),
+            Some(1_920_214),
+            Some("3.0")
+        ));
+        // The same version as another file is the same release: a mod someone
+        // just installed must not be reported as an update.
+        assert!(!has_update(
+            &meta(Some(1_920_214), Some("3.0")),
+            Some(1_920_999),
+            Some("3.0")
+        ));
+        // A moved version, or a newer file, is an update.
+        assert!(has_update(
+            &meta(Some(1_920_214), Some("3.0")),
+            Some(1_920_999),
+            Some("3.1")
+        ));
+        assert!(has_update(
+            &meta(Some(1_920_214), Some("3.0")),
+            Some(1_920_999),
+            None
+        ));
+        // A file listed before the installed one is not newer.
+        assert!(!has_update(
+            &meta(Some(1_920_214), Some("3.0")),
+            Some(1_920_000),
+            Some("3.0")
+        ));
+        // Metadata without a file id falls back to the version string.
+        assert!(has_update(&meta(None, Some("3.0")), None, Some("3.1")));
+        assert!(!has_update(&meta(None, Some("3.0")), None, Some("3.0")));
+        // Whitespace and case never turn one version into two.
+        assert!(!has_update(
+            &meta(Some(1), Some(" 3.0 ")),
+            Some(2),
+            Some("3.0")
+        ));
     }
 }

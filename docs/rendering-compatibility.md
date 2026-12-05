@@ -87,6 +87,15 @@ requires a particular folder layout, model format, or material naming scheme.
    Two index buffers are alternatives of one draw only when they submit the same
    ranges; a section that binds a head slice and then a body under the same
    `match_first_index` draws consecutive slices, and both are kept.
+   Which vertex buffer an index buffer belongs to is decided in this order: the
+   position a draw binds it with, the buffer's own name against the position's
+   (`gourd3AIB` draws the gourd however small it is), and only then its size —
+   the smallest position whose vertex count can hold its highest index. A buffer
+   whose draws *begin* past the end of the file is the game's captured mesh
+   rather than the one shipped here and is left out; so is a part whose triangles
+   are far larger than its siblings' on the same vertex buffer, which is a
+   mismatched index/vertex pairing (a dump's captured index buffer drawn with the
+   modded mesh) rendered as spikes across the model.
 
 ## Texture resolution order
 

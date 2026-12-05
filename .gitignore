@@ -21,6 +21,7 @@ __pycache__/
 
 # Local diagnostics
 diag-sweep*.txt
+.omptmp/
 
 # Locally generated updater manifest / staged release asset
 latest.json
