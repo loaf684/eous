@@ -683,8 +683,10 @@ async fn fetch_container_children(ids: Vec<u64>) -> HashMap<u64, Vec<RawSubCateg
 /// without an app release.
 const WIKI_API: &str = "https://zenless-zone-zero.fandom.com/api.php";
 
-/// Width of the portrait variant the synced feed points at: the originals are a
-/// few hundred pixels wide, the sidebar draws 24 px avatars.
+/// Width of the portrait variant the synced feed points at. The wiki serves the
+/// *original* file on a slow path that WebView2 times out on (the same file
+/// under `scale-to-width-down` loads instantly), so the feed links the scaled
+/// variant; a few hundred pixels is plenty for a 24 px avatar.
 const WIKI_ICON_WIDTH: u32 = 128;
 
 /// MediaWiki accepts at most 50 titles per query.

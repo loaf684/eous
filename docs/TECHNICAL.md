@@ -421,7 +421,9 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 - Every sync also resolves each character's portrait from the Zenless Zone Zero
   Wiki (`static.wikia.nocookie.net`): the `Agent <Name> Circle Icon.png` files
   the bundled roster icons were generated from, queried 50 titles at a time
-  through the MediaWiki API. That portrait is the only synced icon — GameBanana
+  through the MediaWiki API and linked as a scaled variant of the file (the
+  wiki's original-size path times out in WebView2, the scaled one loads
+  instantly). That portrait is the only synced icon — GameBanana
   category images are uploader-picked squares, not character portraits — so a
   character added upstream gets the same round icon a shipped one has. A lookup
   that misses (a wiki outage, a renamed file) keeps the portrait the previous
