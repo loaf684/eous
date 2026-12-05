@@ -14,8 +14,8 @@ interface CharacterAvatarProps {
 
 /**
  * Circular character portrait. The bundled roster image comes first; a character
- * only GameBanana knows (a category added after this build) uses the portrait
- * from the daily category sync; with neither, the name's initial.
+ * the roster does not ship yet uses the portrait from the daily wiki sync; with
+ * neither, the name's initial.
  */
 export function CharacterAvatar({
   character,

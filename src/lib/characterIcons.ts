@@ -93,10 +93,12 @@ export function characterIcon(character: string): string | null {
 }
 
 /**
- * GameBanana's portrait for a character the bundled set does not have, from the
- * category map the app syncs daily. The bundled icon wins when there is one, so
- * a character the app ships keeps its offline image; a category GameBanana adds
- * later gets its own icon without waiting for a release.
+ * The Zenless Zone Zero Wiki's portrait for a character the bundled set does not
+ * have, from the classification map the app syncs daily (`Agent <Name> Circle
+ * Icon.png`, the same files the bundled icons were generated from). The bundled
+ * icon wins when there is one, so a character the app ships keeps its offline
+ * image; a character added upstream gets the same round icon without waiting
+ * for a release.
  */
 export function characterIconFrom(
   icons: ReadonlyArray<{ character: string; url: string }> | null | undefined,

@@ -134,14 +134,12 @@ export interface CategoryMapping {
   /** True when the roster does not name this category, so it keeps the
    *  GameBanana name. Diagnostic only. */
   auto: boolean;
-  /** GameBanana's own portrait for this category, when it publishes one. */
-  iconUrl: string | null;
   /** True when GameBanana files only categories under this one, so it is not a
    *  character itself (its children are). Diagnostic only. */
   container: boolean;
 }
 
-/** One category's GameBanana portrait, for the sidebar to draw. */
+/** One character's portrait from the Zenless Zone Zero Wiki, for the sidebar. */
 export interface CharacterIcon {
   character: string;
   url: string;
@@ -168,8 +166,8 @@ export interface CharacterMapStatus {
    *  characters themselves. */
   containers: number;
   autoNames: string[];
-  /** GameBanana's portrait for every category, keyed by the name it resolves
-   *  to. Empty until a sync has carried icons. */
+  /** The wiki's portrait for every character it resolved one for, keyed by the
+   *  name it resolves to. Empty until a sync has carried icons. */
   icons: CharacterIcon[];
   /** How many character categories carry the Zenless Zone Zero Wiki's own
    *  portrait (the bundled roster icons come from the same wiki files). */

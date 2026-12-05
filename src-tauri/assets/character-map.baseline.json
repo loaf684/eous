@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 5,
   "categoryId": 30305,
   "fetchedAt": null,
   "source": "baseline",
@@ -10,7 +10,6 @@
       "gameBananaName": "Alexandrina Sebastiane",
       "character": "Alexandrina Sebastiane",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68801f7c58e90.png",
       "container": false
     },
     {
@@ -18,7 +17,6 @@
       "gameBananaName": "Alice Thymefield",
       "character": "Alice Thymefield",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68801f9b72225.png",
       "container": false
     },
     {
@@ -26,7 +24,6 @@
       "gameBananaName": "Anby Demara",
       "character": "Anby Demara",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68801f9677d60.png",
       "container": false
     },
     {
@@ -34,7 +31,6 @@
       "gameBananaName": "Anton Ivanov",
       "character": "Anton Ivanov",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68801f913ebfd.png",
       "container": false
     },
     {
@@ -42,7 +38,6 @@
       "gameBananaName": "Aria",
       "character": "Aria",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/69838c9148df6.png",
       "container": false
     },
     {
@@ -50,7 +45,6 @@
       "gameBananaName": "Asaba Harumasa",
       "character": "Asaba Harumasa",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68801f84a739f.png",
       "container": false
     },
     {
@@ -58,7 +52,6 @@
       "gameBananaName": "Astra Yao",
       "character": "Astra Yao",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880201ac98e0.png",
       "container": false
     },
     {
@@ -66,7 +59,6 @@
       "gameBananaName": "Banyue",
       "character": "Banyue",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6942f059d98a8.png",
       "container": false
     },
     {
@@ -74,7 +66,6 @@
       "gameBananaName": "Belle",
       "character": "Belle",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880202023af0.png",
       "container": false
     },
     {
@@ -82,7 +73,6 @@
       "gameBananaName": "Ben Bigger",
       "character": "Ben Bigger",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802025154a2.png",
       "container": false
     },
     {
@@ -90,7 +80,6 @@
       "gameBananaName": "Billy Kid",
       "character": "Billy Kid",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880202dd005a.png",
       "container": false
     },
     {
@@ -98,7 +87,6 @@
       "gameBananaName": "Burnice White",
       "character": "Burnice White",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880203460d5d.png",
       "container": false
     },
     {
@@ -106,7 +94,6 @@
       "gameBananaName": "Caesar King",
       "character": "Caesar King",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880203cc8387.png",
       "container": false
     },
     {
@@ -114,7 +101,6 @@
       "gameBananaName": "Cissia",
       "character": "Cissia",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/69c2e55b52ac8.png",
       "container": false
     },
     {
@@ -122,7 +108,6 @@
       "gameBananaName": "Claret Flint",
       "character": "Claret Flint",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a9d066da1f66.png",
       "container": false
     },
     {
@@ -130,7 +115,6 @@
       "gameBananaName": "Corin Wickes",
       "character": "Corin Wickes",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802042411e5.png",
       "container": false
     },
     {
@@ -138,7 +122,6 @@
       "gameBananaName": "Dialyn",
       "character": "Dialyn",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6927284c29db9.png",
       "container": false
     },
     {
@@ -146,7 +129,6 @@
       "gameBananaName": "Dracaene Sunbringer",
       "character": "Dracaene Sunbringer",
       "auto": true,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c84f1becf8.png",
       "container": false
     },
     {
@@ -154,7 +136,6 @@
       "gameBananaName": "Eldreda Sunbringer",
       "character": "Eldreda Sunbringer",
       "auto": true,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c8458e5825.png",
       "container": false
     },
     {
@@ -162,7 +143,6 @@
       "gameBananaName": "Ellen Joe",
       "character": "Ellen Joe",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802045acf1f.png",
       "container": false
     },
     {
@@ -170,7 +150,6 @@
       "gameBananaName": "Evelyn Chevalier",
       "character": "Evelyn Chevalier",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802049b9df6.png",
       "container": false
     },
     {
@@ -178,7 +157,6 @@
       "gameBananaName": "Grace Howard",
       "character": "Grace Howard",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880204e4ab41.png",
       "container": false
     },
     {
@@ -186,7 +164,6 @@
       "gameBananaName": "Hoshimi Miyabi",
       "character": "Hoshimi Miyabi",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688020525e72e.png",
       "container": false
     },
     {
@@ -194,7 +171,6 @@
       "gameBananaName": "Hugo Vlad",
       "character": "Hugo Vlad",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802167b1f68.png",
       "container": false
     },
     {
@@ -202,7 +178,6 @@
       "gameBananaName": "Jane Doe",
       "character": "Jane Doe",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880216d8ef4e.png",
       "container": false
     },
     {
@@ -210,7 +185,6 @@
       "gameBananaName": "Ju Fufu",
       "character": "Ju Fufu",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880218846023.png",
       "container": false
     },
     {
@@ -218,7 +192,6 @@
       "gameBananaName": "Kafka",
       "character": "Kafka",
       "auto": true,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c85e7061e2.png",
       "container": false
     },
     {
@@ -226,7 +199,6 @@
       "gameBananaName": "Koleda Belobog",
       "character": "Koleda Belobog",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880218e23b76.png",
       "container": false
     },
     {
@@ -234,7 +206,6 @@
       "gameBananaName": "Komano Manato",
       "character": "Komano Manato",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68efc6b2b9a84.png",
       "container": false
     },
     {
@@ -242,7 +213,6 @@
       "gameBananaName": "Lighter",
       "character": "Lighter",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880219895db1.png",
       "container": false
     },
     {
@@ -250,7 +220,6 @@
       "gameBananaName": "Lindverne Sunbringer",
       "character": "Lindverne Sunbringer",
       "auto": true,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c84bad5bc5.png",
       "container": false
     },
     {
@@ -258,7 +227,6 @@
       "gameBananaName": "Lucia Elowen",
       "character": "Lucia Elowen",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68efc6a1177c8.png",
       "container": false
     },
     {
@@ -266,7 +234,6 @@
       "gameBananaName": "Luciana de Montefio",
       "character": "Luciana de Montefio",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880219faadde.png",
       "container": false
     },
     {
@@ -274,7 +241,6 @@
       "gameBananaName": "Nangong Yu",
       "character": "Nangong Yu",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/698e402d068a1.png",
       "container": false
     },
     {
@@ -282,7 +248,6 @@
       "gameBananaName": "Nekomiya Mana",
       "character": "Nekomiya Mana",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688021a8820be.png",
       "container": false
     },
     {
@@ -290,7 +255,6 @@
       "gameBananaName": "Nicole Demara",
       "character": "Nicole Demara",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688021b432ccd.png",
       "container": false
     },
     {
@@ -298,7 +262,6 @@
       "gameBananaName": "Norma Hollowell",
       "character": "Norma Hollowell",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a304901415ff.png",
       "container": false
     },
     {
@@ -306,7 +269,6 @@
       "gameBananaName": "Orphie Magnusson",
       "character": "Orphie Magnusson",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68d99a45ce153.png",
       "container": false
     },
     {
@@ -314,7 +276,6 @@
       "gameBananaName": "Pan Yinhu",
       "character": "Pan Yinhu",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880225a3a33c.png",
       "container": false
     },
     {
@@ -322,7 +283,6 @@
       "gameBananaName": "Phoenix Reffaella",
       "character": "Phoenix Reffaella",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6ad824fcd2d32.png",
       "container": false
     },
     {
@@ -330,7 +290,6 @@
       "gameBananaName": "Piper Wheel",
       "character": "Piper Wheel",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802260a03a1.png",
       "container": false
     },
     {
@@ -338,7 +297,6 @@
       "gameBananaName": "Promeia",
       "character": "Promeia",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/69fb61f79964f.png",
       "container": false
     },
     {
@@ -346,7 +304,6 @@
       "gameBananaName": "Pulchra Fellini",
       "character": "Pulchra Fellini",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802267199f2.png",
       "container": false
     },
     {
@@ -354,7 +311,6 @@
       "gameBananaName": "Pyrois",
       "character": "Pyrois",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a32cb4a6ed78.png",
       "container": false
     },
     {
@@ -362,7 +318,6 @@
       "gameBananaName": "Qingyi",
       "character": "Qingyi",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688022732c334.png",
       "container": false
     },
     {
@@ -370,7 +325,6 @@
       "gameBananaName": "Remielle Dan",
       "character": "Remielle Dan",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a68e4b7a6ab0.png",
       "container": false
     },
     {
@@ -378,7 +332,6 @@
       "gameBananaName": "Robin",
       "character": "Robin",
       "auto": true,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c85837acce.png",
       "container": false
     },
     {
@@ -386,7 +339,6 @@
       "gameBananaName": "Roxy Ifrita Pryce",
       "character": "Roxy Ifrita Pryce",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a9d06e5181aa.png",
       "container": false
     },
     {
@@ -394,7 +346,6 @@
       "gameBananaName": "Seed",
       "character": "Seed",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68be341ee0016.png",
       "container": false
     },
     {
@@ -402,7 +353,6 @@
       "gameBananaName": "Seth Lowell",
       "character": "Seth Lowell",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880227aea7f7.png",
       "container": false
     },
     {
@@ -410,7 +360,6 @@
       "gameBananaName": "Severian Lowell",
       "character": "Severian Lowell",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6ad8256e398be.png",
       "container": false
     },
     {
@@ -418,7 +367,6 @@
       "gameBananaName": "Sigrid de L'Azur",
       "character": "Sigrid de L'Azur",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a68e57e738cd.png",
       "container": false
     },
     {
@@ -426,7 +374,6 @@
       "gameBananaName": "Soldier 0 Anby",
       "character": "Soldier 0 Anby",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688022812533e.png",
       "container": false
     },
     {
@@ -434,7 +381,6 @@
       "gameBananaName": "Soldier 11",
       "character": "Soldier 11",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688020d182d71.png",
       "container": false
     },
     {
@@ -442,7 +388,6 @@
       "gameBananaName": "Soukaku",
       "character": "Soukaku",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688020d8b0588.png",
       "container": false
     },
     {
@@ -450,7 +395,6 @@
       "gameBananaName": "Starlight Billy",
       "character": "Starlight Billy",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a1b3972a44fb.png",
       "container": false
     },
     {
@@ -458,7 +402,6 @@
       "gameBananaName": "Sunbringer",
       "character": "Sunbringer",
       "auto": true,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c83ece1a4c.png",
       "container": true
     },
     {
@@ -466,7 +409,6 @@
       "gameBananaName": "Sunna",
       "character": "Sunna",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/69838c7f0b539.png",
       "container": false
     },
     {
@@ -474,7 +416,6 @@
       "gameBananaName": "Trigger",
       "character": "Trigger",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688020e4257b1.png",
       "container": false
     },
     {
@@ -482,7 +423,6 @@
       "gameBananaName": "Velina Airgid",
       "character": "Velina Airgid",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6a3049153ba47.png",
       "container": false
     },
     {
@@ -490,7 +430,6 @@
       "gameBananaName": "Vivian Banshee",
       "character": "Vivian Banshee",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688020fed3d80.png",
       "container": false
     },
     {
@@ -498,7 +437,6 @@
       "gameBananaName": "Von Lycaon",
       "character": "Von Lycaon",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/68802109702bf.png",
       "container": false
     },
     {
@@ -506,7 +444,6 @@
       "gameBananaName": "Wise",
       "character": "Wise",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880211ae3df6.png",
       "container": false
     },
     {
@@ -514,7 +451,6 @@
       "gameBananaName": "Yanagi Tsukishiro",
       "character": "Yanagi Tsukishiro",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688021362ae6a.png",
       "container": false
     },
     {
@@ -522,7 +458,6 @@
       "gameBananaName": "Ye Shunguang",
       "character": "Ye Shunguang",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/69556970f28e6.png",
       "container": false
     },
     {
@@ -530,7 +465,6 @@
       "gameBananaName": "Yidhari Murphy",
       "character": "Yidhari Murphy",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/690b8e4d43c77.png",
       "container": false
     },
     {
@@ -538,7 +472,6 @@
       "gameBananaName": "Yixuan",
       "character": "Yixuan",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880212c0ae1e.png",
       "container": false
     },
     {
@@ -546,7 +479,6 @@
       "gameBananaName": "Yuzuha Ukinami",
       "character": "Yuzuha Ukinami",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/688020f7c4ca0.png",
       "container": false
     },
     {
@@ -554,7 +486,6 @@
       "gameBananaName": "Zhao",
       "character": "Zhao",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/69556969eb1ee.png",
       "container": false
     },
     {
@@ -562,7 +493,6 @@
       "gameBananaName": "Zhu Yuan",
       "character": "Zhu Yuan",
       "auto": false,
-      "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6880215c7dd3d.png",
       "container": false
     }
   ]

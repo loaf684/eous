@@ -421,11 +421,13 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 - Every sync also resolves each character's portrait from the Zenless Zone Zero
   Wiki (`static.wikia.nocookie.net`): the `Agent <Name> Circle Icon.png` files
   the bundled roster icons were generated from, queried 50 titles at a time
-  through the MediaWiki API. The wiki portrait outranks GameBanana's category
-  image, so a character added upstream gets the same round icon a shipped one
-  has; a lookup that misses (a wiki outage, a renamed file) keeps the portrait
-  the previous sync resolved. The bundled webp files still win for the
-  characters the app ships, so the sidebar is fully offline for them.
+  through the MediaWiki API. That portrait is the only synced icon — GameBanana
+  category images are uploader-picked squares, not character portraits — so a
+  character added upstream gets the same round icon a shipped one has. A lookup
+  that misses (a wiki outage, a renamed file) keeps the portrait the previous
+  sync resolved. The bundled webp files still win for the characters the app
+  ships, so the sidebar is fully offline for them, and the offline baseline
+  carries no synced icons at all.
 - `auto` in the status payload feeds the diagnostics panel only, which lists the
   GameBanana-named categories under neutral wording. The Browse and Installed
   cards carry no trace of it.

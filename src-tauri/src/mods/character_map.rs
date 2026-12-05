@@ -64,7 +64,9 @@ pub const MAP_FILE: &str = "character-map.json";
 /// 4: every category also carries the Zenless Zone Zero Wiki's own portrait
 /// (`Agent <Name> Circle Icon.png`), which is what the sidebar draws for a
 /// character the bundled roster has no image for.
-pub const MAP_VERSION: u32 = 4;
+/// 5: that portrait is the only synced icon; GameBanana's category image is no
+/// longer carried.
+pub const MAP_VERSION: u32 = 5;
 
 /// How many container categories one refresh will ask for children. Today the
 /// ZZZ tree has two or three; the bound keeps a pathological category tree from
@@ -85,17 +87,13 @@ fn endpoint(category_id: u64) -> String {
 // ---------------------------------------------------------------------------
 
 /// One child of the Character Skins category. The endpoint returns a bare JSON
-/// array; `_sUrl` carries the category id (`.../mods/cats/30309`) and
-/// `_sIconUrl` the portrait GameBanana draws for it, which is the icon the
-/// sidebar shows for a character the bundled roster does not have yet.
+/// array; `_sUrl` carries the category id (`.../mods/cats/30309`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawSubCategory {
     #[serde(rename = "_sName", default)]
     pub name: String,
     #[serde(rename = "_sUrl", default)]
     pub url: Option<String>,
-    #[serde(rename = "_sIconUrl", default)]
-    pub icon_url: Option<String>,
 }
 
 fn category_id_from_url(url: Option<&str>) -> Option<u64> {
@@ -123,17 +121,11 @@ pub struct CategoryMapping {
     /// GameBanana name.
     #[serde(default)]
     pub auto: bool,
-    /// GameBanana's own portrait for this category
-    /// (`https://images.gamebanana.com/img/ico/ModCategory/*.png`). The sidebar
-    /// prefers it over the letter placeholder for a character the bundled
-    /// roster does not have, so a category added upstream needs no app update.
-    #[serde(default)]
-    pub icon_url: Option<String>,
     /// The Zenless Zone Zero Wiki's portrait for this character
     /// (`Agent <Name> Circle Icon.png`), resolved on every sync so a character
-    /// added upstream gets the same round icon the bundled roster ships. It
-    /// outranks GameBanana's category image, which is a cropped square of
-    /// whatever the category uploader chose.
+    /// added upstream gets the same round icon the bundled roster ships. It is
+    /// the only synced icon: GameBanana's category images are uploader-picked
+    /// squares, not character portraits.
     #[serde(default)]
     pub wiki_icon_url: Option<String>,
     /// True when GameBanana files only *categories* under this one: it holds the
@@ -385,8 +377,7 @@ impl CharacterMap {
             .collect()
     }
 
-    /// The portrait for every *character* category: the wiki's own round icon
-    /// when the sync resolved one, GameBanana's category image otherwise.
+    /// The portrait for every *character* category the wiki resolved one for.
     /// Containers are left out: they are not characters, so their portrait has
     /// no name to be looked up under.
     pub fn icons(&self) -> Vec<CharacterIcon> {
@@ -394,8 +385,7 @@ impl CharacterMap {
             .iter()
             .filter(|entry| !entry.container)
             .filter_map(|entry| {
-                let url = entry.wiki_icon_url.as_ref().or(entry.icon_url.as_ref())?;
-                Some(CharacterIcon {
+                entry.wiki_icon_url.as_ref().map(|url| CharacterIcon {
                     character: entry.character.clone(),
                     url: url.clone(),
                 })
@@ -494,12 +484,6 @@ fn push_mapping(
         game_banana_name: name.to_string(),
         character: roster.map(str::to_string).unwrap_or_else(|| name.to_string()),
         auto: roster.is_none(),
-        icon_url: item
-            .icon_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .map(str::to_string),
         wiki_icon_url: None,
         container,
     });
@@ -973,20 +957,17 @@ mod tests {
     #[test]
     fn a_container_category_yields_its_children_as_the_characters() {
         // GameBanana's `Sunbringer` holds the three characters rather than being
-        // one, so the map has to offer them - with their own icons - and not a
-        // fourth `Sunbringer` category.
+        // one, so the map has to offer them - and not a fourth `Sunbringer`
+        // category.
         let root = r#"[
-            {"_sName": "Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52084",
-             "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/sunbringer.png"}
+            {"_sName": "Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52084"}
         ]"#;
         let mut nested = HashMap::new();
         nested.insert(
             52084,
             raw(r#"[
-                {"_sName": "Eldreda Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52085",
-                 "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/eldreda.png"},
-                {"_sName": "Lindverne Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52086",
-                 "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/lindverne.png"},
+                {"_sName": "Eldreda Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52085"},
+                {"_sName": "Lindverne Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52086"},
                 {"_sName": "Dracaene Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/52087"}
             ]"#),
         );
@@ -1022,29 +1003,45 @@ mod tests {
         );
         assert_eq!(map.resolve("Sunbringer").character, None);
 
-        // GameBanana's portraits reach the app for the characters. A
-        // container's portrait has no character name to be looked up under.
+        // The icon feed is the wiki's: before a sync resolves one, a
+        // character falls back to the letter, and a container has no name to
+        // look a portrait up under at all.
         let icon = |character: &str| {
             status
                 .icons
                 .iter()
                 .find(|icon| icon.character == character)
-                .map(|icon| icon.url.as_str())
+                .map(|icon| icon.url.clone())
+        };
+        assert_eq!(icon("Eldreda Sunbringer"), None);
+        assert_eq!(icon("Dracaene Sunbringer"), None);
+        assert_eq!(icon("Sunbringer"), None);
+
+        // Once the sync resolves a portrait, it is the character's icon.
+        let mut synced = map.clone();
+        synced.apply_wiki_icons(&HashMap::from([(
+            category_key("Eldreda Sunbringer"),
+            "https://static.wikia.nocookie.net/eldreda.png".to_string(),
+        )]));
+        let icon = |character: &str| {
+            synced
+                .icons()
+                .iter()
+                .find(|icon| icon.character == character)
+                .map(|icon| icon.url.clone())
         };
         assert_eq!(
-            icon("Eldreda Sunbringer"),
-            Some("https://images.gamebanana.com/img/ico/ModCategory/eldreda.png")
+            icon("Eldreda Sunbringer").as_deref(),
+            Some("https://static.wikia.nocookie.net/eldreda.png")
         );
-        // A category GameBanana publishes no icon for falls back to the letter.
         assert_eq!(icon("Dracaene Sunbringer"), None);
         assert_eq!(icon("Sunbringer"), None);
     }
 
     #[test]
-    fn the_wiki_portrait_outranks_gamebananas_category_image() {
+    fn the_resolved_wiki_portrait_becomes_the_character_icon() {
         let root = r#"[
-            {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341",
-             "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/ellen.png"},
+            {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341"},
             {"_sName": "Nova Quill", "_sUrl": "https://gamebanana.com/mods/cats/99999"}
         ]"#;
         let mut map =
@@ -1289,12 +1286,13 @@ mod tests {
                 baseline.resolve(character).character.as_deref(),
                 Some(character)
             );
+            // Icons come from the wiki at sync time, so the offline baseline
+            // carries none; the bundled roster images still cover the shipped
+            // characters.
             assert!(
-                status
-                    .icons
-                    .iter()
-                    .any(|icon| icon.character == character && !icon.url.is_empty()),
-                "{character} has no GameBanana icon in the baseline"
+                status.icons.is_empty(),
+                "{:?}",
+                status.icons
             );
         }
         // The container is not a character of its own.
