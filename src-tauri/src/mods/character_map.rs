@@ -21,8 +21,11 @@
 //! is left unnamed (the post-install dialog asks) instead of being filed under
 //! the group's own name.
 //!
-//! Every category carries GameBanana's own icon URL, which is what lets the
-//! sidebar draw a character added upstream without a new release of the app.
+//! Every category carries GameBanana's own icon URL, and every character its
+//! portrait from the Zenless Zone Zero Wiki, which is what lets the sidebar
+//! draw a character added upstream without a new release of the app. The wiki
+//! files are the same `Agent <Name> Circle Icon.png` set the bundled roster
+//! icons were generated from, so a synced icon looks like a shipped one.
 //!
 //! The bundled baseline (generated from a live fetch, see
 //! `assets/character-map.baseline.json`) is the offline fallback and carries the
@@ -40,7 +43,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::api::client::get_json;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::mods::characters;
 
 /// `https://gamebanana.com/mods/cats/30305` — the Zenless Zone Zero
@@ -58,7 +61,10 @@ pub const MAP_FILE: &str = "character-map.json";
 /// holds character categories (GameBanana's `Sunbringer` holds Eldreda,
 /// Lindverne and Dracaene) is kept as a container row rather than as a
 /// character of its own.
-pub const MAP_VERSION: u32 = 3;
+/// 4: every category also carries the Zenless Zone Zero Wiki's own portrait
+/// (`Agent <Name> Circle Icon.png`), which is what the sidebar draws for a
+/// character the bundled roster has no image for.
+pub const MAP_VERSION: u32 = 4;
 
 /// How many container categories one refresh will ask for children. Today the
 /// ZZZ tree has two or three; the bound keeps a pathological category tree from
@@ -123,6 +129,13 @@ pub struct CategoryMapping {
     /// roster does not have, so a category added upstream needs no app update.
     #[serde(default)]
     pub icon_url: Option<String>,
+    /// The Zenless Zone Zero Wiki's portrait for this character
+    /// (`Agent <Name> Circle Icon.png`), resolved on every sync so a character
+    /// added upstream gets the same round icon the bundled roster ships. It
+    /// outranks GameBanana's category image, which is a cropped square of
+    /// whatever the category uploader chose.
+    #[serde(default)]
+    pub wiki_icon_url: Option<String>,
     /// True when GameBanana files only *categories* under this one: it holds the
     /// real characters (`Sunbringer` holds Eldreda, Lindverne and Dracaene), so
     /// it is not a character itself. It is kept so the row survives a sync and a
@@ -219,6 +232,8 @@ pub struct CharacterMapStatus {
     /// GameBanana's portrait for every category, keyed by the name it resolves
     /// to. Empty until a sync has carried icons.
     pub icons: Vec<CharacterIcon>,
+    /// How many character categories carry the wiki's own portrait.
+    pub wiki_icons: u32,
     pub error: Option<String>,
     /// True when the last refresh replaced the mapping.
     pub updated: bool,
@@ -370,20 +385,56 @@ impl CharacterMap {
             .collect()
     }
 
-    /// GameBanana's portrait for every *character* category it publishes one
-    /// for. Containers are left out: they are not characters, so their portrait
-    /// has no name to be looked up under.
+    /// The portrait for every *character* category: the wiki's own round icon
+    /// when the sync resolved one, GameBanana's category image otherwise.
+    /// Containers are left out: they are not characters, so their portrait has
+    /// no name to be looked up under.
     pub fn icons(&self) -> Vec<CharacterIcon> {
         self.entries
             .iter()
             .filter(|entry| !entry.container)
             .filter_map(|entry| {
-                entry.icon_url.as_ref().map(|url| CharacterIcon {
+                let url = entry.wiki_icon_url.as_ref().or(entry.icon_url.as_ref())?;
+                Some(CharacterIcon {
                     character: entry.character.clone(),
                     url: url.clone(),
                 })
             })
             .collect()
+    }
+
+    /// Attach the wiki portraits a sync resolved, keyed by [`category_key`] of
+    /// the character name. A character the lookup did not find keeps whatever
+    /// [`CharacterMap::merge_wiki_icons`] restores from the previous map.
+    pub fn apply_wiki_icons(&mut self, icons: &HashMap<String, String>) {
+        for entry in &mut self.entries {
+            if entry.container {
+                continue;
+            }
+            entry.wiki_icon_url = icons.get(&category_key(&entry.character)).cloned();
+        }
+    }
+
+    /// Keep the wiki portrait a previous sync resolved for a character this
+    /// one did not find (a transient wiki failure, or a renamed file), so a
+    /// single bad lookup never turns an icon back into an initial.
+    pub fn merge_wiki_icons(&mut self, previous: &Self) {
+        let keep: HashMap<String, String> = previous
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .wiki_icon_url
+                    .clone()
+                    .map(|url| (category_key(&entry.character), url))
+            })
+            .collect();
+
+        for entry in &mut self.entries {
+            if entry.wiki_icon_url.is_none() {
+                entry.wiki_icon_url = keep.get(&category_key(&entry.character)).cloned();
+            }
+        }
     }
 
     /// Record a failed refresh without touching the entries.
@@ -410,6 +461,11 @@ impl CharacterMap {
             containers,
             auto_names,
             icons: self.icons(),
+            wiki_icons: self
+                .entries
+                .iter()
+                .filter(|entry| !entry.container && entry.wiki_icon_url.is_some())
+                .count() as u32,
             error: self.error.clone(),
             updated,
         }
@@ -444,6 +500,7 @@ fn push_mapping(
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(str::to_string),
+        wiki_icon_url: None,
         container,
     });
 }
@@ -632,6 +689,140 @@ async fn fetch_container_children(ids: Vec<u64>) -> HashMap<u64, Vec<RawSubCateg
     children
 }
 
+// ---------------------------------------------------------------------------
+// Wiki portraits
+// ---------------------------------------------------------------------------
+
+/// MediaWiki API of the Zenless Zone Zero Wiki (Fandom). Every agent page's
+/// portrait is the `Agent <Name> Circle Icon.png` file the bundled roster icons
+/// were generated from, so a character added upstream gets the same round icon
+/// without an app release.
+const WIKI_API: &str = "https://zenless-zone-zero.fandom.com/api.php";
+
+/// Width of the portrait variant the synced feed points at: the originals are a
+/// few hundred pixels wide, the sidebar draws 24 px avatars.
+const WIKI_ICON_WIDTH: u32 = 128;
+
+/// MediaWiki accepts at most 50 titles per query.
+const WIKI_TITLES_PER_QUERY: usize = 50;
+
+#[derive(Debug, Default, Deserialize)]
+struct WikiImage {
+    #[serde(default)]
+    thumburl: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WikiPage {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    imageinfo: Vec<WikiImage>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WikiRedirect {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WikiQuery {
+    #[serde(default)]
+    pages: Vec<WikiPage>,
+    #[serde(default)]
+    redirects: Vec<WikiRedirect>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WikiResponse {
+    #[serde(default)]
+    query: Option<WikiQuery>,
+}
+
+/// The wiki file a character's portrait lives in: `Agent Anby Demara Circle
+/// Icon.png`.
+fn wiki_icon_title(character: &str) -> String {
+    format!("File:Agent {} Circle Icon.png", character.trim())
+}
+
+/// Resolve the wiki portrait of each character, keyed by [`category_key`] of the
+/// name: one query per 50 names, matched back by file title. Failures are
+/// logged and skipped — an icon is decoration, so a wiki outage must never fail
+/// the mapping refresh.
+async fn fetch_wiki_icons(names: Vec<String>) -> HashMap<String, String> {
+    let mut icons = HashMap::new();
+
+    for chunk in names.chunks(WIKI_TITLES_PER_QUERY) {
+        let titles: Vec<String> = chunk.iter().map(|name| wiki_icon_title(name)).collect();
+        match fetch_wiki_chunk(&titles).await {
+            Ok(found) => {
+                for name in chunk {
+                    if let Some(url) = found.get(&wiki_icon_title(name)) {
+                        icons.insert(category_key(name), url.clone());
+                    }
+                }
+            }
+            Err(error) => log::debug!("Wiki portrait lookup failed: {error}"),
+        }
+    }
+
+    icons
+}
+
+async fn fetch_wiki_chunk(titles: &[String]) -> AppResult<HashMap<String, String>> {
+    if titles.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let width = WIKI_ICON_WIDTH.to_string();
+    let query = reqwest::Url::parse_with_params(
+        WIKI_API,
+        &[
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("prop", "imageinfo"),
+            ("iiprop", "url"),
+            ("iiurlwidth", width.as_str()),
+            ("redirects", "1"),
+            ("titles", titles.join("|").as_str()),
+        ],
+    )
+    .map_err(|error| AppError::Network(format!("wiki request: {error}")))?;
+
+    let response = get_json::<WikiResponse>(query.as_str()).await?;
+    let Some(query) = response.query else {
+        return Ok(HashMap::new());
+    };
+
+    let mut urls: HashMap<String, String> = HashMap::new();
+    for page in &query.pages {
+        let Some(image) = page.imageinfo.first() else {
+            continue;
+        };
+        if let Some(url) = image.thumburl.clone().or_else(|| image.url.clone()) {
+            urls.insert(page.title.replace('_', " "), url);
+        }
+    }
+
+    // A followed redirect answers under its target title; map it back so the
+    // requesting character still gets the portrait.
+    for redirect in &query.redirects {
+        let from = redirect.from.replace('_', " ");
+        let to = redirect.to.replace('_', " ");
+        if let Some(url) = urls.get(&to) {
+            urls.insert(from, url.clone());
+        }
+    }
+
+    Ok(urls)
+}
+
 /// Refresh the mapping from GameBanana, at most once per [`REFRESH_INTERVAL`]
 /// unless `force` is set.
 ///
@@ -647,21 +838,30 @@ pub async fn refresh(config_dir: &Path, force: bool) -> CharacterMapStatus {
         return current.status(false);
     }
 
-    refresh_with(config_dir, fetch_live, fetch_container_children).await
+    refresh_with(
+        config_dir,
+        fetch_live,
+        fetch_container_children,
+        fetch_wiki_icons,
+    )
+    .await
 }
 
 /// [`refresh`] with injectable fetches, so tests can exercise the failure and
 /// container paths without touching the network.
-async fn refresh_with<F, Fut, C, CFut>(
+async fn refresh_with<F, Fut, C, CFut, W, WFut>(
     config_dir: &Path,
     fetch: F,
     fetch_children: C,
+    fetch_icons: W,
 ) -> CharacterMapStatus
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = AppResult<Vec<RawSubCategory>>>,
     C: FnOnce(Vec<u64>) -> CFut,
     CFut: Future<Output = HashMap<u64, Vec<RawSubCategory>>>,
+    W: FnOnce(Vec<String>) -> WFut,
+    WFut: Future<Output = HashMap<String, String>>,
 {
     let current = snapshot();
 
@@ -670,7 +870,16 @@ where
             let children = fetch_children(container_candidates(&raw)).await;
             match CharacterMap::build(SKINS_CATEGORY_ID, &raw, &children, now_secs()) {
                 Ok(mut next) => {
+                    let names: Vec<String> = next
+                        .entries
+                        .iter()
+                        .filter(|entry| !entry.container)
+                        .map(|entry| entry.character.clone())
+                        .collect();
+                    let wiki = fetch_icons(names).await;
+                    next.apply_wiki_icons(&wiki);
                     next.merge_previous(&current);
+                    next.merge_wiki_icons(&current);
                     save(config_dir, &next);
                     publish(&next);
                     next.status(true)
@@ -698,7 +907,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::AppError;
 
     const FIXTURE: &str = r#"[
         {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341", "_nItemCount": 151},
@@ -833,6 +1041,64 @@ mod tests {
     }
 
     #[test]
+    fn the_wiki_portrait_outranks_gamebananas_category_image() {
+        let root = r#"[
+            {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341",
+             "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/ellen.png"},
+            {"_sName": "Nova Quill", "_sUrl": "https://gamebanana.com/mods/cats/99999"}
+        ]"#;
+        let mut map =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(root), &HashMap::new(), 1).expect("map");
+
+        // The sync resolved Ellen's wiki portrait and nothing for the category
+        // the wiki has never heard of.
+        let found: HashMap<String, String> = HashMap::from([(
+            category_key("Ellen Joe"),
+            "https://static.wikia.nocookie.net/ellen.png".to_string(),
+        )]);
+        map.apply_wiki_icons(&found);
+
+        let icon = |character: &str| {
+            map.icons()
+                .iter()
+                .find(|icon| icon.character == character)
+                .map(|icon| icon.url.clone())
+        };
+        assert_eq!(
+            icon("Ellen Joe").as_deref(),
+            Some("https://static.wikia.nocookie.net/ellen.png")
+        );
+        assert_eq!(icon("Nova Quill"), None);
+        assert_eq!(map.status(false).wiki_icons, 1);
+    }
+
+    #[test]
+    fn a_lookup_that_misses_keeps_the_previous_wiki_portrait() {
+        let root =
+            r#"[{"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341"}]"#;
+        let mut before =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(root), &HashMap::new(), 1).expect("map");
+        before.apply_wiki_icons(&HashMap::from([(
+            category_key("Ellen Joe"),
+            "https://static.wikia.nocookie.net/ellen.png".to_string(),
+        )]));
+
+        // The next sync's wiki lookup finds nothing (an outage, or a renamed
+        // file): the portrait the last sync resolved stays.
+        let mut after =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(root), &HashMap::new(), 2).expect("map");
+        after.apply_wiki_icons(&HashMap::new());
+        after.merge_wiki_icons(&before);
+
+        assert_eq!(
+            after
+                .entry("Ellen Joe")
+                .and_then(|entry| entry.wiki_icon_url.clone()),
+            Some("https://static.wikia.nocookie.net/ellen.png".to_string())
+        );
+    }
+
+    #[test]
     fn case_and_punctuation_variants_are_one_entry() {
         let variants = r#"[
             {"_sName": "Nova Quill", "_sUrl": "https://gamebanana.com/mods/cats/99999"},
@@ -940,6 +1206,7 @@ mod tests {
                     "offline: could not reach gamebanana.com".to_string(),
                 ))
             },
+            |_| async { HashMap::new() },
             |_| async { HashMap::new() },
         ));
 

@@ -418,6 +418,14 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 - A failed or offline sync keeps the last good map — auto entries included,
   because they live in the same cached file — and any unknown subcategory not in
   the map still resolves to its GameBanana name rather than `Uncategorized`.
+- Every sync also resolves each character's portrait from the Zenless Zone Zero
+  Wiki (`static.wikia.nocookie.net`): the `Agent <Name> Circle Icon.png` files
+  the bundled roster icons were generated from, queried 50 titles at a time
+  through the MediaWiki API. The wiki portrait outranks GameBanana's category
+  image, so a character added upstream gets the same round icon a shipped one
+  has; a lookup that misses (a wiki outage, a renamed file) keeps the portrait
+  the previous sync resolved. The bundled webp files still win for the
+  characters the app ships, so the sidebar is fully offline for them.
 - `auto` in the status payload feeds the diagnostics panel only, which lists the
   GameBanana-named categories under neutral wording. The Browse and Installed
   cards carry no trace of it.

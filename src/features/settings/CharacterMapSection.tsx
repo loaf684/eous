@@ -90,6 +90,9 @@ export function CharacterMapSection() {
               roster
             </span>
             <span className="font-mono text-[10px] text-zinc-500">
+              {status.wikiIcons} wiki portraits
+            </span>
+            <span className="font-mono text-[10px] text-zinc-500">
               Last synced{" "}
               {status.fetchedAt ? formatDate(status.fetchedAt) : "never"}
             </span>

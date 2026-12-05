@@ -171,6 +171,9 @@ export interface CharacterMapStatus {
   /** GameBanana's portrait for every category, keyed by the name it resolves
    *  to. Empty until a sync has carried icons. */
   icons: CharacterIcon[];
+  /** How many character categories carry the Zenless Zone Zero Wiki's own
+   *  portrait (the bundled roster icons come from the same wiki files). */
+  wikiIcons: number;
   /** Last refresh failure; the mapping itself is unchanged. */
   error: string | null;
   /** True when the last refresh replaced the mapping. */
