@@ -728,6 +728,24 @@ struct WikiResponse {
     query: Option<WikiQuery>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct WikiSearchHit {
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WikiSearchQuery {
+    #[serde(default)]
+    search: Vec<WikiSearchHit>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WikiSearchResponse {
+    #[serde(default)]
+    query: Option<WikiSearchQuery>,
+}
+
 /// The wiki file a character's portrait lives in: `Agent Anby Demara Circle
 /// Icon.png`.
 fn wiki_icon_title(character: &str) -> String {
@@ -735,27 +753,96 @@ fn wiki_icon_title(character: &str) -> String {
 }
 
 /// Resolve the wiki portrait of each character, keyed by [`category_key`] of the
-/// name: one query per 50 names, matched back by file title. Failures are
-/// logged and skipped — an icon is decoration, so a wiki outage must never fail
-/// the mapping refresh.
+/// name: one query per 50 names, matched back by file title. A character the
+/// wiki files under a different title — a group's member is `Agent Sunbringer
+/// (Eldreda) … Circle Icon.png`, not `Agent Eldreda Sunbringer …` — is looked up
+/// through the file-namespace search. Failures are logged and skipped: an icon
+/// is decoration, so a wiki outage must never fail the mapping refresh.
 async fn fetch_wiki_icons(names: Vec<String>) -> HashMap<String, String> {
     let mut icons = HashMap::new();
+    let mut missing: Vec<String> = Vec::new();
 
     for chunk in names.chunks(WIKI_TITLES_PER_QUERY) {
         let titles: Vec<String> = chunk.iter().map(|name| wiki_icon_title(name)).collect();
         match fetch_wiki_chunk(&titles).await {
             Ok(found) => {
                 for name in chunk {
-                    if let Some(url) = found.get(&wiki_icon_title(name)) {
-                        icons.insert(category_key(name), url.clone());
+                    match found.get(&wiki_icon_title(name)) {
+                        Some(url) => {
+                            icons.insert(category_key(name), url.clone());
+                        }
+                        None => missing.push(name.clone()),
                     }
                 }
             }
-            Err(error) => log::debug!("Wiki portrait lookup failed: {error}"),
+            Err(error) => {
+                log::debug!("Wiki portrait lookup failed: {error}");
+                missing.extend(chunk.iter().cloned());
+            }
+        }
+    }
+
+    for name in missing {
+        match search_wiki_icon(&name).await {
+            Ok(Some(url)) => {
+                icons.insert(category_key(&name), url);
+            }
+            Ok(None) => {}
+            Err(error) => log::debug!("Wiki portrait search failed for {name}: {error}"),
         }
     }
 
     icons
+}
+
+/// True when the file title is a circle icon that names this character: every
+/// word of the name (three letters or more) appears in it.
+fn wiki_icon_matches(title: &str, name: &str) -> bool {
+    let title = title.to_ascii_lowercase();
+    if !title.contains("circle icon") {
+        return false;
+    }
+
+    let words: Vec<String> = name
+        .split_whitespace()
+        .map(|word| word.to_ascii_lowercase())
+        .filter(|word| word.chars().count() >= 3)
+        .collect();
+    !words.is_empty() && words.iter().all(|word| title.contains(word))
+}
+
+/// Search the wiki's file namespace for this character's circle icon, for a
+/// character whose page does not follow the plain `Agent <Name>` title.
+async fn search_wiki_icon(name: &str) -> AppResult<Option<String>> {
+    let search = format!("{name} Circle Icon");
+    let query = reqwest::Url::parse_with_params(
+        WIKI_API,
+        &[
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("list", "search"),
+            ("srnamespace", "6"),
+            ("srlimit", "8"),
+            ("srsearch", search.as_str()),
+        ],
+    )
+    .map_err(|error| AppError::Network(format!("wiki search request: {error}")))?;
+
+    let response = get_json::<WikiSearchResponse>(query.as_str()).await?;
+    let Some(query) = response.query else {
+        return Ok(None);
+    };
+    let Some(hit) = query
+        .search
+        .iter()
+        .find(|hit| wiki_icon_matches(&hit.title, name))
+    else {
+        return Ok(None);
+    };
+
+    let found = fetch_wiki_chunk(&[hit.title.clone()]).await?;
+    Ok(found.get(&hit.title.replace('_', " ")).cloned())
 }
 
 async fn fetch_wiki_chunk(titles: &[String]) -> AppResult<HashMap<String, String>> {
@@ -1036,6 +1123,31 @@ mod tests {
         );
         assert_eq!(icon("Dracaene Sunbringer"), None);
         assert_eq!(icon("Sunbringer"), None);
+    }
+
+    #[test]
+    fn a_group_members_circle_icon_is_recognised_by_its_words() {
+        assert!(wiki_icon_matches(
+            "File:Agent Sunbringer (Eldreda) Moonlit Promenade Circle Icon.png",
+            "Eldreda Sunbringer"
+        ));
+        assert!(wiki_icon_matches(
+            "File:Agent Anby Demara Circle Icon.png",
+            "Anby Demara"
+        ));
+        // Every word has to be there, and it has to be a circle icon.
+        assert!(!wiki_icon_matches(
+            "File:Agent Anby Demara Portrait.png",
+            "Anby Demara"
+        ));
+        assert!(!wiki_icon_matches(
+            "File:Agent Anby Demara Circle Icon.png",
+            "Soldier 0 Anby"
+        ));
+        assert!(!wiki_icon_matches(
+            "File:Agent Sunbringer (Lindverne) Circle Icon.png",
+            "Eldreda Sunbringer"
+        ));
     }
 
     #[test]
