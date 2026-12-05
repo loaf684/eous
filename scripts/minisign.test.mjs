@@ -49,17 +49,13 @@ function anotherKeyId() {
   return bytes;
 }
 
-/** A bundle tree with one NSIS and one MSI artifact, as `tauri build` leaves it. */
-function stageBundles(directory, { nsisSignature, msiSignature = signatureBox(pinnedKey.bytes) }) {
+/** A bundle tree with the NSIS artifact, as `tauri build` leaves it. */
+function stageBundles(directory, { nsisSignature }) {
   const nsis = join(directory, "nsis", "ZZMM_1.0.5_x64-setup.exe");
-  const msi = join(directory, "msi", "ZZMM_1.0.5_x64_en-US.msi");
 
   mkdirSync(join(directory, "nsis"), { recursive: true });
-  mkdirSync(join(directory, "msi"), { recursive: true });
   writeFileSync(nsis, "installer");
   writeFileSync(`${nsis}.sig`, nsisSignature);
-  writeFileSync(msi, "installer");
-  writeFileSync(`${msi}.sig`, msiSignature);
 }
 
 /** Runs the generator, returning its exit status and captured stderr. */
@@ -148,7 +144,6 @@ test("matching signatures produce a manifest for every target", () => {
     const manifest = JSON.parse(readFileSync(out, "utf8"));
     assert.deepEqual(Object.keys(manifest.platforms).sort(), [
       "windows-x86_64",
-      "windows-x86_64-msi",
       "windows-x86_64-nsis",
     ]);
     for (const entry of Object.values(manifest.platforms)) {

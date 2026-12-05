@@ -77,10 +77,10 @@ jobs:
         with:
           draft: true
           generate_release_notes: true
+          # Two executables and the updater manifest: the signatures live inside
+          # latest.json (`signature` per platform), so no `.sig` assets are
+          # published and there is no MSI bundle at all.
           files: |
             src-tauri/target/release/bundle/nsis/*-setup.exe
-            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
-            src-tauri/target/release/bundle/msi/*.msi
-            src-tauri/target/release/bundle/msi/*.msi.sig
             ZZMM_*_x64_portable.exe
             latest.json

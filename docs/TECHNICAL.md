@@ -45,7 +45,7 @@ A desktop mod manager for **Zenless Zone Zero**, built for the **ZZMI / XXMI**
 - **WebView2 runtime** — preinstalled on Windows 11 and most Windows 10
   machines. If missing, `pnpm tauri dev` fails to open a window; install the
   Evergreen WebView2 Runtime, or build with the bundled bootstrapper (already
-  configured for installers).
+  configured for the installer).
 
 ## Run
 
@@ -67,11 +67,13 @@ Artifacts (release profile: LTO, `opt-level = "s"`, symbols stripped):
 
 | Artifact | Path |
 | -------- | ---- |
-| NSIS installer | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.6_x64-setup.exe` |
-| MSI installer | `src-tauri/target/release/bundle/msi/ZZMM_1.0.6_x64_en-US.msi` |
+| NSIS installer | `src-tauri/target/release/bundle/nsis/ZZMM_<version>_x64-setup.exe` |
 | Portable exe | `src-tauri/target/release/zzmm.exe` (needs WebView2 on the machine) |
 
-The installers are per-user (`nsis.installMode: currentUser`), so they install
+`bundle.targets` is `nsis` only: the MSI the project used to ship was retired, so
+a release carries exactly these two executables plus `latest.json`.
+
+The installer is per-user (`nsis.installMode: currentUser`), so it installs
 to `%LOCALAPPDATA%\Programs\ZZMM` without prompting for administrator rights.
 That matters here: the app only ever writes to user-owned folders (its config
 folder and the user-chosen Mods folder).
@@ -103,8 +105,8 @@ and never touches `%APPDATA%\app.zzmm.desktop` or the user's Mods folder.
    signing explicitly:
    `pnpm tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"`.
 5. Assemble `latest.json` with `node scripts/make-updater-manifest.mjs` (it
-   checks both `.sig` files against `plugins.updater.pubkey` before writing) and
-   upload it beside the installers and their `.sig` files.
+   checks the installer's `.sig` against `plugins.updater.pubkey` before
+   writing) and upload it beside the setup and portable executables.
 6. Install the NSIS artifact over an existing install and run through: link a
    Mods folder, install an archive, install from GameBanana, edit a hotkey,
    preview a model, close and reopen the window, check Settings → Updates.

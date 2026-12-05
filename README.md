@@ -23,6 +23,20 @@ A desktop mod manager for Zenless Zone Zero, built for the ZZMI / XXMI (3DMigoto
 
 ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder, groups mods by character, installs `.zip` / `.7z` / `.rar` archives, checks GameBanana for updates, and previews meshes and textures in 3D. Local-first, with no account and no telemetry.
 
+## Contents
+
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Build from source](#build-from-source)
+- [Quick start](#quick-start)
+- [Architecture](#architecture)
+- [Privacy and safety](#privacy-and-safety)
+- [Known limitations](#known-limitations)
+- [Development](#development)
+- [Credits and license](#credits-and-license)
+
 ## Screenshots
 
 <table>
@@ -81,13 +95,16 @@ ZZMM keeps a Zenless Zone Zero mod library organized: it scans your Mods folder,
 
 ## Install
 
-Download a prebuilt release:
+Download a prebuilt release — two executables, nothing else:
 
 | Asset | Notes |
 | --- | --- |
-| `ZZMM_1.0.6_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
-| `ZZMM_1.0.6_x64_en-US.msi` | Windows Installer package |
-| `ZZMM_1.0.6_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
+| `ZZMM_<version>_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
+| `ZZMM_<version>_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
+
+`latest.json` in the same release is the signed in-app updater manifest; the
+installer's signature lives inside it, so no separate `.sig` files are
+published.
 
 The portable executable installs nothing itself, but its in-app updates do: the
 `windows-x86_64` updater target is an NSIS installer on purpose. **Check for
@@ -97,7 +114,7 @@ installer relaunches that copy — and never rewrites the portable file you
 launched, which keeps its version. To stay fully portable, download the new
 portable exe instead of updating in place.
 
-The installers are not Authenticode-signed, so Windows SmartScreen may warn
+The executables are not Authenticode-signed, so Windows SmartScreen may warn
 about an unknown publisher. In-app updates are separately signed with the
 project's updater key and verified before the installer runs; the updater
 private key is never shipped. Running an installer over an existing ZZMM keeps
@@ -111,21 +128,20 @@ Requires Node.js 20+, pnpm 10+, Rust 1.93+ (MSVC), and the C++ Build Tools ("Des
 ```bash
 pnpm install
 pnpm tauri dev      # run the desktop app
-pnpm tauri build    # build zzmm.exe and the installers
+pnpm tauri build    # build zzmm.exe and the NSIS installer
 ```
 
 `pnpm dev` serves only the UI; Tauri commands need `pnpm tauri dev`.
 
 `pnpm tauri build` also signs the updater packages, so it requires
-`TAURI_SIGNING_PRIVATE_KEY`. Contributors without the key can build local
-installers with
+`TAURI_SIGNING_PRIVATE_KEY`. Contributors without the key can build a local
+installer with
 `pnpm tauri build --config "{\"bundle\":{\"createUpdaterArtifacts\":false}}"`.
 
 | Artifact | Path |
 | --- | --- |
 | Portable | `src-tauri/target/release/zzmm.exe` |
-| NSIS | `src-tauri/target/release/bundle/nsis/ZZMM_1.0.6_x64-setup.exe` |
-| MSI | `src-tauri/target/release/bundle/msi/ZZMM_1.0.6_x64_en-US.msi` |
+| NSIS | `src-tauri/target/release/bundle/nsis/ZZMM_<version>_x64-setup.exe` |
 
 ## Quick start
 
@@ -137,7 +153,7 @@ installers with
 
 ## Architecture
 
-Filesystem, archive, INI, mesh, and texture work runs in Rust behind Tauri commands; React owns presentation and state.
+Filesystem, archive, INI, mesh, texture, network and text work runs in Rust behind Tauri commands — character detection, the category catalog, GameBanana description parsing and the storefront shelf grouping included. React owns presentation and view state.
 
 | Layer | Choice |
 | --- | --- |
@@ -164,9 +180,12 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 ## Known limitations
 
 - Windows only; encrypted ZIP/RAR archives and some 7z codecs are unsupported.
-- Character grouping is heuristic; ambiguous names land in **Uncategorized**.
-  UI and Bangboo-targeted mods group under GameBanana's **UI** and **Bangboo
-  Skins** categories instead.
+- Character grouping is heuristic; ambiguous names land in **Uncategorized**
+  rather than being guessed from a mod's contents. Any mod's category can be
+  set by hand from its detail panel — the choice is stored in the mod and later
+  scans keep it until you reset it to automatic detection. UI and
+  Bangboo-targeted mods group under GameBanana's **UI** and **Bangboo Skins**
+  categories instead.
 - The 3D preview shows the bind pose (no skinning, morphs, or normal maps); textures are capped at 1024 px and the base mip only.
 - Hotkey conflicts compare keys, not `condition` expressions.
 - GameBanana descriptions render as plain text, and the API exposes no download-count sort.

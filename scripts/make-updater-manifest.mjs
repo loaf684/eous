@@ -3,15 +3,15 @@
  * Build the Tauri updater static manifest (`latest.json`) from the signed
  * bundles produced by `pnpm tauri build`.
  *
- * The manifest names one entry per updater target:
+ * The manifest names one entry per updater target, both of which resolve to the
+ * NSIS installer — the only package a release ships:
  *   windows-x86_64       portable exe (no bundle type) -> NSIS installer
  *   windows-x86_64-nsis  NSIS install                   -> NSIS installer
- *   windows-x86_64-msi   MSI install                    -> MSI installer
  *
  * It refuses to run without `plugins.updater.pubkey`, without a non-empty `.sig`
- * beside every bundle, or when a `.sig` was made with a different minisign key
+ * beside the bundle, or when the `.sig` was made with a different minisign key
  * ID than that public key names, so a release can never advertise a package no
- * client can verify. Nothing is written before both signatures are checked.
+ * client can verify. Nothing is written before the signature is checked.
  *
  * Usage:
  *   node scripts/make-updater-manifest.mjs
@@ -118,14 +118,12 @@ function platform(artifact) {
 const nsis = bundleFile(join(bundleDir, "nsis"), (name) =>
   name.endsWith("-setup.exe"),
 );
-const msi = bundleFile(join(bundleDir, "msi"), (name) => name.endsWith(".msi"));
 
-// Both signatures are validated first (a bad one exits the process), so
-// `latest.json` only ever exists for a release whose packages verify.
+// The signature is validated first (a bad one exits the process), so
+// `latest.json` only ever exists for a release whose package verifies.
 const platforms = {
   "windows-x86_64": platform(nsis),
   "windows-x86_64-nsis": platform(nsis),
-  "windows-x86_64-msi": platform(msi),
 };
 
 const manifest = {

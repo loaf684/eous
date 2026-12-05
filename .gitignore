@@ -33,4 +33,7 @@ freebuff-chat-*.md
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# A literal `~` directory left behind by tooling that expanded a bare `~`
+~
 .aider*

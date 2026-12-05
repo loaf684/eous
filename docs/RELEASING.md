@@ -71,9 +71,10 @@ Repository → Settings → Secrets and variables → Actions:
 4. `.github/workflows/release.yml` runs `pnpm tauri build` with the signing key,
    stages the portable executable, generates `latest.json`, and creates a
    **draft** release.
-5. Inspect the draft: both installers, both `.sig` files, the portable exe, and
-   `latest.json`. Confirm the manifest has `windows-x86_64`,
-   `windows-x86_64-nsis`, `windows-x86_64-msi` and non-empty `signature` values.
+5. Inspect the draft: the NSIS setup executable, the portable executable and
+   `latest.json`. Confirm the manifest has `windows-x86_64` and
+   `windows-x86_64-nsis`, both pointing at the setup exe, with non-empty
+   `signature` values.
 6. Publish the draft. Until then `releases/latest/download/latest.json` still
    resolves to the previous release, so nobody is offered the new build.
 
@@ -90,9 +91,6 @@ Copy-Item src-tauri/target/release/zzmm.exe "ZZMM_${version}_x64_portable.exe"
 
 gh release create "v$version" --draft --generate-notes `
   "src-tauri/target/release/bundle/nsis/ZZMM_${version}_x64-setup.exe" `
-  "src-tauri/target/release/bundle/nsis/ZZMM_${version}_x64-setup.exe.sig" `
-  "src-tauri/target/release/bundle/msi/ZZMM_${version}_x64_en-US.msi" `
-  "src-tauri/target/release/bundle/msi/ZZMM_${version}_x64_en-US.msi.sig" `
   "ZZMM_${version}_x64_portable.exe" `
   latest.json
 ```
