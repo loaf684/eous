@@ -385,11 +385,6 @@ pub struct PreviewTexture {
     /// cloth rely on this; rendering them opaque produces the solid "cards"
     /// that read as overlapping geometry.
     pub has_alpha: bool,
-    /// True when the transparency is *sheer* rather than a cutout: a lace
-    /// bodysuit's mask fades smoothly instead of switching between 0 and 1, and
-    /// an alpha test would punch hard holes in it. The viewer blends those
-    /// instead of testing them.
-    pub alpha_blend: bool,
 }
 
 /// Decoded previews, kept for the life of the process.
@@ -458,27 +453,6 @@ fn uses_alpha(rgba: &[u8]) -> bool {
     rgba.chunks_exact(4).any(|pixel| pixel[3] < 245)
 }
 
-/// True when the (downscaled) pixels fade smoothly instead of switching between
-/// opaque and fully transparent. Hair and leaf cards are binary; a lace or
-/// sheer fabric mask carries mostly partial values, and the viewer must blend
-/// it rather than cut it.
-fn uses_partial_alpha(rgba: &[u8]) -> bool {
-    let mut transparent = 0usize;
-    let mut partial = 0usize;
-    for pixel in rgba.chunks_exact(4) {
-        let alpha = pixel[3];
-        if alpha >= 245 {
-            continue;
-        }
-        transparent += 1;
-        if alpha > 8 {
-            partial += 1;
-        }
-    }
-
-    transparent > 0 && (partial as f32 / transparent as f32) > 0.35
-}
-
 /// Decode a DDS file to a preview texture, keeping the alpha usage flag. The
 /// result is cached for the life of the process (see [`CACHE`]), so a rebuild,
 /// another part binding the same atlas, or another mod shipping the same file
@@ -526,14 +500,12 @@ pub fn load_preview_texture(path: &Path) -> AppResult<Arc<PreviewTexture>> {
         PREVIEW_MAX_SIDE,
     );
     let has_alpha = uses_alpha(&rgba);
-    let alpha_blend = has_alpha && uses_partial_alpha(&rgba);
     let png = encode_png(width, height, &rgba)?;
 
     let texture = Arc::new(PreviewTexture {
         key,
         data_url: format!("data:image/png;base64,{}", STANDARD.encode(png)),
         has_alpha,
-        alpha_blend,
     });
 
     CACHE

@@ -155,9 +155,6 @@ const OUTLINE_THICKNESS = 1.25;
 /** Masked parts (hair, lace) drop the shell over transparent texels too. */
 const OUTLINE_ALPHA_TEST = 0.5;
 
-/** Sheer masks only drop their fully transparent texels. */
-const SHEER_ALPHA_TEST = 0.04;
-
 const OUTLINE_VERTEX_SHADER = /* glsl */ `
   uniform float thickness;
   uniform vec2 resolution;
@@ -207,11 +204,9 @@ interface PartOutlineProps {
   /** The part's diffuse, so cutout cards keep their mask. */
   map: THREE.Texture | null;
   hasMap: boolean;
-  /** Sheer masks keep everything but their fully transparent texels. */
-  sheer: boolean;
 }
 
-function PartOutline({ geometry, visible, map, hasMap, sheer }: PartOutlineProps) {
+function PartOutline({ geometry, visible, map, hasMap }: PartOutlineProps) {
   // The shader converts pixels to clipping offsets, so it needs the canvas size
   // and has to follow every resize (docking and expanding the preview).
   const size = useThree((state) => state.size);
@@ -257,12 +252,8 @@ function PartOutline({ geometry, visible, map, hasMap, sheer }: PartOutlineProps
     (uniforms.resolution.value as THREE.Vector2).set(size.width, size.height);
     uniforms.map.value = hasMap ? map : null;
     uniforms.hasMap.value = hasMap ? 1 : 0;
-    uniforms.alphaTest.value = hasMap
-      ? sheer
-        ? SHEER_ALPHA_TEST
-        : OUTLINE_ALPHA_TEST
-      : 0;
-  }, [material, size.width, size.height, map, hasMap, sheer]);
+    uniforms.alphaTest.value = hasMap ? OUTLINE_ALPHA_TEST : 0;
+  }, [material, size.width, size.height, map, hasMap]);
 
   return <mesh geometry={geometry} material={material} visible={visible} />;
 }
@@ -324,7 +315,6 @@ const PART_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D map;
   uniform float useMap;
   uniform float alphaTest;
-  uniform float alphaBlend;
   uniform vec3 baseColor;
   uniform vec3 keyDirection;
   uniform float keyStrength;
@@ -415,10 +405,7 @@ const PART_FRAGMENT_SHADER = /* glsl */ `
     // without brightening or darkening the authored colour.
     float key = keyStrength * smoothstep(-0.35, 0.75, dot(normal, keyDirection));
 
-    // A sheer mask (lace, stockings) keeps its own alpha so the layer reads as
-    // translucent; a cutout mask was already discarded above.
-    float opacity = alphaBlend > 0.5 ? texel.a : 1.0;
-    gl_FragColor = vec4(albedo * (ambient + key), opacity);
+    gl_FragColor = vec4(albedo * (ambient + key), 1.0);
     #include <colorspace_fragment>
   }
 `;
@@ -501,12 +488,7 @@ function PartMesh({
   // Rust leaves `uvs` empty when no texcoord buffer matched the mesh; mapping
   // the texture anyway would paint the whole part with a single texel.
   const usesMap = mapped !== null;
-  const alphaBlend = Boolean(usesMap && texture?.alphaBlend);
-  const alphaTest = usesMap && texture?.hasAlpha
-    ? texture.alphaBlend
-      ? SHEER_ALPHA_TEST
-      : OUTLINE_ALPHA_TEST
-    : 0;
+  const alphaTest = usesMap && texture?.hasAlpha ? OUTLINE_ALPHA_TEST : 0;
 
   const material = useMemo(() => {
     const spec: RecolorSpec | null = part.recolor;
@@ -516,15 +498,10 @@ function PartMesh({
       // renderer must not add an exposure curve of its own.
       toneMapped: false,
       wireframe,
-      // A sheer layer has to be blended, and must not write depth or it hides
-      // the body it is supposed to cover.
-      transparent: alphaBlend,
-      depthWrite: !alphaBlend,
       uniforms: {
         map: { value: mapped },
         useMap: { value: usesMap ? 1 : 0 },
         alphaTest: { value: alphaTest },
-        alphaBlend: { value: alphaBlend ? 1 : 0 },
         baseColor: { value: new THREE.Color(UNTEXTURED_COLOR) },
         keyDirection: { value: keyDirection },
         keyStrength: { value: KEY_LIGHT.strength },
@@ -559,7 +536,7 @@ function PartMesh({
       fragmentShader: PART_FRAGMENT_SHADER,
     });
     return built;
-  }, [mapped, usesMap, alphaTest, alphaBlend, keyDirection, wireframe, part.recolor]);
+  }, [mapped, usesMap, alphaTest, keyDirection, wireframe, part.recolor]);
 
   useEffect(() => () => material.dispose(), [material]);
 
@@ -571,7 +548,6 @@ function PartMesh({
           visible={visible}
           map={mapped}
           hasMap={usesMap}
-          sheer={alphaBlend}
         />
       ) : null}
     </mesh>

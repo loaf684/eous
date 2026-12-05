@@ -45,8 +45,6 @@ export interface PreviewTexture {
   url: string;
   /** True when the map has a non-opaque alpha channel (cutout hair/cloth). */
   hasAlpha: boolean;
-  /** True when that alpha is sheer (lace, stockings): blend it, do not cut it. */
-  alphaBlend: boolean;
 }
 
 export interface MeshPreview {
