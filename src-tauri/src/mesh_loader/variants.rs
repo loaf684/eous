@@ -847,12 +847,15 @@ impl Harvest {
         let Some(resources) = self.section_diffuse.get(section) else {
             continue;
         };
-        let Some(resource) = resources.first() else {
+        // The *last* colour the group binds is the one in effect for the draws
+        // the mod submits after its material swaps: a dump binds the outfit's
+        // atlas after the captured predecessors, and the first binding would
+        // paint the mesh with the wrong sheet.
+        let Some(resource) = resources.last() else {
             continue;
         };
-        shared
-            .entry(hash.clone())
-            .or_insert_with(|| resource.clone());
+        let entry = shared.entry(hash.clone()).or_default();
+        *entry = resource.clone();
     }
     if shared.is_empty() {
         return;
@@ -889,6 +892,11 @@ impl Harvest {
     }
 
     for (index, hash) in by_index {
+        // The guess from an unevaluable branch wins here: it is the colour the
+        // mod's own line names for these draws (`Resource119`, the game's
+        // captured atlas). A deterministic sibling binding is only the fallback
+        // — an outfit atlas painted over the game's mesh samples the wrong
+        // sheet, which reads as holes and smears.
         let Some(resource) = guessed.get(&hash).or_else(|| shared.get(&hash)) else {
             continue;
         };
