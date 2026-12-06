@@ -670,7 +670,20 @@ fn build_preview(
         }
         match positions.iter().position(|kept| kept.part_key() == key) {
             Some(existing) => {
-                if rank(&position) < rank(&positions[existing]) {
+                let kept = &positions[existing];
+                // The binding the toggle state actually takes wins over the
+                // one 3DMigoto would only reach after a variant key press:
+                // merged mods give every variant the same buffer names, and
+                // file order would otherwise decide.
+                let better = match (
+                    harvest.actively_binds_position(&position.section),
+                    harvest.actively_binds_position(&kept.section),
+                ) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ => rank(&position) < rank(kept),
+                };
+                if better {
                     positions[existing] = position;
                 }
             }
@@ -3816,8 +3829,18 @@ drawindexed = 3, 0, 0
             parsed.push((relative, path, parser::split_lines(&content)));
         }
         println!("files: {}", parsed.len());
-        let state = ToggleState::default();
+        let mut state = ToggleState::default();
+        for (_, _, lines) in &parsed {
+            variants::collect_defaults(lines, &mut state);
+        }
+        if let Ok(raw) = std::env::var("ZZMM_DIAG_TOGGLE") {
+            if let Some((name, value)) = raw.split_once('=') {
+                state.set(name.trim(), value.trim());
+                println!("TOGGLE {name}={value}");
+            }
+        }
         let harvest = harvest_all(&parsed, &state);
+
 
         let mut sections: Vec<&String> = harvest.section_hashes.keys().collect();
         sections.sort();
@@ -3879,9 +3902,20 @@ drawindexed = 3, 0, 0
             folders.retain(|folder| folder == &only);
         }
 
+        // `ZZMM_SWEEP_TOGGLE=variant=1` renders each folder under one toggle
+        // value, which is how a mod's variants are compared without the UI.
+        let override_value = std::env::var("ZZMM_SWEEP_TOGGLE").ok().and_then(|raw| {
+            let (name, value) = raw.split_once('=')?;
+            Some(PreviewToggleValue {
+                name: name.trim().to_string(),
+                value: value.trim().to_string(),
+            })
+        });
+
         for folder in folders {
             let started = std::time::Instant::now();
-            match build_preview(&root, &folder, None) {
+            let overrides = override_value.clone().map(|value| vec![value]);
+            match build_preview(&root, &folder, overrides) {
                 Ok(preview) => eprintln!(
                     "OK   {folder} | parts={} | tex={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
                     preview.parts.len(),

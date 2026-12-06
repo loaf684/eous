@@ -130,6 +130,12 @@ pub struct Harvest {
     /// part the game does not draw (a commented-out/disabled variant), so the
     /// preview must not render it.
     pub bound_positions: HashSet<String>,
+    /// Position resources a `vb0` line bound inside a branch the toggle state
+    /// *takes*. A merged mod gives every variant the same buffer names in its
+    /// own folder (`000_…Position.buf` under `assets/variant_01` and `…/02`),
+    /// so `bound_positions` alone cannot tell which of them the game draws now;
+    /// the preview picks the active one instead of the first by file order.
+    pub active_positions: HashSet<String>,
     /// Index resources that appear on an `ib =` binding line at all. An index
     /// buffer that is only declared is never submitted.
     pub bound_indices: HashSet<String>,
@@ -277,6 +283,14 @@ impl Harvest {
             .any(|bound| bound.eq_ignore_ascii_case(resource_section))
     }
 
+    /// True when this exact resource was bound to a position slot inside a
+    /// branch the current toggle state takes.
+    pub fn actively_binds_position(&self, resource_section: &str) -> bool {
+        self.active_positions
+            .iter()
+            .any(|bound| bound.eq_ignore_ascii_case(resource_section))
+    }
+
     /// True when an index resource, or a sibling naming the same component,
     /// appears on an `ib` binding line.
     pub fn binds_index(&self, section: &str) -> bool {
@@ -341,6 +355,7 @@ impl Harvest {
         self.index_first.extend(other.index_first);
         self.named_textures.extend(other.named_textures);
         self.bound_positions.extend(other.bound_positions);
+        self.active_positions.extend(other.active_positions);
         self.bound_indices.extend(other.bound_indices);
         for (name, sources) in other.compute_sources {
             self.compute_sources
@@ -838,6 +853,9 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
     for (name, sources) in &out.compute_sources {
         if out.bound_positions.contains(name) {
             out.bound_positions.extend(sources.iter().cloned());
+        }
+        if out.active_positions.contains(name) {
+            out.active_positions.extend(sources.iter().cloned());
         }
     }
 
@@ -1410,8 +1428,11 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
     // how to submit that resource. The preview uses this to tell a
     // declared-but-never-bound part (e.g. Pulchra Body2, whose position and
     // index overrides are commented out) from a live one.
-    for (resource, _) in &positions {
+    for (resource, active) in &positions {
         out.bound_positions.insert((*resource).to_string());
+        if *active {
+            out.active_positions.insert((*resource).to_string());
+        }
     }
     for (resource, _) in &indexes {
         out.bound_indices.insert((*resource).to_string());
@@ -1915,7 +1936,10 @@ enum Token {
     Var(String),
     Number(f64),
     Text(String),
-    Word,
+    /// A bare name: `DRAW_TYPE`, `active`, `vs`, `cursor_showing`. 3DMigoto
+    /// reads these from the same store as `$variables`, so the parser looks the
+    /// name up there and only stays undecided when nothing defines it.
+    Word(String),
     Op(String),
 }
 
@@ -2021,10 +2045,7 @@ fn tokenize(expr: &str) -> Vec<Token> {
 
         match raw.parse::<f64>() {
             Ok(number) => tokens.push(Token::Number(number)),
-            Err(_) => {
-                let _ = raw;
-                tokens.push(Token::Word);
-            }
+            Err(_) => tokens.push(Token::Word(raw)),
         }
     }
 
@@ -2197,10 +2218,22 @@ impl ExprParser<'_> {
                     Err(_) => Ok(Some(Value::Text(raw.to_string()))),
                 }
             }
-            // System values (`DRAW_TYPE`, `cursor_showing`, ...) are unknown, so
-            // the comparison stays undecided and the caller fails open. A
-            // missing operand is likewise undecided.
-            Some(Token::Word | Token::Op(_)) | None => Ok(None),
+            Some(Token::Word(name)) => {
+                // `DRAW_TYPE == 1` / `active == 1`: 3DMigoto exposes the system
+                // values in the same store the `$` variables live in, and the
+                // preview seeds the ones it knows (`draw_type`, `active`). A
+                // name nothing defines stays undecided, so the caller fails
+                // open rather than inventing a value.
+                match self.state.value(&name.to_ascii_lowercase()) {
+                    Some(raw) => match raw.parse::<f64>() {
+                        Ok(number) => Ok(Some(Value::Number(number))),
+                        Err(_) => Ok(Some(Value::Text(raw.to_string()))),
+                    },
+                    None => Ok(None),
+                }
+            }
+            // Operators and a missing operand are undecided.
+            Some(Token::Op(_)) | None => Ok(None),
         }
     }
 }
@@ -3049,15 +3082,23 @@ mod tests {
 
     #[test]
     fn evaluates_simple_comparisons() {
-        let state = state(&[("swapkey", "1")]);
+        let saved = state(&[("swapkey", "1")]);
 
-        assert_eq!(evaluate("$swapkey == 1", &state), Ok(true));
-        assert_eq!(evaluate("$swapkey != 1", &state), Ok(false));
-        assert_eq!(evaluate("$swapkey", &state), Ok(true));
+        assert_eq!(evaluate("$swapkey == 1", &saved), Ok(true));
+        assert_eq!(evaluate("$swapkey != 1", &saved), Ok(false));
+        assert_eq!(evaluate("$swapkey", &saved), Ok(true));
         // A variable with no saved value defaults to off (0).
-        assert_eq!(evaluate("$missing == 1", &state), Ok(false));
-        // System values expressed as bare words cannot be evaluated.
-        assert_eq!(evaluate("DRAW_TYPE == 1", &state), Err(ConditionError::Undecided));
+        assert_eq!(evaluate("$missing == 1", &saved), Ok(false));
+        // A bare name nothing defines stays undecided.
+        assert_eq!(
+            evaluate("DRAW_TYPE == 1", &saved),
+            Err(ConditionError::Undecided)
+        );
+        // The same comparison decides once the state carries the system value,
+        // which is how a dump's `if DRAW_TYPE == 1` branch is picked.
+        let seeded = state(&[("draw_type", "1")]);
+        assert_eq!(evaluate("DRAW_TYPE == 1", &seeded), Ok(true));
+        assert_eq!(evaluate("DRAW_TYPE == 2 || DRAW_TYPE == 4", &seeded), Ok(false));
     }
 
     #[test]
