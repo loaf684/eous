@@ -1745,6 +1745,12 @@ fn select_index_plan(
     let position = buffers
         .iter()
         .find(|buffer| buffer.section.eq_ignore_ascii_case(position_section));
+    // A merged mod keeps one folder per variant (`assets/variant_01`, `…/02`)
+    // and gives all of them the same `003_…A.ib` name, so the *file path* is
+    // what tells two candidates apart: an index buffer of another variant fits
+    // this vertex buffer by count but indexes a different vertex layout, which
+    // draws a mesh exploded across the stage. Every candidate list, fallbacks
+    // included, stays inside the position's own folder.
     let position_core = resources::component_core(position_section);
     let fits = |buffer: &IniResource| {
         index_fits_position(
@@ -1786,6 +1792,7 @@ fn select_index_plan(
                     .position_for_index(&buffer.section)
                     .is_none_or(|bound| harvest.is_position_alias(bound, position_section))
             })
+            .filter(|buffer| position.is_none_or(|own| same_variant(own, buffer)))
             .filter(|buffer| fits(buffer))
             .cloned()
             .collect();
@@ -1801,6 +1808,7 @@ fn select_index_plan(
             .filter(|buffer| buffer.is_index())
             .filter(|buffer| !harvest.hides(&buffer.section))
             .filter(|buffer| !harvest.has_index_bindings() || harvest.binds_index(&buffer.section))
+            .filter(|buffer| position.is_none_or(|own| same_variant(own, buffer)))
             .filter(|buffer| fits(buffer))
             .cloned()
             .collect();
@@ -3887,7 +3895,13 @@ drawindexed = 3, 0, 0
                     preview
                         .parts
                         .iter()
-                        .map(|part| format!("{} v{} t{}", part.name, part.vertex_count, part.triangle_count))
+                        .map(|part| format!(
+                            "{} v{} t{} far={:.0}%",
+                            part.name,
+                            part.vertex_count,
+                            part.triangle_count,
+                            far_edge_percent(part)
+                        ))
                         .take(8)
                         .collect::<Vec<_>>(),
                     preview
@@ -3904,6 +3918,82 @@ drawindexed = 3, 0, 0
                 ),
             }
         }
+    }
+
+    /// Share of this part's triangles whose longest edge spans more than a
+    /// fifth of the part's own bounding box. A correct mesh sits near zero; an
+    /// index buffer paired with a vertex buffer it does not belong to (another
+    /// variant's layout, a wrong stride) smears triangles across the whole box
+    /// and reads as tens of percent. The library sweep prints it so a pairing
+    /// regression cannot pass unnoticed.
+    fn far_edge_percent(part: &crate::mesh_loader::model::MeshPart) -> f32 {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let Ok(position_bytes) = STANDARD.decode(&part.positions) else {
+            return 0.0;
+        };
+        let Ok(index_bytes) = STANDARD.decode(&part.indices) else {
+            return 0.0;
+        };
+        let positions: Vec<f32> = position_bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+        let indices: Vec<u32> = index_bytes
+            .chunks_exact(4)
+            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+        if positions.len() < 9 || indices.len() < 3 {
+            return 0.0;
+        }
+
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for vertex in positions.chunks_exact(3) {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(vertex[axis]);
+                max[axis] = max[axis].max(vertex[axis]);
+            }
+        }
+        let diagonal = ((max[0] - min[0]).powi(2)
+            + (max[1] - min[1]).powi(2)
+            + (max[2] - min[2]).powi(2))
+        .sqrt();
+        if !diagonal.is_finite() || diagonal <= 0.0 {
+            return 0.0;
+        }
+
+        let vertex = |index: u32| -> Option<[f32; 3]> {
+            let at = index as usize * 3;
+            let slice = positions.get(at..at + 3)?;
+            Some([slice[0], slice[1], slice[2]])
+        };
+        let limit = diagonal * 0.2;
+        let mut far = 0usize;
+        let mut total = 0usize;
+        for triangle in indices.chunks_exact(3).take(4000) {
+            let (Some(a), Some(b), Some(c)) = (
+                vertex(triangle[0]),
+                vertex(triangle[1]),
+                vertex(triangle[2]),
+            ) else {
+                continue;
+            };
+            for (left, right) in [(a, b), (b, c), (c, a)] {
+                let distance = ((left[0] - right[0]).powi(2)
+                    + (left[1] - right[1]).powi(2)
+                    + (left[2] - right[2]).powi(2))
+                .sqrt();
+                total += 1;
+                if distance > limit {
+                    far += 1;
+                }
+            }
+        }
+        if total == 0 {
+            return 0.0;
+        }
+        far as f32 * 100.0 / total as f32
     }
 
     #[test]

@@ -502,7 +502,7 @@ function PartMesh({
         map: { value: mapped },
         useMap: { value: usesMap ? 1 : 0 },
         alphaTest: { value: alphaTest },
-        baseColor: { value: new THREE.Color(UNTEXTURED_COLOR) },
+        baseColor: { value: new THREE.Color(CLAY_COLOR) },
         keyDirection: { value: keyDirection },
         keyStrength: { value: KEY_LIGHT.strength },
         ambient: { value: AMBIENT },
@@ -554,8 +554,8 @@ function PartMesh({
   );
 }
 
-/** A part with no colour map is drawn in a neutral clay. */
-const UNTEXTURED_COLOR = "#9aa3ad";
+/** A part with no colour map is drawn in the clay stand-in. */
+const CLAY_COLOR = "#c9b19a";
 
 /** Vertical field of view of the preview camera, in degrees. */
 const CAMERA_FOV = 38;
