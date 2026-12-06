@@ -703,10 +703,25 @@ export function ModelViewer({
     releaseUnusedTextures(used);
   });
 
+  // ZZZ authors in Unity's left-handed space (+X right, +Y up, +Z forward) while
+  // three.js is right-handed: drawing that data as-is mirrors the character,
+  // so her left hand lands where her right one belongs. Flipping X on the
+  // orientation group is the handedness conversion — three.js flips the winding
+  // for a negative-determinant object, so the ink shell and culling stay right.
+  // The translation cancels the mirrored centre: `scale` applies to the local
+  // point first, then the rotation, so `T = -R·S·center`.
   const orientation =
     upAxis === "y"
-      ? { rotation: [0, 0, 0] as [number, number, number], position: [-center.x, -center.y, -center.z] as [number, number, number] }
-      : { rotation: [-Math.PI / 2, 0, 0] as [number, number, number], position: [-center.x, -center.z, center.y] as [number, number, number] };
+      ? {
+          rotation: [0, 0, 0] as [number, number, number],
+          scale: [-1, 1, 1] as [number, number, number],
+          position: [center.x, -center.y, -center.z] as [number, number, number],
+        }
+      : {
+          rotation: [-Math.PI / 2, 0, 0] as [number, number, number],
+          scale: [-1, 1, 1] as [number, number, number],
+          position: [center.x, -center.z, center.y] as [number, number, number],
+        };
 
   // The ink shell is a *filled* back-face surface, and Wire draws edges only: an
   // ink shell would fill the gaps the wireframe exists to show. Wire never inks.
@@ -746,7 +761,11 @@ export function ModelViewer({
 
         {/* World = T · R · local; the translation moves the rotated centre to
             the origin so orbiting stays centred on the character. */}
-        <group position={orientation.position} rotation={orientation.rotation}>
+        <group
+          position={orientation.position}
+          rotation={orientation.rotation}
+          scale={orientation.scale}
+        >
           {parts.map((part, index) => (
             <PartMesh
               key={`${part.name}-${index}`}
