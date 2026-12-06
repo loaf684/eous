@@ -66,6 +66,8 @@ type ViewerMode = "image" | "3d";
  * pipeline test pins the same sentence.
  */
 const TEXTURE_WARNING_PREFIX = "texture could not be decoded";
+/** A part whose index buffer does not belong to its vertex buffer. */
+const MESH_WARNING_PREFIX = "mesh pairing";
 
 const HOTKEY_TYPES = ["activate", "hold", "toggle", "cycle"] as const;
 
@@ -487,6 +489,17 @@ export function ModDetailPanel({
       ),
     [previewForMod],
   );
+
+  // A part drawn from an index buffer that belongs to another variant's vertex
+  // layout shows up as triangles smeared across the stage. Say so instead of
+  // leaving the shape unexplained.
+  const mispairedParts = useMemo(
+    () =>
+      (previewForMod?.warnings ?? []).filter((warning) =>
+        warning.startsWith(MESH_WARNING_PREFIX),
+      ),
+    [previewForMod],
+  );
   // A handful of controls reads well as one strip. Menu mods expose 12-25 of
   // them, and a wrapping strip for those buries the panel: more than 8 get a
   // bounded, scrollable two-column list instead.
@@ -826,6 +839,17 @@ export function ModDetailPanel({
                 >
                   {mod.displayName}
                 </div>
+              ) : null}
+
+              {viewerMode === "3d" && mispairedParts.length > 0 ? (
+                <p
+                  className="absolute bottom-3 right-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
+                  title={mispairedParts.join("\n")}
+                >
+                  {`${mispairedParts.length} part${
+                    mispairedParts.length === 1 ? "" : "s"
+                  } does not match its index buffer.`}
+                </p>
               ) : null}
 
               {viewerMode === "3d" && undecodedTextures.length > 0 ? (

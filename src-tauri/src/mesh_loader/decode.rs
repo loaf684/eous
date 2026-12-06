@@ -110,6 +110,66 @@ fn robust_spans(bytes: &[u8], stride: usize, count: usize) -> Option<[f32; 3]> {
     Some(spans)
 }
 
+/// Share of triangles whose longest edge spans more than a fifth of the mesh's
+/// bounding box, sampled from the first `4000` triangles.
+///
+/// A mesh whose index buffer belongs to its vertex buffer sits near zero. An
+/// index buffer from another variant (or a stride read wrong) indexes a foreign
+/// vertex layout, and the triangles smear across the whole box: that reads as
+/// tens of percent, which is what the preview warns about instead of drawing
+/// spikes without explanation.
+pub fn far_edge_share(positions: &[[f32; 3]], indices: &[u32]) -> f32 {
+    if positions.len() < 3 || indices.len() < 3 {
+        return 0.0;
+    }
+
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for vertex in positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(vertex[axis]);
+            max[axis] = max[axis].max(vertex[axis]);
+        }
+    }
+    let diagonal = ((max[0] - min[0]).powi(2)
+        + (max[1] - min[1]).powi(2)
+        + (max[2] - min[2]).powi(2))
+    .sqrt();
+    if !diagonal.is_finite() || diagonal <= 0.0 {
+        return 0.0;
+    }
+
+    let vertex = |index: u32| -> Option<[f32; 3]> {
+        positions.get(index as usize).copied()
+    };
+    let limit = diagonal * 0.2;
+    let mut far = 0usize;
+    let mut total = 0usize;
+    for triangle in indices.chunks_exact(3).take(4000) {
+        let (Some(a), Some(b), Some(c)) = (
+            vertex(triangle[0]),
+            vertex(triangle[1]),
+            vertex(triangle[2]),
+        ) else {
+            continue;
+        };
+        for (left, right) in [(a, b), (b, c), (c, a)] {
+            let distance = ((left[0] - right[0]).powi(2)
+                + (left[1] - right[1]).powi(2)
+                + (left[2] - right[2]).powi(2))
+            .sqrt();
+            total += 1;
+            if distance > limit {
+                far += 1;
+            }
+        }
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    far as f32 / total as f32
+}
+
 /// True when a decoded stride looks like vertex positions: finite values, a
 /// believable size, and movement on at least two axes.
 fn plausible_positions(spans: &[f32; 3]) -> bool {
@@ -491,6 +551,38 @@ pub fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    use super::far_edge_share;
+
+    #[test]
+    fn far_edge_share_separates_a_clean_mesh_from_a_foreign_index_buffer() {
+        // A 20x20 grid: 400 vertices, 722 triangles, all edges short.
+        let grid: Vec<[f32; 3]> = (0..20)
+            .flat_map(|y| (0..20).map(move |x| [x as f32 * 0.05, y as f32 * 0.05, 0.0]))
+            .collect();
+        let mut clean: Vec<u32> = Vec::new();
+        for y in 0..19u32 {
+            for x in 0..19u32 {
+                let corner = y * 20 + x;
+                clean.extend_from_slice(&[corner, corner + 1, corner + 20]);
+                clean.extend_from_slice(&[corner + 1, corner + 21, corner + 20]);
+            }
+        }
+        assert_eq!(far_edge_share(&grid, &clean), 0.0);
+
+        // The same indices against a shuffled vertex buffer: the canonical
+        // "another variant's layout" mistake, which must read as exploded.
+        let mut shuffled = grid.clone();
+        for (index, vertex) in shuffled.iter_mut().enumerate() {
+            let other = (index * 137) % grid.len();
+            *vertex = grid[other];
+        }
+        assert!(
+            far_edge_share(&shuffled, &clean) > 0.15,
+            "a foreign vertex layout has to read as exploded"
+        );
+    }
+
+
     use super::*;
 
     fn floats(values: &[f32]) -> Vec<u8> {

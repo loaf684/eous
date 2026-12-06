@@ -993,6 +993,21 @@ fn build_preview(
             let indices = piece.indices;
             let normals = decode::compute_normals(&vertices, &indices);
 
+            // A genuine pairing sits near zero on this metric; an index buffer
+            // from another variant reads as tens of percent. Only large meshes
+            // are judged: a 22-triangle prop spreads across its own box by
+            // nature, and a small knife can reach a few percent legitimately.
+            if indices.len() / 3 >= 300 {
+                let share = decode::far_edge_share(&vertices, &indices);
+                if share >= 0.15 {
+                    warnings.push(format!(
+                        "mesh pairing: {}: {:.0}% of the triangles span the whole part; its index buffer does not match this vertex buffer.",
+                        piece.label,
+                        share * 100.0
+                    ));
+                }
+            }
+
             let piece_scope = piece
                 .index_resource
                 .as_ref()
@@ -3917,13 +3932,14 @@ drawindexed = 3, 0, 0
             let overrides = override_value.clone().map(|value| vec![value]);
             match build_preview(&root, &folder, overrides) {
                 Ok(preview) => eprintln!(
-                    "OK   {folder} | parts={} | tex={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
+                    "OK   {folder} | parts={} | tex={} | warn={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
                     preview.parts.len(),
                     preview
                         .parts
                         .iter()
                         .filter(|part| part.texture.is_some())
                         .count(),
+                    preview.warnings.len(),
                     preview.toggles.len(),
                     started.elapsed().as_millis(),
                     preview
@@ -3954,12 +3970,8 @@ drawindexed = 3, 0, 0
         }
     }
 
-    /// Share of this part's triangles whose longest edge spans more than a
-    /// fifth of the part's own bounding box. A correct mesh sits near zero; an
-    /// index buffer paired with a vertex buffer it does not belong to (another
-    /// variant's layout, a wrong stride) smears triangles across the whole box
-    /// and reads as tens of percent. The library sweep prints it so a pairing
-    /// regression cannot pass unnoticed.
+    /// Decode a part and report the share of triangles that span the whole
+    /// mesh — the library sweep's pairing check.
     fn far_edge_percent(part: &crate::mesh_loader::model::MeshPart) -> f32 {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
 
@@ -3969,65 +3981,20 @@ drawindexed = 3, 0, 0
         let Ok(index_bytes) = STANDARD.decode(&part.indices) else {
             return 0.0;
         };
-        let positions: Vec<f32> = position_bytes
-            .chunks_exact(4)
-            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        let positions: Vec<[f32; 3]> = position_bytes
+            .chunks_exact(12)
+            .map(|chunk| {
+                let value = |at: usize| {
+                    f32::from_le_bytes([chunk[at], chunk[at + 1], chunk[at + 2], chunk[at + 3]])
+                };
+                [value(0), value(4), value(8)]
+            })
             .collect();
         let indices: Vec<u32> = index_bytes
             .chunks_exact(4)
             .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();
-        if positions.len() < 9 || indices.len() < 3 {
-            return 0.0;
-        }
-
-        let mut min = [f32::MAX; 3];
-        let mut max = [f32::MIN; 3];
-        for vertex in positions.chunks_exact(3) {
-            for axis in 0..3 {
-                min[axis] = min[axis].min(vertex[axis]);
-                max[axis] = max[axis].max(vertex[axis]);
-            }
-        }
-        let diagonal = ((max[0] - min[0]).powi(2)
-            + (max[1] - min[1]).powi(2)
-            + (max[2] - min[2]).powi(2))
-        .sqrt();
-        if !diagonal.is_finite() || diagonal <= 0.0 {
-            return 0.0;
-        }
-
-        let vertex = |index: u32| -> Option<[f32; 3]> {
-            let at = index as usize * 3;
-            let slice = positions.get(at..at + 3)?;
-            Some([slice[0], slice[1], slice[2]])
-        };
-        let limit = diagonal * 0.2;
-        let mut far = 0usize;
-        let mut total = 0usize;
-        for triangle in indices.chunks_exact(3).take(4000) {
-            let (Some(a), Some(b), Some(c)) = (
-                vertex(triangle[0]),
-                vertex(triangle[1]),
-                vertex(triangle[2]),
-            ) else {
-                continue;
-            };
-            for (left, right) in [(a, b), (b, c), (c, a)] {
-                let distance = ((left[0] - right[0]).powi(2)
-                    + (left[1] - right[1]).powi(2)
-                    + (left[2] - right[2]).powi(2))
-                .sqrt();
-                total += 1;
-                if distance > limit {
-                    far += 1;
-                }
-            }
-        }
-        if total == 0 {
-            return 0.0;
-        }
-        far as f32 * 100.0 / total as f32
+        decode::far_edge_share(&positions, &indices) * 100.0
     }
 
     #[test]
