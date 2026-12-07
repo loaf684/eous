@@ -2,7 +2,6 @@
 
 # ZZMM
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/loaf684/zzmm)](https://github.com/loaf684/zzmm/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](#requirements)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app)
@@ -35,7 +34,7 @@ ZZMM keeps your Zenless Zone Zero mod library organized: it scans your Mods fold
 - [Privacy and safety](#privacy-and-safety)
 - [Known limitations](#known-limitations)
 - [Development](#development)
-- [Credits and license](#credits-and-license)
+- [Credits](#credits)
 
 ## Screenshots
 
@@ -191,8 +190,10 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 Signed release builds need `TAURI_SIGNING_PRIVATE_KEY`; see [docs/RELEASING.md](docs/RELEASING.md) for the keypair, the `plugins.updater.pubkey` field, GitHub secrets, and `scripts/make-updater-manifest.mjs`.
 
-## Credits and license
+## Credits
 
 Thanks to [ZZMI/XXMI](https://github.com/SpectrumQT/XXMI-Launcher), [3DMigoto](https://github.com/bo3b/3Dmigoto), and [GameBanana](https://gamebanana.com); built with Tauri, React, Vite, and three.js.
 
-Issues and pull requests are welcome at [loaf684/zzmm](https://github.com/loaf684/zzmm). [MIT](LICENSE) © 2026 bread.
+Issues and pull requests are welcome at [loaf684/zzmm](https://github.com/loaf684/zzmm). © 2026 bread.
+
+The 3D preview fetches the game's own per-component model assets from the community [ZZ-Model-Importer-Assets](https://github.com/leotorrez/ZZ-Model-Importer-Assets) repository at runtime. They stay the work of their authors, keep their own license, and are never bundled with ZZMM.
