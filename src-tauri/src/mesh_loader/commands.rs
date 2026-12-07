@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::State;
 
 use crate::error::{AppError, AppResult};
 use crate::ini_parser::commands::collect_ini_files;
@@ -18,7 +18,6 @@ use crate::mesh_loader::sync::{self, TogglePlan};
 use crate::mesh_loader::toggles;
 use crate::mesh_loader::variants::{self, Harvest, ToggleState};
 use crate::mesh_loader::{encode_f32, encode_u32};
-use crate::model_assets;
 use crate::mods::{actions, metadata, scanner};
 use crate::state::AppState;
 use crate::texture;
@@ -57,66 +56,15 @@ fn mods_dir(state: &AppState) -> AppResult<PathBuf> {
 
 #[tauri::command]
 pub async fn load_mod_preview(
-    app: AppHandle,
     state: State<'_, AppState>,
     folder_name: String,
     toggles: Option<Vec<PreviewToggleValue>>,
 ) -> AppResult<MeshPreview> {
     let mods = mods_dir(&state)?;
 
-    // The synced community assets are optional: without them every part a mod
-    // leaves untextured stays neutral, exactly as before.
-    let assets = model_assets::assets_dir(&app)
-        .ok()
-        .filter(|dir| dir.is_dir());
-    let fetch_from = assets.clone();
-
-    let (mut preview, pending) = tauri::async_runtime::spawn_blocking(move || {
-        let mut pending = Vec::new();
-        let preview = build_preview_with(
-            &mods,
-            &folder_name,
-            toggles,
-            assets.as_deref(),
-            &mut pending,
-        )?;
-        Ok::<_, AppError>((preview, pending))
-    })
-    .await
-    .map_err(|error| AppError::Task(error.to_string()))??;
-
-    // The build itself never touches the network: it hands back the sheets it
-    // could not find locally and they are fetched here, then decoded once.
-    if let Some(dir) = fetch_from {
-        if let Some(commit) = model_assets::pinned_commit(&dir) {
-            for request in pending {
-                let path = match model_assets::ensure_file(&dir, &commit, &request.remote).await {
-                    Ok(path) => path,
-                    Err(error) => {
-                        log::warn!("Base sheet {} unavailable: {error}", request.remote);
-                        continue;
-                    }
-                };
-                match texture::load_preview_texture(&path) {
-                    Ok(loaded) => {
-                        preview.textures.insert(
-                            loaded.key.clone(),
-                            PreviewTexture {
-                                url: loaded.data_url.clone(),
-                                has_alpha: loaded.has_alpha,
-                            },
-                        );
-                        if let Some(part) = preview.parts.get_mut(request.part) {
-                            part.texture = Some(loaded.key.clone());
-                        }
-                    }
-                    Err(error) => log::warn!("Base sheet {} undecodable: {error}", path.display()),
-                }
-            }
-        }
-    }
-
-    Ok(preview)
+    tauri::async_runtime::spawn_blocking(move || build_preview(&mods, &folder_name, toggles))
+        .await
+        .map_err(|error| AppError::Task(error.to_string()))?
 }
 
 /// A parsed INI: its path relative to the mod root, its absolute path, and the
@@ -460,31 +408,10 @@ fn read_preview_toggles(
     })
 }
 
-/// One part the mod paints with nothing, and the game's own sheet for it: the
-/// caller fetches the sheet and finishes the part.
-pub struct BaseSheetRequest {
-    pub part: usize,
-    /// Repository-relative path of the sheet.
-    pub remote: String,
-}
-
-/// Build a preview without the community assets (tests, the library sweep).
-#[cfg(test)]
 fn build_preview(
     mods: &Path,
     folder_name: &str,
     overrides: Option<Vec<PreviewToggleValue>>,
-) -> AppResult<MeshPreview> {
-    let mut pending = Vec::new();
-    build_preview_with(mods, folder_name, overrides, None, &mut pending)
-}
-
-fn build_preview_with(
-    mods: &Path,
-    folder_name: &str,
-    overrides: Option<Vec<PreviewToggleValue>>,
-    assets: Option<&Path>,
-    pending: &mut Vec<BaseSheetRequest>,
 ) -> AppResult<MeshPreview> {
     let root = actions::mod_dir(mods, folder_name)?;
     let meta = metadata::read(&root);
@@ -496,14 +423,6 @@ fn build_preview_with(
         .unwrap_or_else(|| base_name.clone());
 
     let mut warnings = Vec::new();
-    // Parts left without a colour map, and the hashes that identify them: a
-    // mod's `hash =` is the hash of the buffer it replaces, and the community
-    // index records exactly those hashes per component.
-    let mut untextured_parts: Vec<(usize, String)> = Vec::new();
-    let mut base_needs: Vec<(usize, Vec<String>)> = Vec::new();
-    let asset_index = assets
-        .map(model_assets::index::AssetIndex::load)
-        .filter(|index| !index.is_empty());
     let mut buffers: Vec<IniResource> = Vec::new();
     let mut textures: Vec<IniResource> = Vec::new();
 
@@ -1162,11 +1081,8 @@ fn build_preview_with(
                 && ships_diffuse
                 && uvs.is_some()
             {
-                untextured_parts.push((
-                    parts.len(),
-                    format!(
-                        "{label}: no diffuse texture is shipped for this part; rendered with the neutral material."
-                    ),
+                warnings.push(format!(
+                    "{label}: no diffuse texture is shipped for this part; rendered with the neutral material."
                 ));
             }
 
@@ -1202,68 +1118,6 @@ fn build_preview_with(
                 texture: texture_match.key,
                 recolor: piece.recolor,
             });
-
-            if parts.last().is_some_and(|part| part.texture.is_none()) {
-                // The hash that identifies the game's component is the one on
-                // the section that *draws* this index buffer, not on the IB's
-                // own `[Resource…]` declaration: `hash =` matches the resource
-                // the game bound. A dump spreads one mesh over several
-                // overrides, so every section that binds this IB contributes.
-                let mut hashes: Vec<String> = Vec::new();
-                if let Some(resource) = &piece.index_resource {
-                    let ib = resource.section.to_ascii_lowercase();
-                    for (section, indices) in &harvest.section_indices {
-                        if !indices.iter().any(|index| index.eq_ignore_ascii_case(&ib)) {
-                            continue;
-                        }
-                        if let Some(hash) = harvest.section_hashes.get(section) {
-                            hashes.push(hash.clone());
-                        }
-                    }
-                    if let Some(hash) = harvest.section_hashes.get(&ib) {
-                        hashes.push(hash.clone());
-                    }
-                }
-                hashes.sort();
-                hashes.dedup();
-                if !hashes.is_empty() {
-                    base_needs.push((parts.len() - 1, hashes));
-                }
-            }
-        }
-    }
-
-    // A part the mod leaves to the game is still painted by the game: hand it
-    // the same component's own sheet from the synced copy. A sheet that is not
-    // on disk yet is requested from the caller instead, so this build stays
-    // offline and the sweep keeps its numbers.
-    if let Some(index) = &asset_index {
-        for (part, hashes) in base_needs {
-            let Some(component) = index.resolve(&hashes) else {
-                continue;
-            };
-            let Some(sheet) = index.diffuse_sheet(component) else {
-                continue;
-            };
-            let local = index.local_path(&sheet);
-            if local.is_file() {
-                let matched = finish_texture_path(&local, &mut warnings, &mut texture_cache);
-                if let Some(key) = matched.key {
-                    if let Some(part) = parts.get_mut(part) {
-                        part.texture = Some(key);
-                    }
-                }
-            } else {
-                pending.push(BaseSheetRequest { part, remote: sheet });
-            }
-        }
-    }
-
-    // Only a part that stayed untextured is worth the note about the neutral
-    // material: the game's own sheet answers the question the note raises.
-    for (part, message) in untextured_parts {
-        if parts.get(part).is_some_and(|part| part.texture.is_none()) {
-            warnings.push(message);
         }
     }
 
