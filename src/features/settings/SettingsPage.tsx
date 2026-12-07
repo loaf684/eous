@@ -11,6 +11,7 @@ import { toast } from "@/store/toasts";
 import type { DetectedModsDir, ModsDirState } from "@/types/settings";
 import { DetectedInstallations } from "./DetectedInstallations";
 import { CharacterMapSection } from "./CharacterMapSection";
+import { ModelAssetsSection } from "./ModelAssetsSection";
 import { ModsFolderSection } from "./ModsFolderSection";
 import { StorageSection } from "./StorageSection";
 import { UpdatesSection } from "./UpdatesSection";
@@ -174,6 +175,8 @@ export function SettingsPage() {
             onDetect={() => void runDetection()}
             onUse={setDraft}
           />
+
+          <ModelAssetsSection />
 
           <StorageSection paths={view.paths} />
 
