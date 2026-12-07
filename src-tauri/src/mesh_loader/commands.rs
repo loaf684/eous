@@ -197,6 +197,14 @@ fn parse_mod_inis(root: &Path) -> Vec<(String, Vec<parser::IniLine>)> {
         .collect()
 }
 
+/// The `namespace = …` names the mod's INIs declare, in file order.
+fn declared_namespaces(parsed: &[(String, Vec<parser::IniLine>)]) -> Vec<String> {
+    parsed
+        .iter()
+        .filter_map(|(_, lines)| variants::namespace_of(lines))
+        .collect()
+}
+
 /// `(INI relative path, variable)` pairs the mod's `[Constants]` blocks declare.
 /// A stored value must still be in this set to be read back or applied.
 fn toggle_declarations(root: &Path) -> Vec<(String, String)> {
@@ -237,6 +245,14 @@ fn write_preview_toggles(
     // Only the INIs that declare a variable can name its namespace; a variable
     // from a stale panel is reported, never written.
     let parsed = parse_mod_inis(&root);
+    // A mod that ships `namespace = …` is keyed under it, not under its
+    // deployed path: writing `$\mods\<folder>\…` there reaches nothing.
+    let namespaces: HashMap<String, String> = parsed
+        .iter()
+        .filter_map(|(relative, lines)| {
+            variants::namespace_of(lines).map(|namespace| (relative.clone(), namespace))
+        })
+        .collect();
 
     let mut entries: Vec<(String, String, String)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -286,7 +302,12 @@ fn write_preview_toggles(
     let mut updated = content;
     let mut written: Vec<String> = Vec::new();
     for (relative, name, number) in &entries {
-        let key = variants::user_config_key(&base_name, relative, name);
+        let key = variants::user_config_key(
+            &base_name,
+            relative,
+            namespaces.get(relative).map(String::as_str),
+            name,
+        );
         if let Some(next) = variants::write_user_value(&updated, &key, number) {
             updated = next;
             written.push(key);
@@ -326,7 +347,12 @@ fn write_preview_toggles(
             .iter()
             .map(|(relative, name, number)| sync::OwnedKey {
                 folder: toggles::folder_key(&base_name),
-                key: variants::user_config_key(&base_name, relative, name),
+                key: variants::user_config_key(
+                    &base_name,
+                    relative,
+                    namespaces.get(relative).map(String::as_str),
+                    name,
+                ),
                 value: number.clone(),
             })
             .collect(),
@@ -353,6 +379,7 @@ fn read_preview_toggles(
     let root = actions::mod_dir(mods, folder_name)?;
     let (_, base_name) = scanner::split_disabled(folder_name);
     let declared = toggle_declarations(&root);
+    let namespaces = declared_namespaces(&parse_mod_inis(&root));
 
     let store_path = toggles::path_in(config_dir);
     let mut store = toggles::load(&store_path);
@@ -366,7 +393,7 @@ fn read_preview_toggles(
     let mut saved_dirs = user_config_dirs(mods, &root);
     saved_dirs.sort();
     saved_dirs.dedup();
-    let saved = variants::read_toggle_state(&saved_dirs, &base_name);
+    let saved = variants::read_toggle_state(&saved_dirs, &base_name, &namespaces);
 
     let mut migrated = Vec::new();
     if saved.from_user_config {
@@ -467,7 +494,11 @@ fn build_preview(
     toggle_dirs.sort();
     toggle_dirs.dedup();
 
-    let saved = variants::read_toggle_state(&toggle_dirs, &base_name);
+    let namespaces: Vec<String> = parsed
+        .iter()
+        .filter_map(|(_, _, lines)| variants::namespace_of(lines))
+        .collect();
+    let saved = variants::read_toggle_state(&toggle_dirs, &base_name, &namespaces);
     toggle_state.absorb(&saved);
 
     // System values 3DMigoto supplies at runtime. `DRAW_TYPE == 1` is the

@@ -443,11 +443,20 @@ fn binds_like(bound: &HashSet<String>, section: &str) -> bool {
 
 /// Look for `d3dx_user.ini` next to `d3dx.ini` (the loader/importer directory).
 /// `dirs` is ordered: mod folder, Mods folder, its parent (the loader root).
-pub fn read_toggle_state(dirs: &[PathBuf], folder_name: &str) -> ToggleState {
+pub fn read_toggle_state(
+    dirs: &[PathBuf],
+    folder_name: &str,
+    namespaces: &[String],
+) -> ToggleState {
     let mut state = ToggleState::default();
     let folder = folder_name.trim().to_ascii_lowercase();
     let folder_underscored = folder.replace(' ', "_");
     let folder_hyphened = folder.replace(' ', "-");
+    let namespaces: Vec<String> = namespaces
+        .iter()
+        .map(|namespace| namespace.trim().replace('/', "\\").trim_matches('\\').to_ascii_lowercase())
+        .filter(|namespace| !namespace.is_empty())
+        .collect();
 
     let paths: Vec<PathBuf> = dirs
         .iter()
@@ -485,10 +494,13 @@ pub fn read_toggle_state(dirs: &[PathBuf], folder_name: &str) -> ToggleState {
             // Only values whose namespace names this mod's folder are ours.
             // Matching by variable name alone would pick up another mod's
             // state, so a renamed folder simply means "no saved state".
-            if !folder.is_empty()
-                && (normalized.contains(&folder)
-                    || normalized.contains(&folder_underscored)
-                    || normalized.contains(&folder_hyphened))
+            if namespaces
+                .iter()
+                .any(|namespace| normalized.starts_with(&format!("$\\{namespace}\\")))
+                || (!folder.is_empty()
+                    && (normalized.contains(&folder)
+                        || normalized.contains(&folder_underscored)
+                        || normalized.contains(&folder_hyphened)))
             {
                 state.insert(name, value);
                 state.from_user_config = true;
@@ -497,6 +509,36 @@ pub fn read_toggle_state(dirs: &[PathBuf], folder_name: &str) -> ToggleState {
     }
 
     state
+}
+
+/// The `namespace = …` an INI declares, if any.
+///
+/// 3DMigoto keys a persisted variable under this name *instead of* the mod's
+/// deployed path, so a mod that ships one (an author's absolute path such as
+/// `C:\Drive\MIHOYO\Mods\_BBB Project_by_LHQ70\Robin_Tsukuyomi`) only reads
+/// values the app wrote when the app uses the same name.
+pub fn namespace_of(lines: &[IniLine]) -> Option<String> {
+    for line in lines {
+        let text = strip_comment(&line.text);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // The declaration is a file-level setting, before any section.
+        if trimmed.starts_with('[') {
+            return None;
+        }
+        let Some((key, value)) = split_assignment(trimmed) else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("namespace") {
+            let value = value.trim().trim_matches('"').trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// True when this INI declares `$name` in a `[Constants]` block, i.e. it is the
@@ -556,10 +598,24 @@ pub fn declared_constants(lines: &[IniLine]) -> BTreeSet<String> {
 /// The key 3DMigoto writes a persisted variable under: the loader's `\mods`
 /// prefix, the mod folder, the INI that declares it, then the variable.
 /// `$\mods\sunna\resources\sunna.ini\jacket = 1`
-pub fn user_config_key(folder: &str, ini_relative: &str, variable: &str) -> String {
+pub fn user_config_key(
+    folder: &str,
+    ini_relative: &str,
+    namespace: Option<&str>,
+    variable: &str,
+) -> String {
+    let variable = variable.trim().trim_start_matches('$').to_ascii_lowercase();
+    // An explicit namespace replaces the deployed path entirely: the loader
+    // writes `$\<namespace>\<variable>` and nothing else.
+    if let Some(namespace) = namespace.map(str::trim).filter(|name| !name.is_empty()) {
+        let namespace = namespace
+            .replace('/', "\\")
+            .trim_matches('\\')
+            .to_ascii_lowercase();
+        return format!("$\\{namespace}\\{variable}");
+    }
     let folder = folder.trim().to_ascii_lowercase().replace('/', "\\");
     let ini = ini_relative.trim().to_ascii_lowercase().replace('/', "\\");
-    let variable = variable.trim().trim_start_matches('$').to_ascii_lowercase();
     format!("$\\mods\\{folder}\\{ini}\\{variable}")
 }
 
@@ -2956,7 +3012,7 @@ mod tests {
 
     #[test]
     fn writes_a_persisted_toggle_in_the_loaders_namespace() {
-        let key = user_config_key("Sunna RaceQueen", "resources\\Sunna.ini", "$jacket");
+        let key = user_config_key("Sunna RaceQueen", "resources\\Sunna.ini", None, "$jacket");
         assert_eq!(key, "$\\mods\\sunna racequeen\\resources\\sunna.ini\\jacket");
 
         let content = "; header\n[Constants]\n$\\mods\\other\\x.ini\\jacket = 1\n";
@@ -2979,6 +3035,35 @@ mod tests {
         let again = write_user_value(&updated, &key, "1").expect("changed");
         assert!(again.contains(&format!("{key} = 1")));
         assert!(!again.contains(&format!("{key} = 0")));
+    }
+
+    #[test]
+    fn a_declared_namespace_replaces_the_deployed_path_in_the_key() {
+        // `Robin.ini` ships an author's absolute path as its namespace. The
+        // loader keys its persisted variables under that name, so a value
+        // written under the mod's deployed path reaches the game never.
+        let ini = lines(
+            "namespace = C:\\Drive\\MIHOYO\\Mods\\_BBB Project_by_LHQ70\\Robin_Tsukuyomi\r\n\
+             \r\n\
+             [Constants]\r\n\
+             global persist $acc = 0\r\n",
+        );
+        assert_eq!(
+            namespace_of(&ini).as_deref(),
+            Some("C:\\Drive\\MIHOYO\\Mods\\_BBB Project_by_LHQ70\\Robin_Tsukuyomi")
+        );
+        assert_eq!(
+            user_config_key("Robin_tsukuyomi", "Robin.ini", namespace_of(&ini).as_deref(), "$acc"),
+            "$\\c:\\drive\\mihoyo\\mods\\_bbb project_by_lhq70\\robin_tsukuyomi\\acc"
+        );
+
+        // A mod without one keeps the deployed-path form.
+        let plain = lines("[Constants]\r\nglobal persist $acc = 0\r\n");
+        assert_eq!(namespace_of(&plain), None);
+        assert_eq!(
+            user_config_key("Robin_tsukuyomi", "Robin.ini", namespace_of(&plain).as_deref(), "$acc"),
+            "$\\mods\\robin_tsukuyomi\\robin.ini\\acc"
+        );
     }
 
     #[test]
@@ -3503,9 +3588,25 @@ mod tests {
         )
         .expect("write user config");
 
-        let state = read_toggle_state(&[dir.clone()], "Ellen Swimsuit");
+        let state = read_toggle_state(&[dir.clone()], "Ellen Swimsuit", &[]);
         assert!(state.from_user_config);
         assert_eq!(state.value("swapkey"), Some("2"));
+
+        // A value keyed under the mod's declared namespace is this mod's, even
+        // though the folder name never appears in the key.
+        std::fs::write(
+            dir.join("d3dx_user.ini"),
+            "; AUTOMATICALLY GENERATED FILE\r\n[Constants]\r\n\
+             $\\c:\\drive\\mihoyo\\mods\\_bbb project_by_lhq70\\robin_tsukuyomi\\acc = 1\r\n\
+             $\\some other namespace\\acc = 3\r\n",
+        )
+        .expect("write user config");
+        let state = read_toggle_state(
+            &[dir.clone()],
+            "Robin_tsukuyomi",
+            &["C:\\Drive\\MIHOYO\\Mods\\_BBB Project_by_LHQ70\\Robin_Tsukuyomi".to_string()],
+        );
+        assert_eq!(state.value("acc"), Some("1"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
