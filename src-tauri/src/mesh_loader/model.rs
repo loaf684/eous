@@ -36,6 +36,9 @@ pub struct PreviewTexture {
     /// hair/cloth). The viewer turns this into an alpha test so those cards
     /// render the way the game's masked shader draws them.
     pub has_alpha: bool,
+    /// True when that alpha is soft (a veil, lace) rather than a cutout: the
+    /// viewer blends it instead of alpha-testing it at 0.5.
+    pub alpha_blend: bool,
 }
 
 /// One Modding Studio recolour pass (`StudioSliders/recolor.hlsl`), read from

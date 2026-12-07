@@ -385,6 +385,12 @@ pub struct PreviewTexture {
     /// cloth rely on this; rendering them opaque produces the solid "cards"
     /// that read as overlapping geometry.
     pub has_alpha: bool,
+    /// True when the mask's transparency is *soft* — a lace veil, a sheer
+    /// sleeve — rather than a cutout. A cutout is kept with an alpha test; a
+    /// soft mask has to be blended, or every texel whose alpha sits near the
+    /// test threshold punches a hole, which reads as a dotted seam up close and
+    /// shimmers as mip levels average the alpha at a distance.
+    pub alpha_blend: bool,
 }
 
 /// Decoded previews, kept for the life of the process.
@@ -449,8 +455,81 @@ fn cache_key(path: &Path, metadata: &fs::Metadata) -> String {
 
 /// True when the RGBA buffer has at least one partially transparent pixel.
 /// Fully-opaque textures (alpha 255 everywhere) stay in the opaque render pass.
-fn uses_alpha(rgba: &[u8]) -> bool {
-    rgba.chunks_exact(4).any(|pixel| pixel[3] < 245)
+/// How far an island's colour and alpha are copied into the empty space around
+/// it. Two texels covers the bilinear footprint of one texel at every mip the
+/// preview samples, at a cost of a few milliseconds on a 1024-pixel atlas.
+const BLEED_TEXELS: usize = 2;
+
+/// Copy the nearest opaque pixel's colour and alpha into fully transparent
+/// pixels next to atlas content, `passes` times, growing the content's halo one
+/// texel per pass.
+///
+/// Only pixels that have a neighbour with *some* alpha are filled, so the empty
+/// space between distant islands stays empty and the temporary buffer holds one
+/// copy of the atlas, not two.
+fn bleed_alpha(width: usize, height: usize, rgba: &mut [u8], passes: usize) {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return;
+    }
+
+    let mut source = rgba.to_vec();
+    for _ in 0..passes {
+        let mut filled = false;
+        for y in 0..height {
+            for x in 0..width {
+                let at = (y * width + x) * 4;
+                if source[at + 3] > 0 {
+                    continue;
+                }
+                let mut best: Option<(usize, usize)> = None;
+                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx < 0 || ny < 0 || nx >= width as i32 || ny >= height as i32 {
+                        continue;
+                    }
+                    let neighbour = (ny as usize * width + nx as usize) * 4;
+                    if source[neighbour + 3] == 0 {
+                        continue;
+                    }
+                    best = Some((neighbour, at));
+                    break;
+                }
+                if let Some((from, to)) = best {
+                    rgba[to..to + 4].copy_from_slice(&source[from..from + 4]);
+                    filled = true;
+                }
+            }
+        }
+        if !filled {
+            break;
+        }
+        source.copy_from_slice(rgba);
+    }
+}
+
+/// Classify a decoded mask's transparency: whether anything is transparent at
+/// all, and whether that transparency is soft rather than a cutout.
+///
+/// A cutout's texels sit at the extremes (0 or 255): of the masked texels,
+/// almost none are partial. A gradient — a veil fading out, lace woven over
+/// skin — has most of them partial. The share separates the two, and only the
+/// soft case needs blending.
+fn alpha_profile(rgba: &[u8]) -> (bool, bool) {
+    let mut masked = 0usize;
+    let mut partial = 0usize;
+    for pixel in rgba.chunks_exact(4) {
+        let alpha = pixel[3];
+        if alpha >= 245 {
+            continue;
+        }
+        masked += 1;
+        if alpha > 8 {
+            partial += 1;
+        }
+    }
+    let blend = masked > 0 && (partial as f32 / masked as f32) > 0.35;
+    (masked > 0, blend)
 }
 
 /// Decode a DDS file to a preview texture, keeping the alpha usage flag. The
@@ -493,19 +572,30 @@ pub fn load_preview_texture(path: &Path) -> AppResult<Arc<PreviewTexture>> {
             "source above the decode cap"
         );
     }
-    let (width, height, rgba) = downscale(
+    let (width, height, mut rgba) = downscale(
         decoded.texture.width,
         decoded.texture.height,
         &decoded.texture.rgba,
         PREVIEW_MAX_SIDE,
     );
-    let has_alpha = uses_alpha(&rgba);
+    // Classify the mask as it ships: the bleed below grows the content's halo,
+    // which would inflate a cutout's partial share and misread it as soft.
+    let (has_alpha, alpha_blend) = alpha_profile(&rgba);
+    // Atlas islands sit next to empty space. Bilinear filtering across the
+    // island border samples that emptiness, so a texel whose alpha is 0 drags
+    // the sampled alpha down: with any alpha test the mixed pixels are dropped,
+    // and the dropped pixels trace the island border as a dotted seam that
+    // shimmers once mip levels average the same border. Bleeding the island's
+    // colour and alpha outward by a couple of texels gives the filter something
+    // real to sample.
+    bleed_alpha(width, height, &mut rgba, BLEED_TEXELS);
     let png = encode_png(width, height, &rgba)?;
 
     let texture = Arc::new(PreviewTexture {
         key,
         data_url: format!("data:image/png;base64,{}", STANDARD.encode(png)),
         has_alpha,
+        alpha_blend,
     });
 
     CACHE
@@ -751,13 +841,50 @@ mod tests {
     }
 
     #[test]
-    fn detects_cutout_alpha_channels() {
-        // A single transparent pixel marks the texture as alpha-cutout.
+    fn the_bleed_gives_the_filter_something_to_sample() {
+        use super::bleed_alpha;
+
+        // One opaque texel in the middle of a 5x5 empty atlas.
+        let mut rgba = vec![0u8; 5 * 5 * 4];
+        let centre = (2 * 5 + 2) * 4;
+        rgba[centre..centre + 4].copy_from_slice(&[10, 20, 30, 255]);
+
+        bleed_alpha(5, 5, &mut rgba, 1);
+        for (x, y) in [(1usize, 2usize), (3, 2), (2, 1), (2, 3)] {
+            let at = (y * 5 + x) * 4;
+            assert_eq!(rgba[at + 3], 255, "the halo carries the island's alpha");
+            assert_eq!(&rgba[at..at + 3], &[10, 20, 30], "and its colour");
+        }
+        assert_eq!(rgba[0], 0, "distant empty space stays empty");
+
+        // A second pass grows the halo by one more texel orthogonally.
+        bleed_alpha(5, 5, &mut rgba, 1);
+        assert_eq!(rgba[(2 * 5) * 4 + 3], 255, "two texels to the left");
+    }
+
+    #[test]
+    fn separates_a_cutout_mask_from_a_soft_one() {
+        use super::alpha_profile;
+
+        // A cutout is binary: transparent texels are 0, the rest 255.
         let cutout = vec![255, 0, 0, 255, 0, 255, 0, 0];
-        assert!(uses_alpha(&cutout));
+        assert_eq!(alpha_profile(&cutout).0, true, "a transparent texel exists");
+        assert_eq!(
+            alpha_profile(&cutout).1,
+            false,
+            "a binary mask is not blended"
+        );
 
         // Fully opaque textures stay in the opaque pass.
         let opaque = vec![255, 0, 0, 255, 0, 255, 0, 255];
-        assert!(!uses_alpha(&opaque));
+        assert_eq!(alpha_profile(&opaque), (false, false));
+
+        // A veil: most masked texels are partial, so 0.5-cutout tests punch
+        // dotted holes that shimmer as mips average the alpha.
+        let mut veil = Vec::new();
+        for alpha in [255u8, 200, 160, 120, 80, 40, 0, 255] {
+            veil.extend_from_slice(&[10, 20, 30, alpha]);
+        }
+        assert_eq!(alpha_profile(&veil).1, true, "a gradient must be blended");
     }
 }

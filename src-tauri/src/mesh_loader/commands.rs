@@ -2177,6 +2177,7 @@ impl TextureCache {
                 .or_insert_with(|| PreviewTexture {
                     url: texture.data_url.clone(),
                     has_alpha: texture.has_alpha,
+                    alpha_blend: texture.alpha_blend,
                 });
         }
         self.entries.insert(key, loaded.clone());
