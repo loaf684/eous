@@ -559,6 +559,22 @@ const CLAY_COLOR = "#c9b19a";
 
 /** Vertical field of view of the preview camera, in degrees. */
 const CAMERA_FOV = 38;
+
+/**
+ * Depth range, as multiples of the model's bounding radius.
+ *
+ * A 24-bit depth buffer spreads its precision over `far / near`: the previous
+ * 0.001R–60R range was 60,000:1, which left two surfaces a hair apart — the ink
+ * shell against the body, a seam between coplanar parts — fighting for the same
+ * depth, and the fight grew worse the further the camera pulled back. The orbit
+ * never comes closer than 1.1R, so 0.1R–16R (160:1, 375× more precision per
+ * unit) clips nothing and ends the fighting.
+ */
+const NEAR_DEPTH_RATIO = 0.1;
+const FAR_DEPTH_RATIO = 16;
+
+/** Closest the orbit may come: just outside the bounding sphere. */
+const MIN_ORBIT_RATIO = 1.1;
 /**
  * A stage at least this tall is the expanded preview. The docked stage is the
  * panel's fixed 16:10 box, a few hundred pixels tall, while the expanded stage
@@ -603,8 +619,8 @@ function CameraRig({ frameKey, radius }: { frameKey: string; radius: number }) {
     // The group transform centres the model on the origin, so a camera on +Z
     // looks it in the face instead of from the side.
     camera.position.set(0, radius * 0.12, radius * 3.0);
-    camera.near = Math.max(radius / 1000, 0.001);
-    camera.far = Math.max(radius * 60, 10);
+    camera.near = Math.max(radius * NEAR_DEPTH_RATIO, 0.001);
+    camera.far = Math.max(radius * FAR_DEPTH_RATIO, 10);
     camera.updateProjectionMatrix();
     controls?.target.set(0, 0, 0);
     controls?.update();
@@ -747,8 +763,8 @@ export function ModelViewer({
         camera={{
           position: [0, radius * 0.12, radius * 3.0],
           fov: CAMERA_FOV,
-          near: Math.max(radius / 1000, 0.001),
-          far: Math.max(radius * 60, 10),
+          near: Math.max(radius * NEAR_DEPTH_RATIO, 0.001),
+          far: Math.max(radius * FAR_DEPTH_RATIO, 10),
         }}
         onCreated={({ gl }) => {
           gl.outputColorSpace = THREE.SRGBColorSpace;
@@ -784,7 +800,7 @@ export function ModelViewer({
           enableDamping
           dampingFactor={0.08}
           target={[0, 0, 0]}
-          minDistance={radius * 0.35}
+          minDistance={radius * MIN_ORBIT_RATIO}
           maxDistance={zoomOutLimit}
         />
       </Canvas>
