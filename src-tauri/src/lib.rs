@@ -4,7 +4,6 @@ mod fixer;
 mod ini_parser;
 mod installer;
 mod mesh_loader;
-mod model_assets;
 mod mods;
 mod settings;
 mod state;
@@ -149,8 +148,6 @@ pub fn run() {
             ini_parser::commands::apply_mod_hotkey_edits,
             ini_parser::commands::scan_hotkey_conflicts,
             mesh_loader::commands::load_mod_preview,
-            model_assets::model_assets_status,
-            model_assets::sync_model_assets,
             mesh_loader::commands::save_preview_toggles,
             mesh_loader::commands::get_preview_toggles,
             fixer::commands::fixer_scan,
