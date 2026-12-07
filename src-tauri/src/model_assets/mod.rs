@@ -23,6 +23,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+pub mod index;
+
 use crate::api::client;
 use crate::error::{AppError, AppResult};
 
@@ -64,8 +66,47 @@ struct StateFile {
     characters: Vec<String>,
 }
 
-fn assets_dir(app: &AppHandle) -> AppResult<PathBuf> {
+/// Where the synced copy lives. Public so the preview can hand the same folder
+/// to [`index::AssetIndex`].
+pub fn assets_dir(app: &AppHandle) -> AppResult<PathBuf> {
     Ok(app.path().app_config_dir()?.join("model-assets"))
+}
+
+/// Commit the local copy is pinned to, when it has been synced.
+pub fn pinned_commit(dir: &Path) -> Option<String> {
+    read_state(dir).commit
+}
+
+/// Download one file of the pinned commit into the local copy, unless it is
+/// already there. Returns the local path.
+pub async fn ensure_file(dir: &Path, commit: &str, relative: &str) -> AppResult<PathBuf> {
+    let target = dir.join(relative);
+    if target.is_file() {
+        return Ok(target);
+    }
+
+    let client = client::client()?;
+    let response = client
+        .get(raw_url(commit, relative))
+        .send()
+        .await
+        .map_err(|error| AppError::Network(format!("Could not fetch {relative}: {error}")))?;
+    if !response.status().is_success() {
+        return Err(AppError::Network(format!(
+            "GitHub answered {} for {relative}.",
+            response.status()
+        )));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| AppError::Network(format!("Could not read {relative}: {error}")))?;
+
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&target, &bytes)?;
+    Ok(target)
 }
 
 fn state_file(dir: &Path) -> PathBuf {
