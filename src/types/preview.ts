@@ -18,6 +18,12 @@ export interface MeshPart {
    */
   texture: string | null;
   /**
+   * Key into `MeshPreview.textures` for the mod's normal map for this part,
+   * when it ships one that clearly belongs to it. The viewer hands it to the
+   * material so the surface keeps the relief the game shows.
+   */
+  normal: string | null;
+  /**
    * The mod's own recolour pass over that colour map (`StudioSliders/
    * recolor.hlsl` of a Modding Studio mod), when it runs one. The viewer applies
    * the same transform, so the part shows the colour the mod means it to.
@@ -39,10 +45,16 @@ export interface RecolorSpec {
   highlight: [number, number, number];
 }
 
-/** One decoded colour map, shared by every part that binds it. */
+/** One prepared colour map, shared by every part that binds it. */
 export interface PreviewTexture {
-  /** `data:image/png;base64,...`, ready for three.js. */
-  url: string;
+  /** Size of the prepared pixels, which the viewer uploads as one GPU texture. */
+  width: number;
+  height: number;
+  /**
+   * True for a colour map, which is stored in sRGB and must be decoded to
+   * linear before shading. Normal maps are data already in linear space.
+   */
+  srgb: boolean;
   /** True when the map has a non-opaque alpha channel (cutout hair/cloth). */
   hasAlpha: boolean;
 }

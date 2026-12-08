@@ -8,8 +8,7 @@ import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import { useSettingsStore } from "@/store/settings";
 import { toast } from "@/store/toasts";
-import type { DetectedModsDir, ModsDirState } from "@/types/settings";
-import { DetectedInstallations } from "./DetectedInstallations";
+import type { ModsDirState } from "@/types/settings";
 import { CharacterMapSection } from "./CharacterMapSection";
 import { ModsFolderSection } from "./ModsFolderSection";
 import { StorageSection } from "./StorageSection";
@@ -27,7 +26,6 @@ export function SettingsPage() {
   const [draftState, setDraftState] = useState<ModsDirState | null>(null);
   const [validating, setValidating] = useState(false);
 
-  const [detected, setDetected] = useState<DetectedModsDir[] | null>(null);
   const [detecting, setDetecting] = useState(false);
   const autoDetectAttempted = useRef(false);
 
@@ -38,11 +36,27 @@ export function SettingsPage() {
     setDraftState(view.modsDirState);
   }, [view]);
 
+  /**
+   * Look for an installed loader and fill the draft with what it finds. The
+   * draft is not saved: the folder is still the user's to confirm, and the
+   * validation below reports what that folder holds before it is written.
+   */
   const runDetection = useCallback(async () => {
     setDetecting(true);
     try {
       const results = await api.settings.detectModsDirs();
-      setDetected(results);
+      // The backend walks the usual launcher folders in order and may find an
+      // empty `Mods` beside a populated one; prefer a folder that has mods.
+      const best = results.find((result) => result.modCount > 0) ?? results[0];
+      if (!best) {
+        toast.error(
+          "No install detected",
+          "ZZMM checked the usual XXMI and ZZMI folders. Use Browse to pick yours.",
+        );
+        return;
+      }
+      setDraft(best.path);
+      toast.success("Install detected", best.path);
     } catch (error) {
       toast.error("Detection failed", toUserMessage(error));
     } finally {
@@ -140,8 +154,8 @@ export function SettingsPage() {
             Settings
           </h1>
           <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-zinc-500">
-            Link ZZMM to your ZZMI folder, review detected installs, and keep an
-            eye on local storage. The mod loader does the rest.
+            Link ZZMM to your ZZMI folder and keep an eye on local storage.
+            The mod loader does the rest.
           </p>
         </div>
         <Badge tone="muted">Local only</Badge>
@@ -165,14 +179,6 @@ export function SettingsPage() {
             onBrowse={() => void handleBrowse()}
             onSave={() => void handleSave()}
             onDetect={() => void runDetection()}
-          />
-
-          <DetectedInstallations
-            results={detected}
-            detecting={detecting}
-            current={draft}
-            onDetect={() => void runDetection()}
-            onUse={setDraft}
           />
 
           <StorageSection paths={view.paths} />

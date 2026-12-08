@@ -841,12 +841,22 @@ fn simple_assignment_value(value: &str, state: &ToggleState) -> Option<String> {
 /// record, with the saved values, which resources are used, which alternatives
 /// are excluded, what texture each mesh component resolves to, and which
 /// sub-draw ranges of an index buffer the game actually submits.
-pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
-    let mut out = Harvest::default();
+/// One INI's sections and their stripped settings: everything a harvest needs
+/// that does not depend on the toggle state.
+///
+/// Splitting the file up costs a comment strip and an allocation per line, and
+/// the preview re-harvests a file once per candidate value - hundreds of times
+/// for a mod with many selectors. Preparing once and harvesting from that turns
+/// the repeat cost from tens of seconds into milliseconds.
+pub struct HarvestSource {
+    sections: BTreeMap<String, Vec<String>>,
+}
 
-    // First pass: every section's stripped setting lines, indexed by
-    // lower-cased name, so `run` calls resolve no matter the file order. A
-    // BTreeMap keeps the evaluation order deterministic.
+/// Split a file into the sections a harvest walks, once.
+pub fn prepare(lines: &[IniLine]) -> HarvestSource {
+    // Every section's stripped setting lines, indexed by lower-cased name, so
+    // `run` calls resolve no matter the file order. A BTreeMap keeps the
+    // evaluation order deterministic.
     let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for section in parser::sections(lines) {
         let lower = section.name.to_ascii_lowercase();
@@ -868,9 +878,17 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
         sections.entry(lower).or_default().extend(settings);
     }
 
-    // Second pass: the sections that drive mesh draws. Resource declarations,
-    // hotkeys and constants never bind meshes or textures.
-    for (lower, settings) in &sections {
+    HarvestSource { sections }
+}
+
+/// Harvest one prepared file under a toggle state.
+pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
+    let sections = &source.sections;
+    let mut out = Harvest::default();
+
+    // The sections that drive mesh draws. Resource declarations, hotkeys and
+    // constants never bind meshes or textures.
+    for (lower, settings) in sections {
         if lower.starts_with("resource") || lower.starts_with("key") || lower == "constants" {
             continue;
         }
@@ -883,7 +901,7 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
         walk(
             settings,
             state,
-            &sections,
+            sections,
             true,
             &mut visited,
             0,
@@ -905,7 +923,7 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
     // draw its mesh without binding one themselves.
     out.share_hash_colours();
 
-    out.compute_sources = compute_written_sources(&sections);
+    out.compute_sources = compute_written_sources(sections);
     for (name, sources) in &out.compute_sources {
         if out.bound_positions.contains(name) {
             out.bound_positions.extend(sources.iter().cloned());
@@ -916,6 +934,12 @@ pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
     }
 
     out
+}
+
+/// Harvest a file under a toggle state, preparing it on the way (the entry point
+/// for callers that read a file once).
+pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
+    harvest_with(&prepare(lines), state)
 }
 
 impl Harvest {

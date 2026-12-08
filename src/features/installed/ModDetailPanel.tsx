@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
@@ -41,11 +49,7 @@ import { useHotkeysStore } from "@/store/hotkeys";
 import { useModsStore } from "@/store/mods";
 import { usePreviewStore } from "@/store/preview";
 import type { InstalledMod, ModHotkey } from "@/types/mods";
-import type {
-  PreviewToggle,
-  PreviewToggleSave,
-  PreviewToggleSync,
-} from "@/types/preview";
+import type { MeshPart, PreviewToggle, PreviewToggleSave, PreviewToggleSync } from "@/types/preview";
 import { describeHotkey } from "./hotkeyLabels";
 
 interface ModDetailPanelProps {
@@ -76,6 +80,12 @@ function hotkeyKey(hotkey: ModHotkey): string {
 }
 
 /**
+ * Width of one value in a preview toggle. The rail gives the group whatever
+ * space is left beside the label, and values wrap only when they exceed it.
+ */
+const OPTION_WIDTH = 20;
+
+/**
  * The option buttons for one preview toggle. Kept apart from the label so the
  * compact strip and the many-toggle grid can lay them out differently.
  */
@@ -84,11 +94,17 @@ export function ToggleOptions({
   selected,
   busy,
   onSelect,
+  layout = "inline",
 }: {
   toggle: PreviewToggle;
   selected: string;
   busy: boolean;
   onSelect: (value: string) => void;
+  /**
+   * `rail` lets a long set step onto further lines, which the expanded preview
+   * has room for. The compact strip and the grid keep one line.
+   */
+  layout?: "inline" | "rail";
 }) {
   // A plain 0/1 pair reads better as Off/On than as two bare numbers.
   const binary =
@@ -96,33 +112,89 @@ export function ToggleOptions({
     toggle.options[0] === "0" &&
     toggle.options[1] === "1";
 
-  return (
-    <div className="inline-flex shrink-0 rounded-full border border-ink-700 bg-ink-950/40 p-0.5">
-      {toggle.options.map((option) => {
-        const active = selected === option;
+  const renderOption = (option: string) => {
+    const active = selected === option;
 
-        return (
-          <button
-            key={option}
-            type="button"
-            disabled={busy}
-            // Choosing the value already in effect is not a change: no state
-            // update, no preview rebuild, no dirty flag, no save attempt.
-            onClick={active ? undefined : () => onSelect(option)}
-            aria-pressed={active}
-            aria-label={`${toggle.label}: ${option}`}
-            title={active ? "Already selected" : undefined}
-            className={cn(
-              "rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-40",
-              active
-                ? "cursor-default bg-acid-400/15 text-acid-300"
-                : "text-zinc-500 hover:text-zinc-200",
-            )}
-          >
-            {binary ? (option === "1" ? "On" : "Off") : option}
-          </button>
-        );
-      })}
+    return (
+      <button
+        key={option}
+        type="button"
+        disabled={busy}
+        // Choosing the value already in effect is not a change: no state update,
+        // no preview rebuild, no dirty flag, no save attempt.
+        onClick={active ? undefined : () => onSelect(option)}
+        aria-pressed={active}
+        aria-label={`${toggle.label}: ${option}`}
+        title={active ? "Already selected" : undefined}
+        className={cn(
+          "rounded-full py-0.5 text-center text-[10px] font-medium transition-colors disabled:opacity-40",
+          active
+            ? "cursor-default bg-acid-400/15 text-acid-300"
+            : "text-zinc-500 hover:text-zinc-200",
+        )}
+        style={{ width: OPTION_WIDTH }}
+      >
+        {binary ? (option === "1" ? "On" : "Off") : option}
+      </button>
+    );
+  };
+
+  const boxRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (layout !== "rail") return;
+
+    const box = boxRef.current;
+    if (!box) return;
+
+    const fitToLongestLine = () => {
+      // Measure with the cap in place so the wrapping is the real one, then set
+      // the width to the widest line.
+      box.style.width = "";
+      const boxRect = box.getBoundingClientRect();
+      const lines = new Map<number, number>();
+      for (const child of Array.from(box.children)) {
+        const rect = child.getBoundingClientRect();
+        const line = Math.round(rect.top - boxRect.top);
+        lines.set(line, Math.max(lines.get(line) ?? 0, rect.right - boxRect.left));
+      }
+      const widest = Math.max(0, ...lines.values());
+      // The widest line is measured from the border box, so the right padding and
+      // border still have to be added back before it becomes the box's width, and
+      // a pixel of slack absorbs fractional layout rounding.
+      const styles = getComputedStyle(box);
+      const inset =
+        Number.parseFloat(styles.paddingRight || "0") +
+        Number.parseFloat(styles.borderRightWidth || "0");
+      box.style.width = widest > 0 ? `${Math.ceil(widest + inset) + 1}px` : "";
+    };
+
+    fitToLongestLine();
+
+    // A wider or narrower rail changes where the values wrap.
+    const observer = new ResizeObserver(fitToLongestLine);
+    observer.observe(box.parentElement ?? box);
+    return () => observer.disconnect();
+  }, [layout, toggle.options, selected, busy]);
+
+  if (layout !== "rail") {
+    return (
+      <div className="inline-flex max-w-full rounded-full border border-ink-700 bg-ink-950/40 p-0.5">
+        {toggle.options.map(renderOption)}
+      </div>
+    );
+  }
+
+  // One box that runs from the label to the rail's right edge: values sit on
+  // one line and only move under when that width runs out. The cap leaves the
+  // box wider than the line that ends up on top, so it is then narrowed to the
+  // longest line: no dead space on the right, nothing shifted on the left.
+  return (
+    <div
+      ref={boxRef}
+      className="flex max-w-full flex-wrap items-center justify-start rounded-2xl border border-ink-700 bg-ink-950/40 px-0.5 py-0.5"
+    >
+      {toggle.options.map(renderOption)}
     </div>
   );
 }
@@ -280,6 +352,40 @@ export function ToggleActions({
   );
 }
 
+interface PartChipsProps {
+  parts: MeshPart[];
+  hiddenParts: string[];
+  onToggle: (name: string) => void;
+}
+
+/** Part visibility chips: one per draw range, off ones dimmed. */
+function PartChips({ parts, hiddenParts, onToggle }: PartChipsProps) {
+  return (
+    <>
+      {parts.map((part) => {
+        const visible = !hiddenParts.includes(part.name);
+        return (
+          <button
+            key={part.name}
+            type="button"
+            onClick={() => onToggle(part.name)}
+            aria-pressed={visible}
+            className={cn(
+              "rounded-full border px-2 py-0.5 text-[10px] transition-colors",
+              visible
+                ? "border-acid-400/40 bg-acid-400/10 text-acid-300"
+                : "border-ink-700 text-zinc-600 hover:text-zinc-400",
+            )}
+            title={`${part.triangleCount.toLocaleString()} triangles`}
+          >
+            {part.name}
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
 export function ModDetailPanel({
   mod,
   busy,
@@ -416,11 +522,17 @@ export function ModDetailPanel({
     setBrokenImages({});
   }, [mod.folderName]);
 
-  // Closing the panel puts every part back on. A selection is the look this
-  // panel is giving the mod, not a property of the mod: the next time it opens,
-  // the whole model is on screen again (the mesh itself stays cached, so the
-  // preview comes back instantly).
-  useEffect(() => () => resetParts(), [resetParts]);
+  // Closing the panel puts every part back on and drops the staged toggle values.
+  // Both are the look this panel is giving the mod, not a property of the mod:
+  // the next time it opens, the whole model is on screen wearing what the game
+  // loads (the mesh itself stays cached, so the preview comes back instantly).
+  useEffect(
+    () => () => {
+      resetParts();
+      void usePreviewStore.getState().resetStaged();
+    },
+    [resetParts],
+  );
 
   useEffect(() => {
     setNotesDraft(details?.notes ?? "");
@@ -865,6 +977,7 @@ export function ModDetailPanel({
                 </p>
               ) : null}
 
+              {stageExpanded ? null : (
               <div className="absolute left-3 top-3 z-10 inline-flex rounded-full border border-white/10 bg-ink-950/75 p-0.5 backdrop-blur">
                 <ViewerTab
                   active={viewerMode === "image"}
@@ -881,6 +994,7 @@ export function ModDetailPanel({
                   3D
                 </ViewerTab>
               </div>
+              )}
 
               {viewerMode === "3d" && previewForMod ? (
                 <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-full border border-white/10 bg-ink-950/75 p-1 backdrop-blur">
@@ -1044,8 +1158,71 @@ export function ModDetailPanel({
 
             {viewerMode === "3d" &&
             previewForMod &&
-            previewForMod.toggles.length > 0 ? (
-              compactToggles ? (
+            (previewForMod.toggles.length > 0 ||
+              (stageExpanded && previewForMod.parts.length > 1)) ? (
+              stageExpanded ? (
+                // Expanded, the stage has the whole window: the switches run down
+                // its left edge as one column, where a list of a dozen is read
+                // top to bottom instead of spread across the frame.
+                <aside className="absolute bottom-3 left-3 top-3 z-10 flex w-[264px] flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-950/80 backdrop-blur">
+                  <div className="flex items-center justify-between gap-2 border-b border-white/5 px-3 py-2">
+                    <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-500">
+                      In-game toggles
+                    </span>
+                    <span className="font-mono text-[10px] text-zinc-600">
+                      {toggleCount}
+                    </span>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto px-3 py-1">
+                    {previewForMod.toggles.map((toggle) => (
+                      <div
+                        key={toggle.name}
+                        className="flex items-start justify-between gap-x-2 border-b border-white/5 py-1.5 last:border-b-0"
+                        title={`$${toggle.name}`}
+                      >
+                        <span className="min-w-0 truncate text-[10px] uppercase tracking-[0.12em] text-zinc-400">
+                          {toggle.label}
+                        </span>
+                        <div className="ml-auto flex min-w-0 flex-1 justify-end">
+                          <ToggleOptions
+                            toggle={toggle}
+                            layout="rail"
+                            selected={toggleValues[toggle.name] ?? toggle.value}
+                            busy={previewBusy}
+                            onSelect={(value) =>
+                              void setToggle(toggle.name, value)
+                            }
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {previewForMod.parts.length > 1 ? (
+                    <div className="border-t border-white/5 px-3 py-2">
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-500">
+                          Parts
+                        </span>
+                        <span className="font-mono text-[10px] text-zinc-600">
+                          {previewForMod.parts.length}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <PartChips
+                          parts={previewForMod.parts}
+                          hiddenParts={hiddenParts}
+                          onToggle={togglePart}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+                  {toggleActions ? (
+                    <div className="border-t border-white/5 px-3 py-2">
+                      {toggleActions}
+                    </div>
+                  ) : null}
+                </aside>
+              ) : compactToggles ? (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-ink-800/80 px-6 py-2.5">
                   <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-600">
                     In-game toggles
@@ -1110,6 +1287,7 @@ export function ModDetailPanel({
 
             {viewerMode === "3d" &&
             previewForMod &&
+            !stageExpanded &&
             previewForMod.parts.length > 1 ? (
               <div className="flex flex-wrap items-center gap-1.5 border-b border-ink-800/80 px-6 py-2.5">
                 <span
@@ -1118,26 +1296,11 @@ export function ModDetailPanel({
                 >
                   Parts
                 </span>
-                {previewForMod.parts.map((part) => {
-                  const visible = !hiddenParts.includes(part.name);
-                  return (
-                    <button
-                      key={part.name}
-                      type="button"
-                      onClick={() => togglePart(part.name)}
-                      aria-pressed={visible}
-                      className={cn(
-                        "rounded-full border px-2 py-0.5 text-[10px] transition-colors",
-                        visible
-                          ? "border-acid-400/40 bg-acid-400/10 text-acid-300"
-                          : "border-ink-700 text-zinc-600 hover:text-zinc-400",
-                      )}
-                      title={`${part.triangleCount.toLocaleString()} triangles`}
-                    >
-                      {part.name}
-                    </button>
-                  );
-                })}
+                <PartChips
+                  parts={previewForMod.parts}
+                  hiddenParts={hiddenParts}
+                  onToggle={togglePart}
+                />
               </div>
             ) : null}
           </section>

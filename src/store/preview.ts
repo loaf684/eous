@@ -4,6 +4,7 @@ import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import type {
   MeshPreview,
+  PreviewToggle,
   PreviewToggleSave,
   PreviewToggleSync,
 } from "@/types/preview";
@@ -56,6 +57,11 @@ interface PreviewStore {
   saveToggles: () => Promise<void>;
   /** Drop the staged values and go back to the ones the game already loads. */
   discardToggles: () => Promise<void>;
+  /**
+   * Drop the staged values without staging the saved ones. The panel calls this
+   * as it closes, so a variant tried out there never carries into the next open.
+   */
+  resetStaged: () => Promise<void>;
   setToggleSync: (status: PreviewToggleSync) => void;
   togglePart: (name: string) => void;
   setAllPartsVisible: (visible: boolean) => void;
@@ -65,6 +71,36 @@ interface PreviewStore {
   setOutline: (outline: boolean) => void;
 }
 
+/**
+ * ZZZ mods ship `$Socks` and `$Legs` as two variants of the same region: the
+ * stocking draw carries the lower legs with it, and the leg draw is the bare
+ * version of exactly that piece. Flipping one without the other therefore either
+ * leaves a hole below the knee or draws two leg meshes on top of each other, so
+ * the preview stages them as one pair: socks on shows stockings, socks off shows
+ * the mod's bare legs.
+ *
+ * Only a mod that offers both as binary switches is paired; anything else is
+ * left exactly as the INI declares it.
+ */
+const LEG_PAIR = new Set(["socks", "legs"]);
+
+function legPairCompanion(
+  name: string,
+  value: string,
+  toggles: PreviewToggle[],
+  staged: Record<string, string>,
+): Record<string, string> | null {
+  if (!LEG_PAIR.has(name) || (value !== "0" && value !== "1")) return null;
+
+  const partner = toggles.find((entry) => LEG_PAIR.has(entry.name) && entry.name !== name);
+  if (!partner) return null;
+  if (!partner.options.every((option) => option === "0" || option === "1")) return null;
+
+  const partnerValue = staged[partner.name] ?? partner.value;
+  const wanted = value === "1" ? "0" : "1";
+  return partnerValue === wanted ? null : { [partner.name]: wanted };
+}
+
 export const usePreviewStore = create<PreviewStore>((set, get) => {
   // A newer build supersedes any older one still decoding; only the latest
   // response may land, so quick toggle clicks never show a stale variant.
@@ -72,6 +108,36 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
   // A newer load supersedes an older one still reading the stored values, so
   // switching mods quickly cannot start a build for the mod that was left.
   let loadRequest = 0;
+
+  /**
+   * Fill in the switches the mod offers, once the model is on screen.
+   *
+   * The list costs a re-walk of every INI per candidate value - on a mod with
+   * many selectors that is tens of seconds - so it is never in the path that
+   * puts the model on screen.
+   */
+  const loadControls = async (folderName: string, ticket: number) => {
+    try {
+      const controls = await api.preview.controls(folderName, get().toggleValues);
+      if (ticket !== request || get().modFolder !== folderName) return;
+
+      // Only toggles the mesh actually offers are tracked: a stored value for a
+      // variable the mod no longer exposes must not mark the strip dirty.
+      const offered = new Set(controls.map((toggle) => toggle.name));
+      const preview = get().preview;
+      set({
+        preview: preview ? { ...preview, toggles: controls } : preview,
+        toggleValues: Object.fromEntries(
+          Object.entries(get().toggleValues).filter(([name]) => offered.has(name)),
+        ),
+      });
+    } catch (error) {
+      // Losing the switches only costs the strip; the mesh is already drawn and
+      // stays usable, so the failure is reported rather than thrown.
+      if (ticket !== request || get().modFolder !== folderName) return;
+      set({ error: toUserMessage(error) });
+    }
+  };
 
   const build = async (
     folderName: string,
@@ -96,12 +162,6 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // A toggle change can add or drop parts: prune hidden names that the new
       // mesh no longer contains so a stale entry never hides a future part.
       const visible = new Set(preview.parts.map((part) => part.name));
-      // Only toggles the mesh actually offers are tracked: a stored value for a
-      // variable the mod no longer exposes must not mark the strip dirty.
-      const offered = new Set(preview.toggles.map((toggle) => toggle.name));
-      const keptToggles = Object.fromEntries(
-        Object.entries(toggleValues).filter(([name]) => offered.has(name)),
-      );
       // A toggle change can add or drop parts: prune hidden names that the new
       // mesh no longer contains so a stale entry never hides a future part.
       const hiddenParts = get().hiddenParts.filter((name) => visible.has(name));
@@ -109,8 +169,12 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
         preview,
         isLoading: false,
         hiddenParts,
-        toggleValues: keptToggles,
+        // The switches arrive separately (see `loadControls`), so the staged
+        // values are pruned once they do.
+        toggleValues,
       });
+
+      void loadControls(folderName, ticket);
     } catch (error) {
       if (ticket !== request || get().modFolder !== folderName) return;
       // A rebuild keeps the last good mesh so its controls stay usable; the
@@ -126,6 +190,7 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
   return {
     modFolder: null,
     preview: null,
+    blob: null,
     isLoading: false,
     error: null,
 
@@ -184,7 +249,9 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
 
       // Preview only. The game's `d3dx_user.ini` is written when the user
       // saves, so trying a variant out never changes what the game loads.
-      await build(folder, { ...get().toggleValues, [name]: value }, true);
+      const staged = { ...get().toggleValues, [name]: value };
+      const companion = legPairCompanion(name, value, get().preview?.toggles ?? [], staged);
+      await build(folder, companion ? { ...staged, ...companion } : staged, true);
     },
 
     saveToggles: async () => {
@@ -215,6 +282,14 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // Another mod's watcher reports the same shared file; only update the
       // panel when the file is the one this panel last saved to.
       if (get().toggleSave?.file === status.file) set({ toggleSync: status });
+    },
+
+    resetStaged: async () => {
+      const folder = get().modFolder;
+      if (!folder) return;
+      if (Object.keys(get().toggleValues).length === 0) return;
+
+      await build(folder, {}, true);
     },
 
     discardToggles: async () => {

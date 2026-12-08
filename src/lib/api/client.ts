@@ -45,6 +45,29 @@ function normalizeError(error: unknown): ApiError {
 }
 
 /**
+ * A Tauri command that answers with raw bytes rather than JSON (the preview's
+ * textures). The webview receives an `ArrayBuffer`, which is what a GPU upload
+ * wants: no base64 to inflate and no image decoder in the path.
+ */
+export async function callBytes(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<ArrayBuffer> {
+  if (!hasTauriBridge()) {
+    throw new ApiError(
+      "bridge_unavailable",
+      "ZZMM's desktop backend is not available. Start the app with `pnpm tauri dev`.",
+    );
+  }
+
+  try {
+    return (await invoke<ArrayBuffer>(command, args)) as ArrayBuffer;
+  } catch (error) {
+    throw normalizeError(error);
+  }
+}
+
+/**
  * Single entry point for every Tauri command. Normalizes backend errors into
  * `ApiError` so the UI can show friendly toasts without inspecting payloads.
  */

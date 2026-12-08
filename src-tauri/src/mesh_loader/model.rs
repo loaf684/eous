@@ -21,6 +21,10 @@ pub struct MeshPart {
     /// Parts that bind one file share its entry instead of carrying a copy of
     /// the image each.
     pub texture: Option<String>,
+    /// Key into [`MeshPreview::textures`] for the normal map this part is shaded
+    /// with, when the mod ships one that clearly belongs to it. The viewer feeds
+    /// it to the material so the surface keeps the relief the game shows.
+    pub normal: Option<String>,
     /// The Modding Studio recolour pass this part's colour map goes through in
     /// game, when it runs one. `None` means the mod shows the texel it ships.
     pub recolor: Option<RecolorSpec>,
@@ -30,8 +34,12 @@ pub struct MeshPart {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewTexture {
-    /// `data:image/png;base64,...`, ready for three.js.
-    pub url: String,
+    /// Size of the prepared pixels, so the viewer can size its GPU texture.
+    pub width: u32,
+    pub height: u32,
+    /// True for a colour map, which is stored in sRGB and has to be decoded to
+    /// linear before shading. Data maps (normal) are already linear.
+    pub srgb: bool,
     /// True when the texture has a non-opaque alpha channel (cutout
     /// hair/cloth). The viewer turns this into an alpha test so those cards
     /// render the way the game's masked shader draws them.

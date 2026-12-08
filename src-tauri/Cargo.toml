@@ -1,6 +1,6 @@
 [package]
 name = "zzmm"
-version = "2.6.18"
+version = "2.6.19"
 description = "ZZMM - a mod manager for Zenless Zone Zero (ZZMI / XXMI)"
 authors = ["ZZMM contributors"]
 edition = "2021"
@@ -47,7 +47,6 @@ tokio = { version = "1", features = ["time", "sync"] }
 # 3D preview: pure-Rust BCn/DDS decoding, PNG encoding for texture previews and
 # base64 for shipping binary vertex buffers over the JSON IPC bridge.
 texture2ddecoder = "0.1.2"
-png = "0.17"
 base64 = "0.22"
 
 # Mod fixer: gb2312 (GBK) decoding for the Chinese mod INIs ZZZ-Mod-Fixer falls

@@ -8,11 +8,9 @@ pub mod dds;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 
 use crate::error::{AppError, AppResult};
 use crate::texture::dds::{DdsFormat, DdsHeader};
@@ -20,14 +18,13 @@ use crate::texture::dds::{DdsFormat, DdsHeader};
 const MAX_TEXTURE_BYTES: u64 = 96 * 1024 * 1024;
 /// Preview textures are capped so a 4K BC7 texture does not cost several MB of
 /// base64 over the IPC bridge.
-const PREVIEW_MAX_SIDE: usize = 1024;
+const PREVIEW_MAX_SIDE: usize = 2048;
 /// Sources above this are decoded from a sampled block grid instead of the whole
-/// base mip. The pure-Rust decoders cost roughly a minute per 8192x8192 BC7
-/// atlas, and some installed mods ship three of them, which makes the preview
-/// look hung. Two times the preview side keeps the box filter below averaging
-/// real decoded pixels, so a 1024 px thumbnail shows everything the viewer can
-/// resolve while the decoder touches a quarter of a 4K atlas's blocks.
-const MAX_DECODE_SIDE: usize = 2 * PREVIEW_MAX_SIDE;
+/// base mip. The pure-Rust block decoders cost roughly a millisecond per
+/// thousand blocks, so decoding a 4K atlas outright costs four times what the
+/// 2048 px preview can show: sampling every second block keeps the preview at
+/// the size the viewer displays and the decode under a second.
+const MAX_DECODE_SIDE: usize = PREVIEW_MAX_SIDE;
 
 #[derive(Debug, Clone)]
 pub struct DecodedTexture {
@@ -69,6 +66,112 @@ fn bc6_uses_sixteen_bit_endpoints(source: &[u8]) -> bool {
 /// Decode the base mip, sampling it when it is larger than `max_side` on either
 /// axis. Colour maps that large exist (an 8192x8192 BC7 atlas is 64 MB) and
 /// decoding them in full costs far more than the thumbnail they feed.
+/// Block rows one decode band covers, so every core gets a slice of the image.
+fn band_rows(blocks_y: usize, bands: usize) -> usize {
+    blocks_y.div_ceil(bands.max(1)).max(1)
+}
+
+/// Decode one band of block rows into its slice of the image.
+fn decode_band(
+    format: DdsFormat,
+    source: &[u8],
+    width: usize,
+    height: usize,
+    pixels: &mut [u32],
+) -> Result<(), AppError> {
+    let decoded = match format {
+        DdsFormat::Bc1 => texture2ddecoder::decode_bc1(source, width, height, pixels),
+        DdsFormat::Bc2 => texture2ddecoder::decode_bc2(source, width, height, pixels),
+        DdsFormat::Bc3 => texture2ddecoder::decode_bc3(source, width, height, pixels),
+        DdsFormat::Bc4 => texture2ddecoder::decode_bc4(source, width, height, pixels),
+        DdsFormat::Bc5 => texture2ddecoder::decode_bc5(source, width, height, pixels),
+        DdsFormat::Bc6 => texture2ddecoder::decode_bc6_unsigned(source, width, height, pixels),
+        DdsFormat::Bc7 => texture2ddecoder::decode_bc7(source, width, height, pixels),
+        _ => Err("Unsupported compressed DDS format."),
+    };
+
+    decoded.map_err(|message| AppError::Texture(message.to_string()))
+}
+
+/// Decode a compressed image in horizontal bands, one band per core.
+///
+/// A BC block decodes from its own sixteen bytes, so a band of block rows is a
+/// whole image of its own: handing each band to a thread decodes the same
+/// pixels in a fraction of the wall time. This is the slowest step of a preview
+/// by an order of magnitude - a 4K BC7 atlas costs seconds on one core, and a
+/// mod can ship three of them.
+///
+/// The block decoders are third-party parsers reading a mod's bytes, so a panic
+/// in one band must not take the preview down: each band catches its own and
+/// becomes the same typed error a failed decode returns, which the loader
+/// reports and renders as an untextured part.
+fn decode_compressed(
+    format: DdsFormat,
+    source: &[u8],
+    width: usize,
+    height: usize,
+) -> AppResult<Vec<u32>> {
+    let row_bytes = width.div_ceil(4) * format.block_bytes();
+    let blocks_y = height.div_ceil(4);
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    let rows = band_rows(blocks_y, cores);
+    let band_pixels = (width * rows * 4).max(1);
+
+    let mut pixels = vec![0u32; width * height];
+    let mut failure: Option<AppError> = None;
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+
+        for (index, chunk) in pixels.chunks_mut(band_pixels).enumerate() {
+            let rows_here = chunk.len() / (width * 4).max(1);
+            let first_row = index * rows;
+            let band = source.get(first_row * row_bytes..(first_row + rows_here) * row_bytes);
+
+            // A band whose bytes are missing is a truncated file; failing every
+            // other band over it would only lose the error's wording.
+            let Some(band) = band else {
+                failure.get_or_insert_with(|| AppError::Texture("DDS data is truncated.".to_string()));
+                continue;
+            };
+
+            handles.push(scope.spawn(move || {
+                let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    decode_band(format, band, width, rows_here * 4, chunk)
+                }));
+
+                match decoded {
+                    Ok(result) => result,
+                    Err(_) => Err(AppError::Texture(
+                        "The texture decoder failed on a corrupt block.".to_string(),
+                    )),
+                }
+            }));
+        }
+
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    failure.get_or_insert(error);
+                }
+                Err(_) => {
+                    failure.get_or_insert_with(|| {
+                        AppError::Texture(
+                            "The texture decoder failed on a corrupt block.".to_string(),
+                        )
+                    });
+                }
+            }
+        }
+    });
+
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(pixels),
+    }
+}
+
 pub fn decode_dds_capped(bytes: &[u8], max_side: usize) -> AppResult<DecodedDds> {
     let header = dds::parse(bytes).map_err(AppError::Texture)?;
     let DdsHeader {
@@ -111,8 +214,6 @@ pub fn decode_dds_capped(bytes: &[u8], max_side: usize) -> AppResult<DecodedDds>
             &data[..required]
         };
 
-        let mut pixels = vec![0u32; width * height];
-
         if format == DdsFormat::Bc6 && bc6_uses_sixteen_bit_endpoints(source) {
             return Err(AppError::Texture(
                 "BC6H mode 15 (16-bit endpoints) is not supported by the texture decoder."
@@ -120,32 +221,9 @@ pub fn decode_dds_capped(bytes: &[u8], max_side: usize) -> AppResult<DecodedDds>
             ));
         }
 
-        // The block decoders are third-party parsers reading a mod's bytes, so a
-        // panic in one must not take the preview down. A caught panic becomes the
-        // same typed error a failed decode returns, which the loader reports and
-        // renders as an untextured part.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match format {
-            DdsFormat::Bc1 => texture2ddecoder::decode_bc1(source, width, height, &mut pixels),
-            DdsFormat::Bc2 => texture2ddecoder::decode_bc2(source, width, height, &mut pixels),
-            DdsFormat::Bc3 => texture2ddecoder::decode_bc3(source, width, height, &mut pixels),
-            DdsFormat::Bc4 => texture2ddecoder::decode_bc4(source, width, height, &mut pixels),
-            DdsFormat::Bc5 => texture2ddecoder::decode_bc5(source, width, height, &mut pixels),
-            DdsFormat::Bc6 => {
-                texture2ddecoder::decode_bc6_unsigned(source, width, height, &mut pixels)
-            }
-            DdsFormat::Bc7 => texture2ddecoder::decode_bc7(source, width, height, &mut pixels),
-            _ => Err("Unsupported compressed DDS format."),
-        }));
-
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(AppError::Texture(error.to_string())),
-            Err(_) => {
-                return Err(AppError::Texture(
-                    "The texture decoder failed on a corrupt block.".to_string(),
-                ))
-            }
-        }
+        // One band of block rows per core: a 4K BC7 atlas costs seconds on a
+        // single thread, and BC blocks carry no state across their neighbours.
+        let pixels = decode_compressed(format, source, width, height)?;
 
         // texture2ddecoder stores pixels as 0xAARRGGBB.
         let mut rgba = Vec::with_capacity(width * height * 4);
@@ -192,6 +270,7 @@ pub fn decode_dds_capped(bytes: &[u8], max_side: usize) -> AppResult<DecodedDds>
     };
 
     let mut rgba = vec![0u8; width * height * 4];
+
 
     for index in 0..width * height {
         let offset = index * pixel_bytes;
@@ -305,82 +384,85 @@ fn downscale(width: usize, height: usize, rgba: &[u8], max_side: usize) -> (usiz
 
     let mut out = vec![0u8; target_width * target_height * 4];
 
-    for target_y in 0..target_height {
-        let y_start = (target_y as f32 * y_ratio).floor() as usize;
-        let y_end = (((target_y + 1) as f32 * y_ratio).ceil() as usize).min(height);
+    // One band of target rows per core: the filter reads the whole source but
+    // writes only its own rows, and a 4K atlas is 16 M pixels of box filtering.
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    let row_bytes = target_width * 4;
+    let band_rows = target_height.div_ceil(cores).max(1);
 
-        for target_x in 0..target_width {
-            let x_start = (target_x as f32 * x_ratio).floor() as usize;
-            let x_end = (((target_x + 1) as f32 * x_ratio).ceil() as usize).min(width);
+    std::thread::scope(|scope| {
+        for (index, chunk) in out.chunks_mut(band_rows * row_bytes).enumerate() {
+            let first_row = index * band_rows;
+            let rows = chunk.len() / row_bytes;
 
-            // Coverage weighting: sum rgb * alpha, then divide by the summed
-            // alpha. Cutout atlases (hair, lace) store fully transparent black
-            // in the texels around their islands; a plain channel average would
-            // pull those black texels into the edge colour and paint a dark
-            // fringe over every cutout. Weighting by alpha keeps the edge texel
-            // the colour of the geometry that actually covers it, while a fully
-            // opaque block averages exactly as before.
-            let mut sums = [0u64; 3];
-            let mut sum_alpha = 0u64;
-            let mut samples = 0u64;
+            scope.spawn(move || {
+                for row in 0..rows {
+                    let target_y = first_row + row;
+                    let y_start = (target_y as f32 * y_ratio).floor() as usize;
+                    let y_end = (((target_y + 1) as f32 * y_ratio).ceil() as usize).min(height);
 
-            for y in y_start..y_end.max(y_start + 1) {
-                for x in x_start..x_end.max(x_start + 1) {
-                    let offset = (y.min(height - 1) * width + x.min(width - 1)) * 4;
-                    let alpha = u64::from(rgba[offset + 3]);
-                    for (channel, sum) in sums.iter_mut().enumerate() {
-                        *sum += u64::from(rgba[offset + channel]) * alpha;
+                    for target_x in 0..target_width {
+                        let x_start = (target_x as f32 * x_ratio).floor() as usize;
+                        let x_end = (((target_x + 1) as f32 * x_ratio).ceil() as usize).min(width);
+
+                        // Coverage weighting: sum rgb * alpha, then divide by the
+                        // summed alpha. Cutout atlases (hair, lace) store fully
+                        // transparent black in the texels around their islands; a
+                        // plain channel average would pull those black texels into
+                        // the edge colour and paint a dark fringe over every
+                        // cutout. Weighting by alpha keeps the edge texel the
+                        // colour of the geometry that actually covers it, while a
+                        // fully opaque block averages exactly as before.
+                        let mut sums = [0u64; 3];
+                        let mut sum_alpha = 0u64;
+                        let mut samples = 0u64;
+
+                        for y in y_start..y_end.max(y_start + 1) {
+                            for x in x_start..x_end.max(x_start + 1) {
+                                let offset = (y.min(height - 1) * width + x.min(width - 1)) * 4;
+                                let alpha = u64::from(rgba[offset + 3]);
+                                for (channel, sum) in sums.iter_mut().enumerate() {
+                                    *sum += u64::from(rgba[offset + channel]) * alpha;
+                                }
+                                sum_alpha += alpha;
+                                samples += 1;
+                            }
+                        }
+
+                        let samples = samples.max(1);
+                        let target = row * row_bytes + target_x * 4;
+                        chunk[target + 3] = (sum_alpha / samples) as u8;
+                        for (channel, sum) in sums.iter().enumerate() {
+                            chunk[target + channel] = if sum_alpha == 0 {
+                                0
+                            } else {
+                                (sum / sum_alpha) as u8
+                            };
+                        }
                     }
-                    sum_alpha += alpha;
-                    samples += 1;
                 }
-            }
-
-            let samples = samples.max(1);
-            let target = (target_y * target_width + target_x) * 4;
-            out[target + 3] = (sum_alpha / samples) as u8;
-            for (channel, sum) in sums.iter().enumerate() {
-                out[target + channel] = if sum_alpha == 0 {
-                    0
-                } else {
-                    (sum / sum_alpha) as u8
-                };
-            }
+            });
         }
-    }
+    });
 
     (target_width, target_height, out)
 }
 
-fn encode_png(width: usize, height: usize, rgba: &[u8]) -> AppResult<Vec<u8>> {
-    let mut buffer = Vec::new();
-
-    {
-        let mut encoder = png::Encoder::new(&mut buffer, width as u32, height as u32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-
-        let mut writer = encoder
-            .write_header()
-            .map_err(|error| AppError::Texture(error.to_string()))?;
-        writer
-            .write_image_data(rgba)
-            .map_err(|error| AppError::Texture(error.to_string()))?;
-    }
-
-    Ok(buffer)
-}
 
 /// A preview texture plus the properties the viewer needs to render it the way
 /// the game does.
 #[derive(Debug, Clone)]
-pub struct PreviewTexture {
+pub struct PreparedTexture {
     /// Identity of the decoded pixels: file name, source path, byte length and
     /// modification time. The loader cache below and the viewer's GPU-texture
     /// cache are both keyed by it, so one file is decoded and uploaded once.
     pub key: String,
-    /// `data:image/png;base64,...`, ready for three.js.
-    pub data_url: String,
+    pub width: usize,
+    pub height: usize,
+    /// Straight RGBA, one byte per channel, rows top to bottom. Sent to the
+    /// viewer as bytes: it uploads them straight to the GPU, so there is no PNG
+    /// to encode here and nothing to decode on the other side.
+    pub rgba: Arc<Vec<u8>>,
     /// True when any pixel is meaningfully transparent. Cutout hair, leaves and
     /// cloth rely on this; rendering them opaque produces the solid "cards"
     /// that read as overlapping geometry.
@@ -390,24 +472,117 @@ pub struct PreviewTexture {
 /// Decoded previews, kept for the life of the process.
 ///
 /// Switching a mod's in-game toggle rebuilds the preview and rebinds the same
-/// atlases, and a 4096x2048 BC7 decode costs tens of megabytes and a visible
-/// pause, so a rebuild must not decode anything it already decoded. Bounded by
-/// the total size of the encoded previews, evicting the oldest first.
+/// atlases, and a 4K BC7 decode costs tens of megabytes and a visible pause, so
+/// a rebuild must not decode anything it already decoded. Bounded by the total
+/// size of the prepared pixels, evicting the oldest first.
 static CACHE: LazyLock<Mutex<DecodeCache>> = LazyLock::new(|| Mutex::new(DecodeCache::default()));
 
-const CACHE_MAX_BYTES: usize = 48 * 1024 * 1024;
+/// Where prepared pixels are kept between runs. A 4K BC7 atlas costs about a
+/// second to decode, and the result depends only on the file's identity - which
+/// is already the cache key - so the second launch of a mod reads bytes instead
+/// of decoding them. Bit-identical to a fresh decode: nothing is lossy.
+static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+const DISK_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
+const DISK_HEADER_BYTES: usize = 16;
+
+/// Point the on-disk cache at a directory; called once at startup.
+pub fn set_cache_dir(dir: PathBuf) {
+    let _ = fs::create_dir_all(&dir);
+    let _ = CACHE_DIR.set(dir);
+}
+
+fn disk_path(key: &str, srgb: bool) -> Option<PathBuf> {
+    let dir = CACHE_DIR.get()?;
+    // The colour space is part of the identity: a normal map's blue channel is
+    // rebuilt on the way through, so its pixels differ from the same file read
+    // as colour.
+    Some(dir.join(format!("{key}-{}.bin", if srgb { "c" } else { "n" })))
+}
+
+/// Read a prepared texture back from disk, if it is there and whole.
+fn read_disk(path: &Path, key: &str) -> Option<Arc<PreparedTexture>> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < DISK_HEADER_BYTES || &bytes[0..4] != b"ZZTX" {
+        return None;
+    }
+
+    let width = u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize;
+    let height = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+    let has_alpha = bytes[12] != 0;
+    let pixels = width.checked_mul(height)?.checked_mul(4)?;
+    if bytes.len() != DISK_HEADER_BYTES + pixels {
+        return None;
+    }
+
+    Some(Arc::new(PreparedTexture {
+        key: key.to_string(),
+        width,
+        height,
+        rgba: Arc::new(bytes[DISK_HEADER_BYTES..].to_vec()),
+        has_alpha,
+    }))
+}
+
+fn write_disk(path: &Path, texture: &PreparedTexture) {
+    let mut bytes = Vec::with_capacity(DISK_HEADER_BYTES + texture.rgba.len());
+    bytes.extend_from_slice(b"ZZTX");
+    bytes.extend_from_slice(&(texture.width as u32).to_le_bytes());
+    bytes.extend_from_slice(&(texture.height as u32).to_le_bytes());
+    bytes.push(u8::from(texture.has_alpha));
+    bytes.extend_from_slice(&[0, 0, 0]);
+    bytes.extend_from_slice(texture.rgba.as_ref());
+    let _ = fs::write(path, bytes);
+}
+
+/// Keep the cache under its budget, oldest first. A cheap full scan: the cache
+/// holds tens of files, and this runs once in a while rather than per write.
+fn trim_disk_cache(dir: &Path) {
+    let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        total += meta.len();
+        entries.push((
+            meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            meta.len(),
+            entry.path(),
+        ));
+    }
+
+    if total <= DISK_CACHE_BYTES {
+        return;
+    }
+    entries.sort_by_key(|(modified, _, _)| *modified);
+    for (_, size, path) in entries {
+        if total <= DISK_CACHE_BYTES {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+const CACHE_MAX_BYTES: usize = 96 * 1024 * 1024;
 
 #[derive(Default)]
 struct DecodeCache {
-    entries: HashMap<String, Arc<PreviewTexture>>,
+    entries: HashMap<String, Arc<PreparedTexture>>,
     /// Keys in insertion order, oldest first.
     order: VecDeque<String>,
     bytes: usize,
 }
 
 impl DecodeCache {
-    fn insert(&mut self, texture: Arc<PreviewTexture>) {
-        self.bytes += texture.data_url.len();
+    fn insert(&mut self, texture: Arc<PreparedTexture>) {
+        self.bytes += texture.rgba.len();
         self.order.push_back(texture.key.clone());
         self.entries.insert(texture.key.clone(), texture);
 
@@ -416,7 +591,7 @@ impl DecodeCache {
                 break;
             };
             if let Some(dropped) = self.entries.remove(&oldest) {
-                self.bytes = self.bytes.saturating_sub(dropped.data_url.len());
+                self.bytes = self.bytes.saturating_sub(dropped.rgba.len());
             }
         }
     }
@@ -453,63 +628,257 @@ fn uses_alpha(rgba: &[u8]) -> bool {
     rgba.chunks_exact(4).any(|pixel| pixel[3] < 245)
 }
 
-/// How far an island's colour and alpha are copied into the empty space around
-/// it. Two texels covers the bilinear footprint of one texel at every mip the
-/// preview samples, at a cost of a few milliseconds on a 1024-pixel atlas.
+/// How far an island's colour and coverage are copied into the empty space
+/// around it. Two texels covers the bilinear footprint of one texel at the mip
+/// levels the preview samples, at a cost of a few milliseconds on a 1024-pixel
+/// atlas.
 const BLEED_TEXELS: usize = 2;
 
-/// Copy the nearest opaque pixel's colour and alpha into fully transparent
-/// pixels next to atlas content, `passes` times, growing the halo one texel per
-/// pass.
+/// Coverage threshold for snapping a mask: at or above this a texel is inside
+/// the island, below it is empty space. The viewer's cutout test compares
+/// against 0.5, so snapping here makes the texture state exactly what that test
+/// will conclude.
+const ALPHA_COVERAGE: u8 = 128;
+
+/// Snap an anti-aliased mask to coverage, then grow that coverage - with the
+/// colour behind it - into the empty texels around the island.
 ///
-/// Only pixels that have a neighbour with *some* alpha are filled, so empty
-/// space between distant islands stays empty.
-fn bleed_alpha(width: usize, height: usize, rgba: &mut [u8], passes: usize) {
+/// An exporter leaves a soft alpha ramp along an island border. Bilinear
+/// filtering then drags the alpha of a pixel on that border toward zero, the
+/// viewer's cutout test drops some of those pixels and keeps their neighbours,
+/// and the model shows a dotted line of backdrop along the border - the seam
+/// that has been there since the preview existed. Snapping the ramp makes the
+/// mask binary, and copying the resulting coverage (and the colour it covers)
+/// outward means every pixel the geometry actually covers reaches the test at
+/// full coverage, while the texels the filter samples past the border carry the
+/// island's own colour instead of empty black.
+///
+/// Only texels that have covered neighbours are filled, so empty space between
+/// distant islands stays empty.
+/// Whether one texel counts as inside the island.
+fn is_covered(rgba: &[u8], index: usize) -> bool {
+    rgba[index * 4 + 3] != 0
+}
+
+fn harden_alpha(width: usize, height: usize, rgba: &mut [u8], passes: usize) {
     if width == 0 || height == 0 || rgba.len() < width * height * 4 {
         return;
     }
 
-    let mut source = rgba.to_vec();
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel[3] = if pixel[3] >= ALPHA_COVERAGE { 255 } else { 0 };
+    }
+
+    const NEIGHBOURS: [(i32, i32); 8] = [
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (-1, 0),
+        (1, 0),
+        (-1, 1),
+        (0, 1),
+        (1, 1),
+    ];
+
+
+
+    // Only the ring of empty texels that touches covered ones can be filled, and
+    // each pass grows that ring by one. Walking the ring instead of the whole
+    // image keeps the cost proportional to the border, not to the texture.
+    let mut frontier: Vec<usize> = Vec::new();
+    for index in 0..width * height {
+        if is_covered(rgba, index) {
+            continue;
+        }
+        let x = index % width;
+        let y = index / width;
+        if NEIGHBOURS.iter().any(|(dx, dy)| {
+            let nx = x as i32 + dx;
+            let ny = y as i32 + dy;
+            nx >= 0
+                && ny >= 0
+                && nx < width as i32
+                && ny < height as i32
+                && is_covered(rgba, (ny as usize) * width + nx as usize)
+        }) {
+            frontier.push(index);
+        }
+    }
+
     for _ in 0..passes {
-        let mut filled = false;
-        for y in 0..height {
-            for x in 0..width {
-                let at = (y * width + x) * 4;
-                if source[at + 3] > 0 {
+        if frontier.is_empty() {
+            break;
+        }
+
+        let ring = std::mem::take(&mut frontier);
+        // Shared view for the planning threads; the fills are written once they
+        // have all joined, so a texel filled here cannot colour its neighbour.
+        let view: &[u8] = rgba;
+
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        let band = ring.len().div_ceil(cores).max(1);
+        let mut planned: Vec<(usize, [u8; 4])> = Vec::with_capacity(ring.len());
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+
+            for slice in ring.chunks(band) {
+                handles.push(scope.spawn(move || {
+                    let mut planned = Vec::new();
+
+                    for &index in slice {
+                        if is_covered(view, index) {
+                            continue;
+                        }
+
+                        // The colour is the mean of the covered neighbours rather
+                        // than the first one found: a single texel would streak a
+                        // diagonal border into the halo.
+                        let x = index % width;
+                        let y = index / width;
+                        let mut sums = [0u32; 3];
+                        let mut hits = 0u32;
+
+                        for (dx, dy) in NEIGHBOURS {
+                            let nx = x as i32 + dx;
+                            let ny = y as i32 + dy;
+                            if nx < 0 || ny < 0 || nx >= width as i32 || ny >= height as i32 {
+                                continue;
+                            }
+                            let neighbour = (ny as usize) * width + nx as usize;
+                            if !is_covered(view, neighbour) {
+                                continue;
+                            }
+                            for (channel, sum) in sums.iter_mut().enumerate() {
+                                *sum += u32::from(view[neighbour * 4 + channel]);
+                            }
+                            hits += 1;
+                        }
+
+                        if hits == 0 {
+                            continue;
+                        }
+
+                        let mut colour = [255u8; 4];
+                        for (channel, sum) in sums.iter().enumerate() {
+                            colour[channel] = (sum / hits) as u8;
+                        }
+                        planned.push((index, colour));
+                    }
+
+                    planned
+                }));
+            }
+
+            for handle in handles {
+                if let Ok(mut planned_here) = handle.join() {
+                    planned.append(&mut planned_here);
+                }
+            }
+        });
+
+        for (index, colour) in &planned {
+            rgba[index * 4..index * 4 + 4].copy_from_slice(colour);
+        }
+
+        // The next ring is whatever is still empty around what this pass filled.
+        let mut next: Vec<usize> = Vec::new();
+        for (index, _) in &planned {
+            let x = index % width;
+            let y = index / width;
+            for (dx, dy) in NEIGHBOURS {
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if nx < 0 || ny < 0 || nx >= width as i32 || ny >= height as i32 {
                     continue;
                 }
-                let mut taken: Option<usize> = None;
-                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
-                    let nx = x as i32 + dx;
-                    let ny = y as i32 + dy;
-                    if nx < 0 || ny < 0 || nx >= width as i32 || ny >= height as i32 {
-                        continue;
-                    }
-                    let neighbour = (ny as usize * width + nx as usize) * 4;
-                    if source[neighbour + 3] == 0 {
-                        continue;
-                    }
-                    taken = Some(neighbour);
-                    break;
-                }
-                if let Some(from) = taken {
-                    rgba[at..at + 4].copy_from_slice(&source[from..from + 4]);
-                    filled = true;
+                let neighbour = (ny as usize) * width + nx as usize;
+                if !is_covered(rgba, neighbour) {
+                    next.push(neighbour);
                 }
             }
         }
-        if !filled {
-            break;
-        }
-        source.copy_from_slice(rgba);
+
+        next.sort_unstable();
+        next.dedup();
+        frontier = next;
     }
+}
+
+/// A prepared texture by its key, for the viewer's byte request. The key is the
+/// one the preview payload carried, so the viewer never names a file path.
+///
+/// The in-memory budget is smaller than the biggest mods: one of these mods
+/// binds seven 2048x2048 atlases, so the first upload evicts the atlas the last
+/// parts still need and those parts would render untextured. The disk entry is
+/// bit-identical to the decode, so a lookup that misses in memory falls back to
+/// it and puts the result back in the cache.
+pub fn prepared_texture(key: &str) -> Option<Arc<PreparedTexture>> {
+    {
+        let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(texture) = cache.entries.get(key).cloned() {
+            return Some(texture);
+        }
+    }
+
+    // The key does not carry the colour space, and the same file read as colour
+    // and as data differ, so both entries are tried.
+    let texture = [true, false]
+        .into_iter()
+        .filter_map(|srgb| disk_path(key, srgb))
+        .find_map(|path| read_disk(&path, key))?;
+
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.insert(texture.clone());
+    Some(texture)
+}
+
+/// A normal map stored as two channels (BC5, or an R8G8 surface) has no blue at
+/// all: every texel's B is zero, and a tangent-space normal with Z = -1 points
+/// backwards, so the whole part shades as grey blotches over its own relief.
+/// Rebuild Z from X and Y, which is how a renderer is meant to read such a map.
+///
+/// Only a map that really is missing its blue channel is touched: a three-channel
+/// map already carries Z and is left alone.
+fn rebuild_normal_blue(width: usize, height: usize, rgba: &mut [u8]) -> bool {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return false;
+    }
+
+    // A tangent-space normal stores Z high - roughly 0.85 to 1.0, so about 215
+    // to 255 - and varying across a curved surface. A map that carries only X
+    // and Y reads around 128 (or 0, for BC5) in blue and barely moves; unpacked
+    // as a normal that is Z = 0 or Z = -1, and the surface lights inside out.
+    let mut low = 255u8;
+    let mut high = 0u8;
+    let mut total = 0u64;
+    for pixel in rgba.chunks_exact(4) {
+        low = low.min(pixel[2]);
+        high = high.max(pixel[2]);
+        total += u64::from(pixel[2]);
+    }
+    let count = (width * height).max(1);
+    let mean = total as f32 / count as f32;
+    if mean >= 170.0 && u32::from(high.saturating_sub(low)) >= 32 {
+        return false;
+    }
+
+    for pixel in rgba.chunks_exact_mut(4) {
+        let x = f32::from(pixel[0]) / 127.5 - 1.0;
+        let y = f32::from(pixel[1]) / 127.5 - 1.0;
+        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        pixel[2] = ((z + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8;
+        pixel[3] = 255;
+    }
+
+    true
 }
 
 /// Decode a DDS file to a preview texture, keeping the alpha usage flag. The
 /// result is cached for the life of the process (see [`CACHE`]), so a rebuild,
 /// another part binding the same atlas, or another mod shipping the same file
 /// decodes nothing twice.
-pub fn load_preview_texture(path: &Path) -> AppResult<Arc<PreviewTexture>> {
+pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTexture>> {
     let metadata = fs::metadata(path)
         .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
 
@@ -529,9 +898,26 @@ pub fn load_preview_texture(path: &Path) -> AppResult<Arc<PreviewTexture>> {
         }
     }
 
+    let started = std::time::Instant::now();
+    let disk = disk_path(&key, srgb);
+    if let Some(cached) = disk.as_deref().and_then(|file| read_disk(file, &key)) {
+        log::info!(
+            "{}: prepared texture read from the disk cache in {}ms",
+            path.display(),
+            started.elapsed().as_millis()
+        );
+        CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(cached.clone());
+        return Ok(cached);
+    }
+
     let bytes = fs::read(path)
         .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
+    let read_done = started.elapsed();
     let decoded = decode_dds_capped(&bytes, MAX_DECODE_SIDE)?;
+    let decode_done = started.elapsed();
     // The file bytes are read only to decode; releasing them before the box
     // filter keeps the peak of a 4K atlas to the decoded pixels alone.
     drop(bytes);
@@ -551,21 +937,30 @@ pub fn load_preview_texture(path: &Path) -> AppResult<Arc<PreviewTexture>> {
         &decoded.texture.rgba,
         PREVIEW_MAX_SIDE,
     );
-    // Classify the mask as the file ships: the bleed below grows the content's
-    // halo, which would change what "has alpha" means for an island border.
-    let has_alpha = uses_alpha(&rgba);
-    // Atlas islands sit next to empty space. Bilinear filtering across an
-    // island border samples that emptiness, so the alpha a pixel actually gets
-    // is dragged toward 0 and an alpha test drops it — the dropped pixels trace
-    // the island border as a dotted seam along the model. Bleeding the island's
-    // colour and alpha a couple of texels outward gives the filter something
-    // real to sample, without touching how the mask itself is tested.
-    bleed_alpha(width, height, &mut rgba, BLEED_TEXELS);
-    let png = encode_png(width, height, &rgba)?;
+    let scale_done = started.elapsed();
 
-    let texture = Arc::new(PreviewTexture {
+    // Classify the mask as the file ships, before hardening turns the ramp into
+    // coverage: a texture whose alpha is only an anti-aliased border still needs
+    // the viewer's cutout test to run.
+    let has_alpha = uses_alpha(&rgba);
+    // The mask repair only has anything to do on a cutout map, and a normal map
+    // is data: it is never tested for coverage.
+    if srgb && has_alpha {
+        harden_alpha(width, height, &mut rgba, BLEED_TEXELS);
+    }
+
+    // A data map (a normal map) can arrive with only two channels; three reads
+    // a tangent-space normal out of all three, so the missing one is rebuilt.
+    if !srgb && rebuild_normal_blue(width, height, &mut rgba) {
+        log::info!("{}: rebuilt the blue channel of a two-channel normal map", path.display());
+    }
+    let mask_done = started.elapsed();
+
+    let texture = Arc::new(PreparedTexture {
         key,
-        data_url: format!("data:image/png;base64,{}", STANDARD.encode(png)),
+        width,
+        height,
+        rgba: Arc::new(rgba),
         has_alpha,
     });
 
@@ -573,6 +968,29 @@ pub fn load_preview_texture(path: &Path) -> AppResult<Arc<PreviewTexture>> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(texture.clone());
+
+    if let Some(file) = disk.as_deref() {
+        write_disk(file, &texture);
+        if CACHE_DIR.get().is_some() {
+            trim_disk_cache(file.parent().unwrap_or(file));
+        }
+    }
+
+    // A texture decode is the single most expensive thing the preview does per
+    // file, and it is skipped entirely on a cache hit; one line per miss says
+    // which atlas cost what, and which stage to look at.
+    log::info!(
+        "{}: decoded {}x{} in {}ms (read {}ms, bc {}ms, scale {}ms, mask {}ms, {} MB)",
+        path.display(),
+        width,
+        height,
+        started.elapsed().as_millis(),
+        read_done.as_millis(),
+        decode_done.saturating_sub(read_done).as_millis(),
+        scale_done.saturating_sub(decode_done).as_millis(),
+        mask_done.saturating_sub(scale_done).as_millis(),
+        (texture.rgba.len() as f64) / (1024.0 * 1024.0),
+    );
 
     Ok(texture)
 }
@@ -823,24 +1241,130 @@ mod tests {
     }
 
     #[test]
-    fn the_bleed_gives_the_filter_something_to_sample() {
-        use super::bleed_alpha;
+    fn the_halo_gives_the_filter_something_to_sample() {
+        use super::harden_alpha;
 
         // One opaque texel in the middle of a 5x5 empty atlas.
         let mut rgba = vec![0u8; 5 * 5 * 4];
         let centre = (2 * 5 + 2) * 4;
         rgba[centre..centre + 4].copy_from_slice(&[10, 20, 30, 255]);
 
-        bleed_alpha(5, 5, &mut rgba, 1);
+        harden_alpha(5, 5, &mut rgba, 1);
         for (x, y) in [(1usize, 2usize), (3, 2), (2, 1), (2, 3)] {
             let at = (y * 5 + x) * 4;
-            assert_eq!(rgba[at + 3], 255, "the halo carries the island's alpha");
+            assert_eq!(rgba[at + 3], 255, "the halo carries the island's coverage");
             assert_eq!(&rgba[at..at + 3], &[10, 20, 30], "and its colour");
         }
         assert_eq!(rgba[0], 0, "distant empty space stays empty");
 
         // A second pass grows the halo one more texel orthogonally.
-        bleed_alpha(5, 5, &mut rgba, 1);
+        harden_alpha(5, 5, &mut rgba, 1);
         assert_eq!(rgba[(2 * 5) * 4 + 3], 255, "two texels to the left");
+    }
+
+    #[test]
+    fn decodes_every_band_of_a_compressed_image() {
+        use super::decode_compressed;
+
+        // A BC1 block for one flat colour: two equal RGB565 endpoints, then an
+        // index bitmap of zeros, so all sixteen pixels take the first endpoint.
+        let colour = |r: u32, g: u32, b: u32| ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+        let block = |value: u32| {
+            let mut bytes = Vec::with_capacity(8);
+            bytes.extend_from_slice(&(value as u16).to_le_bytes());
+            bytes.extend_from_slice(&(value as u16).to_le_bytes());
+            bytes.extend_from_slice(&[0, 0, 0, 0]);
+            bytes
+        };
+
+        // 8x8 = two block rows, which the band split hands to a thread each.
+        let mut data = Vec::new();
+        data.extend(block(colour(255, 0, 0)));
+        data.extend(block(colour(0, 255, 0)));
+        data.extend(block(colour(0, 0, 255)));
+        data.extend(block(colour(255, 255, 255)));
+
+        let pixels = decode_compressed(DdsFormat::Bc1, &data, 8, 8).expect("decodes");
+        assert_eq!(pixels.len(), 64);
+
+        let at = |x: usize, y: usize| pixels[y * 8 + x] & 0x00FF_FFFF;
+        assert_eq!(at(0, 0), 0x00FF_0000, "top-left block");
+        assert_eq!(at(7, 0), 0x0000_FF00, "top-right block");
+        assert_eq!(at(0, 7), 0x0000_00FF, "bottom-left block");
+        assert_eq!(at(7, 7), 0x00FF_FFFF, "bottom-right block");
+    }
+
+
+    #[test]
+    fn rebuilds_the_blue_of_a_two_channel_normal_map() {
+        use super::rebuild_normal_blue;
+
+        // Two texels of an R8G8 map: a flat normal and one leaning on +X.
+        let mut rgba = vec![128, 128, 0, 255, 255, 128, 0, 255];
+        assert!(rebuild_normal_blue(2, 1, &mut rgba));
+
+        assert_eq!(rgba[2], 255, "a flat normal points straight out");
+        assert!(rgba[6] > 120 && rgba[6] < 140, "a leaning normal keeps a real Z");
+        assert_eq!(rgba[3], 255, "and the map stays opaque");
+    }
+
+    #[test]
+    fn leaves_a_three_channel_normal_map_alone() {
+        use super::rebuild_normal_blue;
+
+        // A real map stores Z high and varying: 215..250 across the surface.
+        let mut rgba = vec![128, 128, 215, 255, 130, 126, 250, 255];
+        assert!(!rebuild_normal_blue(2, 1, &mut rgba));
+        assert_eq!(rgba[2], 215, "a map that already carries Z is untouched");
+        assert_eq!(rgba[6], 250);
+    }
+
+    #[test]
+    fn rebuilds_a_flat_blue_normal_map() {
+        use super::rebuild_normal_blue;
+
+        // Belle's body map: X and Y carry the detail, blue sits near the halfway
+        // mark, which unpacks to Z = 0 and shades the whole part inside out.
+        let mut rgba = vec![128, 128, 128, 255, 200, 90, 110, 255];
+        assert!(rebuild_normal_blue(2, 1, &mut rgba));
+        assert!(rgba[2] > 200, "a flat texel points straight out");
+        assert!(rgba[6] > 90, "a leaning texel keeps a real Z");
+    }
+
+    #[test]
+    fn snaps_a_soft_mask_to_coverage() {
+        use super::harden_alpha;
+
+        let mut rgba = vec![
+            255, 0, 0, 100, // below the cutout threshold: empty space
+            0, 255, 0, 200, // above it: inside the island
+        ];
+        harden_alpha(2, 1, &mut rgba, 0);
+
+        assert_eq!(rgba[3], 0);
+        assert_eq!(rgba[7], 255);
+    }
+
+    #[test]
+    fn an_anti_aliased_border_texel_ends_up_the_island_colour() {
+        use super::harden_alpha;
+
+        // Row: solid skin, then the white-ish anti-aliased border texel the
+        // exporter left, then two empty texels.
+        let mut rgba = vec![
+            200, 170, 160, 255, //
+            250, 250, 250, 120, // the ramp texel: light and half covered
+            0, 0, 0, 0, //
+            0, 0, 0, 0, //
+        ];
+        harden_alpha(4, 1, &mut rgba, 2);
+
+        // The ramp is neither kept as a faint island nor left as its own colour:
+        // it is empty space that the halo then covers with the island's colour,
+        // which is what stops the light rim and the dotted border.
+        assert_eq!(rgba[7], 255, "the ramp texel is covered by the halo");
+        assert_eq!(&rgba[4..7], &[200, 170, 160], "with the island's colour, not its own");
+        assert_eq!(rgba[11], 255, "and the halo grows outward");
+        assert_eq!(rgba[15], 0, "but not without bound");
     }
 }

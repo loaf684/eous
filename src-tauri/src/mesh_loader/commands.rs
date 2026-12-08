@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::Serialize;
 use tauri::State;
@@ -62,9 +62,91 @@ pub async fn load_mod_preview(
 ) -> AppResult<MeshPreview> {
     let mods = mods_dir(&state)?;
 
-    tauri::async_runtime::spawn_blocking(move || build_preview(&mods, &folder_name, toggles))
-        .await
-        .map_err(|error| AppError::Task(error.to_string()))?
+    let preview =
+        tauri::async_runtime::spawn_blocking(move || build_preview(&mods, &folder_name, toggles, false))
+            .await
+            .map_err(|error| AppError::Task(error.to_string()))??;
+
+
+    Ok(preview)
+}
+
+/// The prepared pixels for one texture key, as raw bytes.
+///
+/// The viewer uploads these straight to the GPU: nothing is encoded here, the
+/// bytes are the decode's own output, and the key is the one the preview payload
+/// carried so the viewer never has to name a file path.
+#[tauri::command]
+pub async fn load_preview_texture_bytes(key: String) -> AppResult<tauri::ipc::Response> {
+    let texture = texture::prepared_texture(&key)
+        .ok_or_else(|| AppError::Texture(format!("texture {key} is no longer decoded")))?;
+
+    Ok(tauri::ipc::Response::new(texture.rgba.as_ref().clone()))
+}
+
+/// The inputs a deferred control list needs from a preview that is already
+/// built: the parsed INIs and the state they were harvested under.
+struct PreviewContext {
+    folder: String,
+    /// The viewer's explicit choices, already unwrapped: the same list the
+    /// preview was built with has to arrive back for the controls to match.
+    overrides: Vec<PreviewToggleValue>,
+    parsed: Vec<ParsedIni>,
+    state: ToggleState,
+    harvest: Harvest,
+}
+
+/// The most recent preview's inputs, kept so the panel can ask for its controls
+/// without the model being built twice.
+static PREVIEW_CONTEXT: LazyLock<Mutex<Option<PreviewContext>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn remember_context(context: PreviewContext) {
+    *PREVIEW_CONTEXT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context);
+}
+
+/// The switches this mod offers, for a preview the panel has already shown.
+///
+/// Building the list re-walks every INI once per candidate value, which on a mod
+/// with many selectors costs far more than the mesh does. The viewer therefore
+/// asks for the model first and for these when they are ready.
+#[tauri::command]
+pub async fn load_mod_preview_controls(
+    state: State<'_, AppState>,
+    folder_name: String,
+    toggles: Option<Vec<PreviewToggleValue>>,
+) -> AppResult<Vec<PreviewToggle>> {
+    let mods = mods_dir(&state)?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let cached = {
+            let mut slot = PREVIEW_CONTEXT
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match slot.as_ref() {
+                Some(context)
+                    if context.folder == folder_name
+                        && context.overrides == toggles.clone().unwrap_or_default() =>
+                {
+                    slot.take()
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(context) = cached {
+            return Ok(supported_toggles(&context.parsed, &context.state, &context.harvest));
+        }
+
+        // The panel asked about a mod that is no longer the one on screen: build
+        // its preview again rather than answering with another mod's switches.
+        let preview = build_preview(&mods, &folder_name, toggles, true)?;
+        Ok(preview.toggles)
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
 }
 
 /// A parsed INI: its path relative to the mod root, its absolute path, and the
@@ -439,7 +521,9 @@ fn build_preview(
     mods: &Path,
     folder_name: &str,
     overrides: Option<Vec<PreviewToggleValue>>,
+    want_toggles: bool,
 ) -> AppResult<MeshPreview> {
+    let started = std::time::Instant::now();
     let root = actions::mod_dir(mods, folder_name)?;
     let meta = metadata::read(&root);
     let (_, base_name) = scanner::split_disabled(folder_name);
@@ -476,6 +560,8 @@ fn build_preview(
         };
         parsed.push((relative, path, parser::split_lines(&content)));
     }
+
+    let ini_done = started.elapsed();
 
     // Toggle variables: INI defaults first, then whatever 3DMigoto saved for
     // this mod in `d3dx_user.ini` next to the loader.
@@ -645,8 +731,22 @@ fn build_preview(
     // for parts this mod leaves to the game's original texture. Never touches
     // this mod's own files.
     let library = TextureLibrary::build(mods, &root);
+    let scan_done = started.elapsed();
     // One decode per colour map for the whole preview, however many parts bind it.
     let mut texture_cache = TextureCache::default();
+
+    // The normal maps this mod ships, by lower-cased stem. They are data, not
+    // colour, and a part is only given one whose name clearly belongs with its
+    // colour map: shading a body with another component's normals looks worse
+    // than leaving the surface smooth.
+    let normal_maps: Vec<(String, PathBuf)> = textures
+        .iter()
+        .filter(|texture| texture.lower_stem().contains("normalmap"))
+        .filter_map(|texture| {
+            let path = resolve_file(&root, texture)?;
+            Some((texture.lower_stem(), path))
+        })
+        .collect();
 
     // Variant copies (e.g. `AriaKFCTopPositionFlat` beside `AriaKFCTopPosition`)
     // decode the same component; drawing both stacks identical geometry. Keep
@@ -1016,12 +1116,22 @@ fn build_preview(
             }
         }
 
+        // A slow preview is almost always one part's buffers, so say how many
+        // pieces the INI described over how many vertices before building them.
+        log::info!(
+            "{folder_name}: building {} pieces over {} vertices",
+            pieces.len(),
+            vertices.len()
+        );
+
         for piece in pieces {
             if parts.len() >= MAX_PARTS {
                 break;
             }
 
+            let piece_started = std::time::Instant::now();
             let indices = piece.indices;
+            let indices_len = indices.len();
             let normals = decode::compute_normals(&vertices, &indices);
 
             // A genuine pairing sits near zero on this metric; an index buffer
@@ -1124,31 +1234,52 @@ fn build_preview(
             let scale = median_triangle_edge(&vertices, &indices);
             part_scales.push((position.section.to_ascii_lowercase(), scale));
 
+            let label = piece.label.clone();
+            let normal = pick_normal_map(
+                &normal_maps,
+                &[piece.texture.as_deref().unwrap_or_default(), &piece.label],
+            )
+            .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
+            .map(|texture| texture.key.clone());
+            let flat_positions = vertices
+                .iter()
+                .flat_map(|vertex| vertex.iter().copied())
+                .collect::<Vec<_>>();
+            let flat_uvs = uvs
+                .as_ref()
+                .map(|uvs| {
+                    uvs.iter()
+                        .flat_map(|uv| uv.iter().copied())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+
             parts.push(MeshPart {
                 name: piece.label,
                 vertex_count: vertex_count as u32,
                 triangle_count: (indices.len() / 3) as u32,
-                positions: encode_f32(
-                    &vertices
-                        .iter()
-                        .flat_map(|vertex| vertex.iter().copied())
-                        .collect::<Vec<_>>(),
-                ),
+                positions: encode_f32(&flat_positions),
                 normals: encode_f32(&normals),
-                uvs: uvs
-                    .as_ref()
-                    .map(|uvs| {
-                        encode_f32(
-                            &uvs.iter()
-                                .flat_map(|uv| uv.iter().copied())
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                    .unwrap_or_default(),
+                uvs: if flat_uvs.is_empty() {
+                    String::new()
+                } else {
+                    encode_f32(&flat_uvs)
+                },
                 indices: encode_u32(&indices),
                 texture: texture_match.key,
+                normal,
                 recolor: piece.recolor,
             });
+
+            let piece_ms = piece_started.elapsed().as_millis();
+            if piece_ms > 150 {
+                log::info!(
+                    "{folder_name}: piece {label} took {piece_ms}ms ({} verts, {} tris, {} indices)",
+                    vertices.len(),
+                    indices_len / 3,
+                    indices_len
+                );
+            }
         }
     }
 
@@ -1253,16 +1384,62 @@ fn build_preview(
         }));
     }
 
-    let toggles = supported_toggles(&parsed, &toggle_state, &harvest);
-
-    Ok(MeshPreview {
+    let decode_done = started.elapsed();
+    // The control list walks every INI once per candidate value and can cost
+    // more than the mesh: the panel asks for it separately when it wants it.
+    let toggles = if want_toggles {
+        let controls = supported_toggles(&parsed, &toggle_state, &harvest);
+        remember_context(PreviewContext {
+            folder: folder_name.to_string(),
+            overrides: overrides.clone(),
+            parsed: parsed.clone(),
+            state: toggle_state.clone(),
+            harvest: harvest.clone(),
+        });
+        controls
+    } else {
+        remember_context(PreviewContext {
+            folder: folder_name.to_string(),
+            overrides: overrides.clone(),
+            parsed,
+            state: toggle_state,
+            harvest,
+        });
+        Vec::new()
+    };
+    let toggles_done = started.elapsed();
+    let preview = MeshPreview {
         mod_folder: folder_name.to_string(),
         parts,
         textures: texture_cache.used.clone(),
         warnings,
         toggles_applied: hidden_parts > 0 || culled_tris > 0 || saved.from_user_config,
         toggles,
-    })
+    };
+    let payload: usize = preview
+        .parts
+        .iter()
+        .map(|part| part.positions.len() + part.normals.len() + part.uvs.len() + part.indices.len())
+        .sum::<usize>()
+        + preview
+            .textures
+            .values()
+            .map(|texture| texture.width as usize * texture.height as usize * 4)
+            .sum::<usize>();
+    // One line per request: the preview is the slowest thing the app does, and
+    // these four numbers say which stage to look at without a profiler.
+    log::info!(
+        "{folder_name}: preview in {}ms (ini {}ms, scan {}ms, decode {}ms, toggles {}ms, payload {:.1} MB, parts {})",
+        started.elapsed().as_millis(),
+        ini_done.as_millis(),
+        scan_done.saturating_sub(ini_done).as_millis(),
+        decode_done.saturating_sub(scan_done).as_millis(),
+        toggles_done.saturating_sub(decode_done).as_millis(),
+        payload as f64 / (1024.0 * 1024.0),
+        preview.parts.len(),
+    );
+
+    Ok(preview)
 }
 
 /// Apply the viewer's toggle overrides.
@@ -1349,10 +1526,25 @@ fn toggle_candidates(
     candidates
 }
 
+
+/// Harvest every file without preparing them first. Test-only: the preview path
+/// prepares the files once and reuses them across its probes.
+#[cfg(test)]
 fn harvest_all(parsed: &[ParsedIni], state: &ToggleState) -> Harvest {
+    let sources: Vec<variants::HarvestSource> = parsed
+        .iter()
+        .map(|(_, _, lines)| variants::prepare(lines))
+        .collect();
+    harvest_prepared(&sources, state)
+}
+
+/// The same merge, over files that were split once already. The preview probes
+/// one value per candidate selector, so preparing the files per probe was the
+/// difference between seconds and a minute on a mod with many selectors.
+fn harvest_prepared(sources: &[variants::HarvestSource], state: &ToggleState) -> Harvest {
     let mut merged = Harvest::default();
-    for (_, _, lines) in parsed {
-        merged.absorb(variants::harvest(lines, state));
+    for source in sources {
+        merged.absorb(variants::harvest_with(source, state));
     }
 
     // The colour map, the index buffer and the vertex buffers of one override
@@ -1406,38 +1598,104 @@ fn supported_toggles(
     harvest: &Harvest,
 ) -> Vec<PreviewToggle> {
     let baseline = variants::harvest_signature(harvest);
-    let mut toggles = Vec::new();
 
-    for (name, options) in toggle_candidates(parsed, state) {
-        if options.len() < 2 {
+    // Only a variable currently in a numeric state can be shown as a discrete
+    // control, and a variable with fewer than two values has nothing to choose.
+    // Sorted once here: the option list is both the probe list and the control
+    // the panel shows, and `sorted_options` orders numbers as numbers.
+    let candidates: Vec<(String, String, Vec<String>)> = toggle_candidates(parsed, state)
+        .into_iter()
+        .filter(|(_, options)| options.len() >= 2)
+        .filter_map(|(name, options)| {
+            let current = state.value(&name).and_then(variants::numeric_literal)?;
+            Some((name, current, sorted_options(options)))
+        })
+        .collect();
+
+    // A probe re-harvests the whole mod under one changed value, and a mod can
+    // carry hundreds of selectors over a merged INI: this is the preview's
+    // slowest step by far (tens of seconds), while every probe is independent of
+    // every other. Flatten the probes into one work list and hand it out a slice
+    // at a time, so a mod with three selectors still uses every core - a chunk
+    // per *selector* left most of them idle when there were few.
+    let mut jobs: Vec<(usize, usize)> = Vec::new();
+    for (index, (_, current, options)) in candidates.iter().enumerate() {
+        for (option, value) in options.iter().enumerate() {
+            if value != current {
+                jobs.push((index, option));
+            }
+        }
+    }
+
+    let sources: Vec<variants::HarvestSource> =
+        parsed.iter().map(|(_, _, lines)| variants::prepare(lines)).collect();
+
+    log::info!(
+        "toggles: {} candidates ({} probes) over {} INIs / {} lines",
+        candidates.len(),
+        jobs.len(),
+        parsed.len(),
+        parsed.iter().map(|(_, _, lines)| lines.len()).sum::<usize>()
+    );
+
+    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+    let chunk = jobs.len().div_ceil(cores).max(1);
+    let mut hits = vec![false; jobs.len()];
+
+    // Borrow for the threads: a `move` closure would otherwise take the whole
+    // candidate list, the prepared files and the baseline into the first one.
+    let candidates = &candidates;
+    let baseline = &baseline;
+    let sources = &sources;
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+
+        for (index, slice) in jobs.chunks(chunk).enumerate() {
+            handles.push(scope.spawn(move || {
+                slice
+                    .iter()
+                    .map(|(candidate, option)| {
+                        let (name, _, options) = &candidates[*candidate];
+                        let probe = probe_state(state, parsed, name, &options[*option]);
+                        variants::harvest_signature(&harvest_prepared(sources, &probe)) != *baseline
+                    })
+                    .collect::<Vec<bool>>()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(offset, hit)| (index * chunk + offset, hit))
+                    .collect::<Vec<(usize, bool)>>()
+            }));
+        }
+
+        for handle in handles {
+            let Ok(out) = handle.join() else {
+                continue;
+            };
+            for (slot, hit) in out {
+                if let Some(entry) = hits.get_mut(slot) {
+                    *entry = hit;
+                }
+            }
+        }
+    });
+
+    let mut results: Vec<Option<PreviewToggle>> = Vec::new();
+    results.resize_with(candidates.len(), || None);
+    for ((candidate, _), hit) in jobs.iter().zip(hits) {
+        if !hit {
             continue;
         }
-        // Only a variable currently in a numeric state can be shown as a
-        // discrete control; a text setting has no meaningful option list.
-        let Some(current) = state.value(&name).and_then(variants::numeric_literal) else {
-            continue;
-        };
-
-        let affects = options
-            .iter()
-            .filter(|option| **option != current)
-            .any(|option| {
-                let probe = probe_state(state, parsed, &name, option);
-                variants::harvest_signature(&harvest_all(parsed, &probe)) != baseline
-            });
-        if !affects {
-            continue;
-        }
-
-        toggles.push(PreviewToggle {
-            label: toggle_label(&name),
-            name,
-            value: current,
-            options: sorted_options(options),
+        let (name, current, options) = &candidates[*candidate];
+        results[*candidate] = Some(PreviewToggle {
+            label: toggle_label(name),
+            name: name.clone(),
+            value: current.clone(),
+            options: options.clone(),
         });
     }
 
-    toggles
+    results.into_iter().flatten().collect()
 }
 
 /// Numeric values in value order (`2` before `10`), falling back to text order
@@ -1599,6 +1857,45 @@ fn read_index_metrics(root: &Path, buffer: &IniResource) -> Option<IndexMetrics>
 
 /// Median length of each triangle's longest edge in a part, sampled over at most
 /// [`EDGE_SAMPLE`] triangles.
+/// The normal map for one part: the candidate whose file name shares the longest
+/// prefix with the names the part is known by (its bound colour map, its label).
+///
+/// A prefix of four characters or more is required, so `AnbyBodyANormalMap`
+/// matches `AnbyBodyADiffuse` but a normal map for a different component does
+/// not match at all. A mod that ships exactly one normal map means it for the
+/// whole character, which covers the mods that name it after nothing in
+/// particular.
+fn pick_normal_map(candidates: &[(String, PathBuf)], names: &[&str]) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+
+    for name in names {
+        let lower = name.to_ascii_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+
+        for (stem, path) in candidates {
+            let shared = lower
+                .bytes()
+                .zip(stem.bytes())
+                .take_while(|(left, right)| left == right)
+                .count();
+            if shared < 4 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(best_shared, _)| shared > *best_shared) {
+                best = Some((shared, path.to_string_lossy().to_string()));
+            }
+        }
+    }
+
+    if best.is_none() && candidates.len() == 1 {
+        return Some(candidates[0].1.to_string_lossy().to_string());
+    }
+
+    best.map(|(_, path)| path)
+}
+
 fn median_triangle_edge(vertices: &[[f32; 3]], indices: &[u32]) -> Option<f32> {
     const EDGE_SAMPLE: usize = 20_000;
 
@@ -2157,25 +2454,32 @@ struct TextureMatch {
 /// every draw, which made a single preview take over seven minutes.
 #[derive(Default)]
 struct TextureCache {
-    entries: HashMap<PathBuf, Result<Arc<texture::PreviewTexture>, String>>,
+    entries: HashMap<PathBuf, Result<Arc<texture::PreparedTexture>, String>>,
     /// The textures this build actually painted with, one entry per file: the
     /// payload carries each preview once and parts point at it by key.
     used: BTreeMap<String, PreviewTexture>,
 }
 
 impl TextureCache {
-    fn load(&mut self, path: &Path) -> Result<Arc<texture::PreviewTexture>, String> {
+    fn load(
+        &mut self,
+        path: &Path,
+        srgb: bool,
+    ) -> Result<Arc<texture::PreparedTexture>, String> {
         let key = path.to_path_buf();
         if let Some(cached) = self.entries.get(&key) {
             return cached.clone();
         }
 
-        let loaded = texture::load_preview_texture(path).map_err(|error| error.to_string());
+        let loaded =
+            texture::load_preview_texture(path, srgb).map_err(|error| error.to_string());
         if let Ok(texture) = &loaded {
             self.used
                 .entry(texture.key.clone())
                 .or_insert_with(|| PreviewTexture {
-                    url: texture.data_url.clone(),
+                    width: texture.width as u32,
+                    height: texture.height as u32,
+                    srgb,
                     has_alpha: texture.has_alpha,
                 });
         }
@@ -2542,7 +2846,7 @@ fn finish_texture(
         };
     };
 
-    match cache.load(&path) {
+    match cache.load(&path, true) {
         Ok(preview) => TextureMatch {
             key: Some(preview.key.clone()),
             error: None,
@@ -2600,7 +2904,7 @@ fn finish_texture_path(
         .file_name()
         .map(|name| name.to_string_lossy().to_string());
 
-    match cache.load(path) {
+    match cache.load(path, true) {
         Ok(preview) => TextureMatch {
             key: Some(preview.key.clone()),
             error: None,
@@ -3080,7 +3384,7 @@ mod pipeline_tests {
         }
 
         fn build(&self) -> AppResult<MeshPreview> {
-            build_preview(&self.root, &self.folder, None)
+            build_preview(&self.root, &self.folder, None, true)
         }
     }
 
@@ -3687,6 +3991,7 @@ drawindexed = 3, 0, 0
             &scratch.root,
             &scratch.folder,
             Some(state.values.clone()),
+            true,
         )
         .expect("preview");
         assert_eq!(preview.parts[0].name, "HatOn", "{:?}", preview.parts);
@@ -3723,7 +4028,7 @@ drawindexed = 3, 0, 0
 
         // A newly declared toggle starts from the mod's own default, not the
         // stale value: the preview draws the INI default variant.
-        let preview = build_preview(&scratch.root, &scratch.folder, None).expect("preview");
+        let preview = build_preview(&scratch.root, &scratch.folder, None, true).expect("preview");
         assert_eq!(preview.parts[0].name, "HatOff", "{:?}", preview.parts);
     }
 
@@ -3961,7 +4266,7 @@ drawindexed = 3, 0, 0
         for folder in folders {
             let started = std::time::Instant::now();
             let overrides = override_value.clone().map(|value| vec![value]);
-            match build_preview(&root, &folder, overrides) {
+            match build_preview(&root, &folder, overrides, true) {
                 Ok(preview) => eprintln!(
                     "OK   {folder} | parts={} | tex={} | warn={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
                     preview.parts.len(),
@@ -4649,6 +4954,7 @@ mod texture_tests {
         assert_eq!(toggles[0].options, vec!["0".to_string(), "1".to_string()]);
     }
 
+
     #[test]
     fn build_preview_honours_a_toggle_override() {
         let mods = std::env::temp_dir().join(format!(
@@ -4720,7 +5026,7 @@ mod texture_tests {
         )
         .expect("ini");
 
-        let base = build_preview(&mods, "ToggleWeaponMod", None).expect("base preview");
+        let base = build_preview(&mods, "ToggleWeaponMod", None, true).expect("base preview");
         assert_eq!(base.toggles.len(), 1, "{:?}", base.toggles);
         assert_eq!(base.toggles[0].name, "show_weapon");
         assert_eq!(base.toggles[0].value, "0");
@@ -4735,6 +5041,7 @@ mod texture_tests {
                 name: "Show_Weapon".to_string(),
                 value: "1".to_string(),
             }]),
+            true,
         )
         .expect("override preview");
         assert_eq!(toggled.parts.len(), 1);
@@ -4837,7 +5144,7 @@ mod texture_tests {
         )
         .expect("compute ini");
 
-        let preview = build_preview(&mods, "ComputePosed", None).expect("compute preview");
+        let preview = build_preview(&mods, "ComputePosed", None, true).expect("compute preview");
         let mut tris: Vec<u32> = preview
             .parts
             .iter()
@@ -4923,7 +5230,7 @@ mod texture_tests {
         )
         .expect("pieces ini");
 
-        let preview = build_preview(&mods, "PieceIBs", None).expect("piece preview");
+        let preview = build_preview(&mods, "PieceIBs", None, true).expect("piece preview");
         assert_eq!(
             preview.parts.len(),
             2,
@@ -5097,10 +5404,10 @@ mod texture_tests {
         // The same atlas is bound by every part of a mesh; it must be decoded
         // and encoded once, not once per part.
         let mut cache = TextureCache::default();
-        let first = cache.load(&path).expect("first load");
-        let second = cache.load(&path).expect("second load");
+        let first = cache.load(&path, true).expect("first load");
+        let second = cache.load(&path, true).expect("second load");
 
-        assert_eq!(first.data_url, second.data_url);
+        assert!(Arc::ptr_eq(&first, &second), "the second read reuses the first decode");
         assert_eq!(cache.entries.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -5311,7 +5618,7 @@ mod resource_path_tests {
         )
         .expect("ini");
 
-        let preview = build_preview(&mods, "VariantMod", None).expect("preview");
+        let preview = build_preview(&mods, "VariantMod", None, true).expect("preview");
         assert_eq!(preview.parts.len(), 1);
         assert_eq!(preview.parts[0].vertex_count, 8, "active variant's position buffer");
         assert_eq!(preview.parts[0].triangle_count, 4, "active variant's index buffer");
@@ -5324,6 +5631,7 @@ mod resource_path_tests {
                 name: "v".to_string(),
                 value: "0".to_string(),
             }]),
+            true,
         )
         .expect("preview");
         assert_eq!(other.parts[0].vertex_count, 4);
@@ -5378,7 +5686,7 @@ mod resource_path_tests {
         )
         .expect("ini");
 
-        let preview = build_preview(&mods, "MissingMod", None).expect("preview");
+        let preview = build_preview(&mods, "MissingMod", None, true).expect("preview");
         assert!(
             preview
                 .warnings
@@ -5424,7 +5732,7 @@ mod resource_path_tests {
         )
         .expect("ini");
 
-        let preview = build_preview(&mods, "BareMod", None).expect("preview");
+        let preview = build_preview(&mods, "BareMod", None, true).expect("preview");
         assert_eq!(preview.parts.len(), 1);
         assert_eq!(preview.parts[0].vertex_count, 4);
         assert_eq!(preview.parts[0].triangle_count, 2);
@@ -5465,7 +5773,7 @@ mod resource_path_tests {
         )
         .expect("ini");
 
-        let preview = build_preview(&mods, "NestedMod", None).expect("preview");
+        let preview = build_preview(&mods, "NestedMod", None, true).expect("preview");
         assert_eq!(preview.parts.len(), 1);
         assert_eq!(preview.parts[0].vertex_count, 6);
         assert_eq!(preview.parts[0].triangle_count, 3);
@@ -5507,7 +5815,7 @@ mod resource_path_tests {
         )
         .expect("ini");
 
-        let preview = build_preview(&mods, "ParentMod", None).expect("preview");
+        let preview = build_preview(&mods, "ParentMod", None, true).expect("preview");
         assert_eq!(preview.parts.len(), 1);
         assert_eq!(preview.parts[0].vertex_count, 6);
         assert_eq!(preview.parts[0].triangle_count, 3);
@@ -5575,7 +5883,7 @@ mod resource_path_tests {
         )
         .expect("ini");
 
-        let preview = build_preview(&mods, "EscapeMod", None).expect("preview");
+        let preview = build_preview(&mods, "EscapeMod", None, true).expect("preview");
         assert!(
             preview.warnings.iter().any(|warning| warning
                 .contains("LeakedPosition.buf was not found on disk")),
@@ -5639,7 +5947,7 @@ mod resource_path_tests {
         )
         .expect("ini");
 
-        let preview = build_preview(&mods, "RootNameMod", None).expect("preview");
+        let preview = build_preview(&mods, "RootNameMod", None, true).expect("preview");
         assert!(
             preview
                 .warnings
@@ -5685,7 +5993,7 @@ mod resource_path_tests {
         )
         .expect("sub ini");
 
-        let preview = build_preview(&mods, "RootTieMod", None).expect("preview");
+        let preview = build_preview(&mods, "RootTieMod", None, true).expect("preview");
         assert_eq!(preview.parts.len(), 1, "{:?}", preview.parts);
         assert_eq!(
             preview.parts[0].vertex_count, 6,
@@ -5835,7 +6143,7 @@ mod resource_path_tests {
             return;
         }
 
-        let preview = build_preview(&mods, "LinkMod", None).expect("preview");
+        let preview = build_preview(&mods, "LinkMod", None, true).expect("preview");
         assert!(
             preview
                 .warnings

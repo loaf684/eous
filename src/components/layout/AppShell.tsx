@@ -21,7 +21,6 @@ import {
   useSearchParams,
 } from "react-router-dom";
 
-import appIcon from "@/assets/app-icon.png";
 import { Button } from "@/components/ui/Button";
 import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
 import { ToastViewport } from "@/components/ui/Toast";
@@ -211,25 +210,8 @@ export function AppShell() {
   return (
     <div className="flex h-screen overflow-hidden">
       <aside className="flex w-[260px] shrink-0 flex-col border-r border-ink-700/70 bg-ink-950">
-        <div className="flex items-center gap-3 px-4 pb-4 pt-5">
-          <img
-            src={appIcon}
-            alt=""
-            draggable={false}
-            className="h-10 w-10 shrink-0 select-none object-contain drop-shadow-[0_0_14px_rgba(210,255,60,0.18)]"
-          />
-          <div className="min-w-0">
-            <p className="font-display text-[16px] font-semibold leading-none tracking-tight text-zinc-50">
-              ZZMM
-            </p>
-            <p className="mt-1 truncate text-[11px] leading-tight text-zinc-500">
-              Zenless Zone Mod Manager
-            </p>
-          </div>
-        </div>
-
         <nav
-          className="flex flex-col gap-0.5 px-2"
+          className="flex flex-col gap-0.5 px-2 pt-4"
           aria-label="Main navigation"
         >
           {NAV_ITEMS.map((item) => (

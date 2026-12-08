@@ -58,6 +58,7 @@ pub fn run() {
         .setup(|app| {
             let paths = paths::AppPaths::resolve(app.handle())?;
             store::ensure_config_dir(&paths)?;
+            texture::set_cache_dir(paths.config_dir.join("cache").join("preview-textures"));
 
             // Synced character portraits live under the config folder and are
             // served through the asset protocol, like mod thumbnails.
@@ -148,6 +149,9 @@ pub fn run() {
             ini_parser::commands::apply_mod_hotkey_edits,
             ini_parser::commands::scan_hotkey_conflicts,
             mesh_loader::commands::load_mod_preview,
+            mesh_loader::commands::load_mod_preview_controls,
+            mesh_loader::commands::load_preview_texture_bytes,
+            mesh_loader::commands::load_preview_texture_bytes,
             mesh_loader::commands::save_preview_toggles,
             mesh_loader::commands::get_preview_toggles,
             fixer::commands::fixer_scan,
