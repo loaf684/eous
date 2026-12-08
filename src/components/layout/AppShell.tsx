@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { LucideIcon } from "lucide-react";
 import {
   Compass,
   Download,
   Layers,
   Loader2,
+  Minus,
   Search,
   Settings2,
+  Square,
   Users,
   Wrench,
   X,
@@ -64,6 +67,53 @@ const ARCHIVE_EXTENSIONS = [".zip", ".7z", ".rar"];
 function isSupportedArchive(path: string): boolean {
   const lower = path.toLowerCase();
   return ARCHIVE_EXTENSIONS.some((extension) => lower.endsWith(extension));
+}
+
+/**
+ * Window chrome for the frameless window: a draggable strip carrying the three
+ * window controls and nothing else. The native title bar used to sit here with
+ * the app icon and name, which the sidebar labels already say.
+ */
+function TitleBar() {
+  const appWindow = getCurrentWindow();
+
+  const control =
+    "flex h-6 w-8 items-center justify-center rounded text-zinc-500 transition-colors";
+
+  return (
+    <div
+      data-tauri-drag-region
+      className="flex h-8 shrink-0 items-center justify-end gap-0.5 border-b border-ink-800/80 bg-ink-950 px-1.5"
+    >
+      <button
+        type="button"
+        aria-label="Minimize"
+        title="Minimize"
+        onClick={() => void appWindow.minimize()}
+        className={cn(control, "hover:bg-ink-800 hover:text-zinc-200")}
+      >
+        <Minus className="h-3.5 w-3.5" aria-hidden />
+      </button>
+      <button
+        type="button"
+        aria-label="Maximize"
+        title="Maximize"
+        onClick={() => void appWindow.toggleMaximize()}
+        className={cn(control, "hover:bg-ink-800 hover:text-zinc-200")}
+      >
+        <Square className="h-2.5 w-2.5" aria-hidden />
+      </button>
+      <button
+        type="button"
+        aria-label="Close"
+        title="Close"
+        onClick={() => void appWindow.close()}
+        className={cn(control, "hover:bg-red-500/80 hover:text-white")}
+      >
+        <X className="h-3.5 w-3.5" aria-hidden />
+      </button>
+    </div>
+  );
 }
 
 export function AppShell() {
@@ -208,7 +258,9 @@ export function AppShell() {
   }, [install, navigate]);
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="flex h-screen flex-col overflow-hidden">
+      <TitleBar />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside className="flex w-[260px] shrink-0 flex-col border-r border-ink-700/70 bg-ink-950">
         <nav
           className="flex flex-col gap-0.5 px-2 pt-4"
@@ -434,6 +486,7 @@ export function AppShell() {
         <UpdateBanner />
         <Outlet />
       </main>
+      </div>
 
       <ToastViewport />
 
