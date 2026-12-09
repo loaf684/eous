@@ -808,7 +808,9 @@ export function ModDetailPanel({
 
   return (
     <div
-      className="fixed inset-0 z-[55] flex bg-ink-950/70 backdrop-blur-sm"
+      // Stops below the window's title bar so the window controls stay
+      // clickable while the drawer is open (`top-8` = the bar's height).
+      className="fixed inset-x-0 bottom-0 top-8 z-[55] flex bg-ink-950/70 backdrop-blur-sm"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !renaming) onClose();
       }}
@@ -858,6 +860,12 @@ export function ModDetailPanel({
             className={
               // `fixed` and `relative` are both position utilities; Tailwind
               // emits `.fixed` first, so they must never be applied together.
+              //
+              // Expanded, the stage fills the drawer's overlay with `inset-0`.
+              // That overlay is already inset by the title bar's height, and it
+              // is the stage's containing block (its `backdrop-blur` is what
+              // makes a fixed child resolve against it), so the bar stays clear
+              // without repeating the offset here.
               stageExpanded
                 ? "fixed inset-0 z-[75] flex flex-col bg-ink-950"
                 : "relative"

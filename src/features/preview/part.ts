@@ -95,23 +95,26 @@ export interface MaterialOptions {
 }
 
 /**
- * A diffuse-only lit material.
+ * A physically based material lit by the studio environment.
  *
- * A standard (PBR) material adds a Fresnel specular term, and on a smooth spot -
- * a latex thigh, a shoulder, a stocking top - that term climbs to white as the
- * camera crosses the surface's reflection angle: a blown patch that appears out
- * of nowhere and belongs to the renderer, not to the mod. Lambert shades from
- * the same lights with the mod's own colour and the normal-map relief, and has
- * no highlight to blow out at any angle.
+ * The albedo is still the mod's own texel and nothing else; what the environment
+ * adds is the light every surface actually receives - a diffuse fill all round,
+ * plus the broad, dim sheen of a rough surface. That sheen is what keeps dark
+ * leather and stockings off the floor instead of crushing to black. Roughness is
+ * high and metalness is zero, so the reflected lobe stays wide and weak: no
+ * Fresnel patch on a smooth thigh, and nothing the mod did not paint can reach
+ * the top of the range.
  */
 export function buildMaterial(
   part: MeshPart,
   { map, normalMap, cutout, wireframe }: MaterialOptions,
-): THREE.MeshLambertMaterial {
-  const material = new THREE.MeshLambertMaterial({
+): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({
     // With a diffuse map the base colour stays white so the map's own colours
     // are shown unmodified; a part with no colour map is drawn in clay.
     color: new THREE.Color(map ? "#ffffff" : "#c9b19a"),
+    roughness: 0.9,
+    metalness: 0,
     wireframe,
     alphaTest: cutout ? 0.5 : 0,
     // ZZZ meshes are not consistently wound, so render both faces.

@@ -52,7 +52,7 @@ function useStageHeight(ref: RefObject<HTMLDivElement | null>): number {
   return height;
 }
 
-/** A soft key that follows the viewer, kept weak so the sky/ground pair leads. */
+/** A soft key that follows the viewer, kept weak so the environment leads. */
 function SoftKey() {
   const light = useRef<THREE.DirectionalLight>(null);
   const camera = useThree((state) => state.camera);
@@ -68,7 +68,75 @@ function SoftKey() {
       .add(new THREE.Vector3(0, camera.position.length() * 0.35, 0));
   });
 
-  return <directionalLight ref={light} intensity={0.45} />;
+  return <directionalLight ref={light} intensity={0.3} />;
+}
+
+/**
+ * The light the model is lit by: a bright white sky over a dim slate floor,
+ * baked into a prefiltered environment map once per canvas.
+ *
+ * It is what the game gives a surface besides the sun - light from every
+ * direction - and it is white, so a texel comes out the colour it was painted.
+ * The rough reflection it leaves on the model is the only thing between the
+ * renderer and the mod's own atlas; there is no lamp to catch at an angle.
+ *
+ * The intensity below is the master gain of the room: with it, a lit white
+ * texel lands near 224 and pale skin near 243, and nothing in the model reaches
+ * the ceiling (the whole frame tops out at 246 of 255).
+ */
+function StudioEnvironment() {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+
+  useEffect(() => {
+    // PMREM sizes its cube from the source width (width / 4), so this has to be
+    // a real equirect resolution, not the handful of texels a height-only
+    // gradient strictly needs: at 32 px the whole environment bakes down to an
+    // 8 px cube and the refiltered irradiance comes out near black.
+    const width = 512;
+    const height = 256;
+    const data = new Uint16Array(width * height * 4);
+
+    // Radiance by height: zenith to horizon to floor, smooth across the horizon
+    // so the sky/ground edge cannot read as a band on a curved surface.
+    const radiance = (v: number) => {
+      if (v < 0.45) return 1.1 - (0.25 * v) / 0.45;
+      if (v < 0.55) return 0.85 - ((v - 0.45) / 0.1) * 0.3;
+      return 0.55 - ((v - 0.55) / 0.45) * 0.49;
+    };
+
+    for (let y = 0; y < height; y += 1) {
+      const value = THREE.DataUtils.toHalfFloat(radiance((y + 0.5) / height));
+      for (let x = 0; x < width; x += 1) {
+        const o = (y * width + x) * 4;
+        data[o] = value;
+        data[o + 1] = value;
+        data[o + 2] = value;
+        data[o + 3] = THREE.DataUtils.toHalfFloat(1);
+      }
+    }
+
+    const equirect = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
+    equirect.colorSpace = THREE.LinearSRGBColorSpace;
+    equirect.mapping = THREE.EquirectangularReflectionMapping;
+    equirect.needsUpdate = true;
+
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const target = pmrem.fromEquirectangular(equirect);
+    scene.environment = target.texture;
+    scene.environmentIntensity = 1.8;
+
+    equirect.dispose();
+    pmrem.dispose();
+
+    return () => {
+      if (scene.environment === target.texture) scene.environment = null;
+      scene.environmentIntensity = 1;
+      target.dispose();
+    };
+  }, [gl, scene]);
+
+  return null;
 }
 
 /** Puts the camera in front of the character when the mod changes. */
@@ -148,13 +216,14 @@ export interface ModelViewerProps {
 /**
  * The 3D preview.
  *
- * Lighting is a soft sky/ground pair plus a low ambient fill: light comes from
- * above all round instead of from one studio key, which gives a surface its form
- * without a hard lit side, a dark far side or a highlight that can catch the
- * camera at the wrong angle. The lights are white and add up to about two, which
- * reads like the game; the neutral tone map rolls the very top off instead of
- * flattening pale skin, and the material is diffuse-only, so no highlight
- * outshines the texels.
+ * Lighting is a white studio environment - bright sky, dim floor - that reaches
+ * the model from every direction, plus a weak key from the viewer's side for
+ * shape: light comes from all round instead of from one lamp, so a surface has
+ * form without a hard lit side, a dark far side or a highlight that can catch the
+ * camera at the wrong angle. The environment is white and the material carries
+ * the mod's own texel as its albedo, so what is drawn is the mod's colour under
+ * the game's light; the neutral tone map rolls the very top off instead of
+ * flattening pale skin.
  */
 export function ModelViewer({
   parts,
@@ -199,9 +268,11 @@ export function ModelViewer({
     <div
       ref={containerRef}
       className={cn(
-        // Studio backdrop: a cool pool of light behind the character falling away
-        // at the edges, so the silhouette reads without a flat black card.
-        "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(120%_90%_at_50%_35%,#39434f_0%,#232b36_45%,#12161d_100%)]",
+        // A cool pool of light behind the character falling away at the edges, so
+        // the silhouette reads without a flat black card. Deeper than the model's
+        // own shading: the character carries the light, the backdrop stays under
+        // it.
+        "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(115%_85%_at_50%_38%,#1d242c_0%,#161c23_50%,#0d1017_100%)]",
         className,
       )}
     >
@@ -221,18 +292,18 @@ export function ModelViewer({
           // the very top off; ACES darkened every pale surface, which read as a
           // grey model next to the game.
           gl.toneMapping = THREE.NeutralToneMapping;
-          // Tuned for this rig: a lit white texel lands near 240, rolled off by
-          // the curve so white cloth keeps its folds instead of clipping.
+          // Tuned with the environment and the key below for this material: a lit
+          // white texel lands at 224, rolled off by the curve so white cloth keeps
+          // its folds, and no pixel of the model reaches the ceiling.
           gl.toneMappingExposure = 1.2;
         }}
       >
         <CameraRig frameKey={frameKey} radius={radius} />
 
-        {/* Sky above, floor below, a low ambient fill, and a weak key from the
-            viewer's side so the visible half reads with form. Diffuse only: no
-            part of the model can catch a reflection at any angle. */}
-        <hemisphereLight args={["#ffffff", "#7c828c", 1.5]} />
-        <ambientLight intensity={0.15} />
+        {/* The environment lights the model from every direction and leaves a
+            broad, dim reflection on it; the weak key adds the direction that
+            tells a shape from a silhouette. Neither can outshine a texel. */}
+        <StudioEnvironment />
         <SoftKey />
 
         {/* World = T · R · S · local; the translation puts the rotated, mirrored

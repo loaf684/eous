@@ -72,6 +72,9 @@ export function textureFor(
   texture.anisotropy = maxAnisotropy;
   texture.generateMipmaps = true;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
+  // A DataTexture defaults to nearest magnification, which turns a 2K atlas read
+  // at 2x into visible blocks; the game smooths the same texels.
+  texture.magFilter = THREE.LinearFilter;
   // Game shaders sample with wrap addressing: hair, cloth and scales use UVs
   // that tile outside 0..1. Three's default clamp would smear the last texel
   // across those triangles, which reads as bright edge streaks.

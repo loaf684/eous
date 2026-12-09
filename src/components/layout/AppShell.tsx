@@ -73,6 +73,11 @@ function isSupportedArchive(path: string): boolean {
  * Window chrome for the frameless window: a draggable strip carrying the three
  * window controls and nothing else. The native title bar used to sit here with
  * the app icon and name, which the sidebar labels already say.
+ *
+ * The strip is the topmost layer of the app (`z-[100]`), so the controls stay
+ * reachable while a drawer, the expanded preview stage or a dialog covers the
+ * window. Full-window surfaces that carry content of their own leave this strip
+ * clear (`top-8`, the bar's height) instead of sliding under it.
  */
 function TitleBar() {
   const appWindow = getCurrentWindow();
@@ -83,7 +88,7 @@ function TitleBar() {
   return (
     <div
       data-tauri-drag-region
-      className="flex h-8 shrink-0 items-center justify-end gap-0.5 border-b border-ink-800/80 bg-ink-950 px-1.5"
+      className="relative z-[100] flex h-8 shrink-0 select-none items-center justify-end gap-0.5 border-b border-ink-800/80 bg-ink-950 px-1.5"
     >
       <button
         type="button"

@@ -77,7 +77,7 @@ const RECOLOR_GLSL = /* glsl */ `
 
 /** Add the recolour uniforms to a standard material and apply them to its map. */
 export function applyRecolor(
-  material: THREE.MeshLambertMaterial,
+  material: THREE.MeshStandardMaterial,
   spec: RecolorSpec | null,
 ): void {
   material.onBeforeCompile = (shader) => {
