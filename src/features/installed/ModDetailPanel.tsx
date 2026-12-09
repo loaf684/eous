@@ -86,6 +86,15 @@ function hotkeyKey(hotkey: ModHotkey): string {
 const OPTION_WIDTH = 20;
 
 /**
+ * Narrowest the rail may become: one value plus the box's padding, border and a
+ * pixel of rounding slack. The rail is measured against the room the label left
+ * it, so without a floor a long label squeezes the box until the buttons shrink
+ * and the digits clip. At this width a long label takes the rest of the row and
+ * wraps onto a second line instead.
+ */
+const RAIL_MIN_WIDTH = OPTION_WIDTH + 7;
+
+/**
  * The option buttons for one preview toggle. Kept apart from the label so the
  * compact strip and the many-toggle grid can lay them out differently.
  */
@@ -151,6 +160,7 @@ export function ToggleOptions({
       // Measure with the cap in place so the wrapping is the real one, then set
       // the width to the widest line.
       box.style.width = "";
+      box.style.minWidth = `${RAIL_MIN_WIDTH}px`;
       const boxRect = box.getBoundingClientRect();
       const lines = new Map<number, number>();
       for (const child of Array.from(box.children)) {
@@ -1188,10 +1198,18 @@ export function ModDetailPanel({
                         className="flex items-start justify-between gap-x-2 border-b border-white/5 py-1.5 last:border-b-0"
                         title={`$${toggle.name}`}
                       >
-                        <span className="min-w-0 truncate text-[10px] uppercase tracking-[0.12em] text-zinc-400">
+                        {/* The rail keeps one value's width; the name takes
+                            what is left. A generated `$ms_toggle_<hash>` is
+                            wider than that, so the name wraps onto a second
+                            line instead of being cut to an ellipsis: it is the
+                            only thing naming the switch. */}
+                        <span className="min-w-0 break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-400">
                           {toggle.label}
                         </span>
-                        <div className="ml-auto flex min-w-0 flex-1 justify-end">
+                        <div
+                          className="ml-auto flex flex-1 justify-end"
+                          style={{ minWidth: RAIL_MIN_WIDTH }}
+                        >
                           <ToggleOptions
                             toggle={toggle}
                             layout="rail"
@@ -1275,7 +1293,7 @@ export function ModDetailPanel({
                         className="flex min-w-0 items-center justify-between gap-2"
                         title={`$${toggle.name}`}
                       >
-                        <span className="min-w-0 truncate text-[10px] uppercase tracking-[0.12em] text-zinc-500">
+                        <span className="min-w-0 break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-500">
                           {toggle.label}
                         </span>
                         <ToggleOptions
