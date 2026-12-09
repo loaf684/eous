@@ -80,19 +80,10 @@ function hotkeyKey(hotkey: ModHotkey): string {
 }
 
 /**
- * Width of one value in a preview toggle. The rail gives the group whatever
- * space is left beside the label, and values wrap only when they exceed it.
+ * Width of one value in a preview toggle. The rail is as wide as its values;
+ * it steps onto further lines only when they do not fit the row at all.
  */
 const OPTION_WIDTH = 20;
-
-/**
- * Narrowest the rail may become: one value plus the box's padding, border and a
- * pixel of rounding slack. The rail is measured against the room the label left
- * it, so without a floor a long label squeezes the box until the buttons shrink
- * and the digits clip. At this width a long label takes the rest of the row and
- * wraps onto a second line instead.
- */
-const RAIL_MIN_WIDTH = OPTION_WIDTH + 7;
 
 /**
  * The option buttons for one preview toggle. Kept apart from the label so the
@@ -110,8 +101,9 @@ export function ToggleOptions({
   busy: boolean;
   onSelect: (value: string) => void;
   /**
-   * `rail` lets a long set step onto further lines, which the expanded preview
-   * has room for. The compact strip and the grid keep one line.
+   * `rail` traces the row's leftover width, so a set too wide for it steps onto
+   * further lines instead of squeezing the buttons. The compact strip and the
+   * grid keep one line.
    */
   layout?: "inline" | "rail";
 }) {
@@ -157,10 +149,9 @@ export function ToggleOptions({
     if (!box) return;
 
     const fitToLongestLine = () => {
-      // Measure with the cap in place so the wrapping is the real one, then set
-      // the width to the widest line.
+      // Measure at the row's natural width so the wrapping is the real one, then
+      // set the width to the widest line.
       box.style.width = "";
-      box.style.minWidth = `${RAIL_MIN_WIDTH}px`;
       const boxRect = box.getBoundingClientRect();
       const lines = new Map<number, number>();
       for (const child of Array.from(box.children)) {
@@ -1195,21 +1186,21 @@ export function ModDetailPanel({
                     {previewForMod.toggles.map((toggle) => (
                       <div
                         key={toggle.name}
-                        className="flex items-start justify-between gap-x-2 border-b border-white/5 py-1.5 last:border-b-0"
+                        className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-white/5 py-1.5 last:border-b-0"
                         title={`$${toggle.name}`}
                       >
-                        {/* The rail keeps one value's width; the name takes
-                            what is left. A generated `$ms_toggle_<hash>` is
-                            wider than that, so the name wraps onto a second
-                            line instead of being cut to an ellipsis: it is the
-                            only thing naming the switch. */}
-                        <span className="min-w-0 break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-400">
+                        {/* The name grows into whatever the rail leaves and
+                            wraps onto further lines rather than being cut to an
+                            ellipsis: it is the only thing naming the switch. A
+                            generated `$ms_toggle_<hash>` leaves the rail no
+                            room at all; the rail then drops onto the next line,
+                            still against the row's right edge (`ml-auto` takes
+                            the free space of whichever line it lands on),
+                            instead of stacking its values in a narrow column. */}
+                        <span className="min-w-0 grow break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-400">
                           {toggle.label}
                         </span>
-                        <div
-                          className="ml-auto flex flex-1 justify-end"
-                          style={{ minWidth: RAIL_MIN_WIDTH }}
-                        >
+                        <div className="ml-auto flex min-w-0">
                           <ToggleOptions
                             toggle={toggle}
                             layout="rail"
@@ -1290,20 +1281,25 @@ export function ModDetailPanel({
                     {previewForMod.toggles.map((toggle) => (
                       <div
                         key={toggle.name}
-                        className="flex min-w-0 items-center justify-between gap-2"
+                        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
                         title={`$${toggle.name}`}
                       >
-                        <span className="min-w-0 break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-500">
+                        <span className="min-w-0 grow break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-500">
                           {toggle.label}
                         </span>
-                        <ToggleOptions
-                          toggle={toggle}
-                          selected={toggleValues[toggle.name] ?? toggle.value}
-                          busy={previewBusy}
-                          onSelect={(value) =>
-                            void setToggle(toggle.name, value)
-                          }
-                        />
+                        {/* Same as the expanded rail: the values keep the
+                            row's right edge when the name pushes them onto
+                            their own line. */}
+                        <div className="ml-auto">
+                          <ToggleOptions
+                            toggle={toggle}
+                            selected={toggleValues[toggle.name] ?? toggle.value}
+                            busy={previewBusy}
+                            onSelect={(value) =>
+                              void setToggle(toggle.name, value)
+                            }
+                          />
+                        </div>
                       </div>
                     ))}
                   </div>
