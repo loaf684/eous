@@ -320,6 +320,12 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   directly contain `.ini` files are found. Wrapper folders are transparent, and
   nested folders below a root stay part of that mod. This supports both a single
   mod wrapped in folders and packs containing several mods.
+- **Multi-part outfits**: sibling folders that each hold an INI named after the
+  folder (`body/body.ini`, `face/face.ini`, `Glow/glow.ini`) are parts of one
+  outfit, so they collapse back into their shared wrapper — or into the archive
+  root when there is no wrapper. One outfit stays one Mods folder instead of
+  scattering a library entry per part. A wrapper that also contains a standalone
+  mod keeps every folder separate.
 - Multiple mods in one archive are installed as separate folders.
 - Installed folders land enabled, unless another mod for the same confidently
   identified character is already installed: that new folder gets the ZZMI

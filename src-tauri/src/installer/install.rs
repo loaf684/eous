@@ -725,6 +725,47 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
+    /// A dropped outfit whose parts sit in sibling folders (`body/`, `face/`)
+    /// installs as the wrapper folder, not one library entry per part.
+    #[test]
+    fn a_dropped_archive_with_part_folders_installs_one_folder() {
+        let root = temp_dir("zzmm-install-parts-test");
+        let mods_dir = root.join("Mods");
+        fs::create_dir_all(&mods_dir).expect("mods dir");
+
+        let folder = "Trigger With Face [MingChen]_RESTORED";
+        let archive_path = root.join(format!("{folder}.zip"));
+        write_archive(
+            &archive_path,
+            &[
+                "Trigger With Face [MingChen]_RESTORED/body/body.ini",
+                "Trigger With Face [MingChen]_RESTORED/face/face.ini",
+                "Trigger With Face [MingChen]_RESTORED/Glow/glow.ini",
+                "Trigger With Face [MingChen]_RESTORED/hair/hair.ini",
+            ],
+        );
+
+        let outcome = install_archive(
+            &mods_dir,
+            &archive_path,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.installed, vec![folder.to_string()]);
+        assert!(mods_dir.join(folder).join("body/body.ini").is_file());
+        assert!(mods_dir.join(folder).join("face/face.ini").is_file());
+        assert!(mods_dir.join(folder).join("Glow/glow.ini").is_file());
+        assert!(mods_dir.join(folder).join("hair/hair.ini").is_file());
+        assert!(!mods_dir.join("body").exists());
+        assert!(!mods_dir.join("face").exists());
+        assert!(!mods_dir.join("Glow").exists());
+        assert!(!mods_dir.join("hair").exists());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn cancellation_before_extraction_leaves_no_mod_folder_or_staging() {
         let root = temp_dir("zzmm-install-cancel-test");

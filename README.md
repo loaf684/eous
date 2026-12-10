@@ -83,7 +83,7 @@ ZZMM keeps your Zenless Zone Zero mod library organized: it scans your Mods fold
   - A mod ZZMM cannot place asks once which character it belongs to, then moves into that group.
   - You can also change any mod's category by hand from its detail panel. The choice is stored with the mod (a `manual` badge) and kept on later scans until you reset it to automatic detection.
 - **GameBanana** — Browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
-- **Archives** — Drop `.zip` / `.7z` / `.rar` anywhere. Wrapper folders and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
+- **Archives** — Drop `.zip` / `.7z` / `.rar` anywhere. Wrapper folders, multi-part outfits (`body/`, `face/`) and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
 - **Mod updates** — Compare stored file IDs against GameBanana. An update installs beside the old folder and disables it instead of deleting it.
 - **Mod Fixer** — Scan every INI in the Mods folder against the community hash database, review the proposed rewrites, and apply the selected fixes with a per-mod undo snapshot. Keep an ignore list for rows that must stay untouched.
   - The page shows the active database version, checks a signed data feed, and can install a newer verified database without downloading or running upstream Python. The bundled asset stays as the offline fallback.

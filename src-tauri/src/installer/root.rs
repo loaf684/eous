@@ -14,11 +14,83 @@ const JUNK_FILES: &[&str] = &[".ds_store", "thumbs.db", "desktop.ini"];
 /// folders beneath a root are treated as part of that mod, while wrapper
 /// folders without an INI are descended into — which is what makes archives
 /// containing several mods work.
+///
+/// One outfit often ships as sibling part folders (`body/`, `face/`, `hair/`),
+/// each with its own INI. Those collapse back into their shared wrapper so the
+/// outfit installs as one Mods folder instead of one entry per part.
 pub fn find_mod_roots(content: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     visit(content, 0, &mut roots);
     roots.sort();
-    roots
+    collapse_parts(roots)
+}
+
+/// A folder that holds one part of a multi-folder outfit: its INI is named after
+/// the folder itself (`body/body.ini`, `Glow/glow.ini`). A standalone mod names
+/// its INI something else (`ModA/mod.ini`), so packs still split per mod.
+fn is_part_folder(dir: &Path) -> bool {
+    let Some(folder_name) = dir.file_name() else {
+        return false;
+    };
+    let folder_name = folder_name.to_string_lossy();
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+
+    entries.flatten().any(|entry| {
+        let is_file = entry
+            .file_type()
+            .map(|file_type| file_type.is_file())
+            .unwrap_or(false);
+        if !is_file {
+            return false;
+        }
+
+        let path = entry.path();
+        let is_ini = path
+            .extension()
+            .map(|extension| extension.to_string_lossy().eq_ignore_ascii_case("ini"))
+            .unwrap_or(false);
+
+        is_ini
+            && path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().eq_ignore_ascii_case(&folder_name))
+                .unwrap_or(false)
+    })
+}
+
+/// Replace runs of part folders that share a parent with that parent. The parent
+/// is the archive root when the parts sit at the top of the archive, which makes
+/// the installer name the folder after the archive itself. A parent that also
+/// holds a standalone mod keeps every folder separate, so nothing is dragged
+/// into, or out of, another mod's folder.
+///
+/// `roots` is sorted, so children of one parent are contiguous.
+fn collapse_parts(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut collapsed: Vec<PathBuf> = Vec::with_capacity(roots.len());
+    let mut start = 0;
+
+    while start < roots.len() {
+        let parent = roots[start].parent();
+        let mut end = start + 1;
+        while end < roots.len() && roots[end].parent() == parent {
+            end += 1;
+        }
+
+        let group = &roots[start..end];
+        let all_parts = parent.is_some() && group.iter().all(|root| is_part_folder(root));
+
+        match parent {
+            Some(parent) if all_parts => collapsed.push(parent.to_path_buf()),
+            _ => collapsed.extend_from_slice(group),
+        }
+
+        start = end;
+    }
+
+    collapsed
 }
 
 fn visit(dir: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
@@ -145,6 +217,53 @@ mod tests {
         assert_eq!(roots.len(), 2);
         assert!(roots.iter().any(|path| path.ends_with("ModA")));
         assert!(roots.iter().any(|path| path.ends_with("ModB")));
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// One outfit shipped as sibling part folders (`body/`, `face/`, `Glow/`,
+    /// `hair/`) is one mod, not four.
+    #[test]
+    fn part_folders_collapse_into_their_wrapper() {
+        let root = temp_dir();
+        let wrapper = root.join("Trigger With Face [MingChen]_RESTORED");
+        write_file(&wrapper.join("body/body.ini"), "");
+        write_file(&wrapper.join("body/bodyA.ib"), "");
+        write_file(&wrapper.join("face/face.ini"), "");
+        write_file(&wrapper.join("Glow/glow.ini"), "");
+        write_file(&wrapper.join("hair/hair.ini"), "");
+
+        assert_eq!(find_mod_roots(&root), vec![wrapper]);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// The same folders with no wrapper at all still land as one mod, named
+    /// after the archive by the installer.
+    #[test]
+    fn part_folders_at_the_archive_root_collapse_to_the_archive_root() {
+        let root = temp_dir();
+        write_file(&root.join("body/body.ini"), "");
+        write_file(&root.join("face/face.ini"), "");
+
+        assert_eq!(find_mod_roots(&root), vec![root.clone()]);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A part folder beside a standalone mod keeps both separate: collapsing
+    /// would drag one mod's files into the other's folder.
+    #[test]
+    fn parts_beside_a_standalone_mod_stay_separate() {
+        let root = temp_dir();
+        let wrapper = root.join("Pack");
+        write_file(&wrapper.join("body/body.ini"), "");
+        write_file(&wrapper.join("Other/mod.ini"), "");
+
+        assert_eq!(
+            find_mod_roots(&root),
+            vec![wrapper.join("Other"), wrapper.join("body")]
+        );
 
         fs::remove_dir_all(&root).ok();
     }
