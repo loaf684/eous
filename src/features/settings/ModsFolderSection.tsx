@@ -39,7 +39,7 @@ export function ModsFolderSection({
     <Panel
       eyebrow="Primary link"
       title="Mods directory"
-      description="The folder ZZMI loads mods from. ZZMM reads and writes the same folder; nothing is moved or renamed until you explicitly toggle a mod."
+      description="The Mods folder the active game's loader reads. Eous reads and writes the same folder; nothing is moved or renamed until you explicitly toggle a mod."
       action={
         !draft ? (
           <Badge tone="muted">Not configured</Badge>

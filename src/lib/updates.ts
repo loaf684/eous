@@ -12,8 +12,8 @@ import type { AppUpdateInfo } from "@/types/updater";
 export function upToDateSummary(info: AppUpdateInfo): string {
   const latest = info.latestVersion;
   if (latest && latest !== info.currentVersion) {
-    return `ZZMM ${info.currentVersion} is newer than the newest published release (${latest}), so there is nothing to install.`;
+    return `Eous ${info.currentVersion} is newer than the newest published release (${latest}), so there is nothing to install.`;
   }
 
-  return `ZZMM ${info.currentVersion} is the newest published release.`;
+  return `Eous ${info.currentVersion} is the newest published release.`;
 }

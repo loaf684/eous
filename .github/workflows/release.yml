@@ -67,7 +67,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          Copy-Item src-tauri/target/release/zzmm.exe "ZZMM_${version}_x64_portable.exe"
+          Copy-Item src-tauri/target/release/zzmm.exe "Eous_${version}_x64_portable.exe"
 
       - name: Assemble the updater manifest
         run: node scripts/make-updater-manifest.mjs
@@ -82,5 +82,5 @@ jobs:
           # published and there is no MSI bundle at all.
           files: |
             src-tauri/target/release/bundle/nsis/*-setup.exe
-            ZZMM_*_x64_portable.exe
+            Eous_*_x64_portable.exe
             latest.json

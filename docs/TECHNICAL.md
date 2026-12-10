@@ -1,4 +1,4 @@
-# ZZMM technical reference
+# Eous technical reference
 
 > This is the detailed implementation, release, and API reference. For the
 > project overview and quick start, see the [README](../README.md).
@@ -67,14 +67,14 @@ Artifacts (release profile: LTO, `opt-level = "s"`, symbols stripped):
 
 | Artifact | Path |
 | -------- | ---- |
-| NSIS installer | `src-tauri/target/release/bundle/nsis/ZZMM_<version>_x64-setup.exe` |
+| NSIS installer | `src-tauri/target/release/bundle/nsis/Eous_<version>_x64-setup.exe` |
 | Portable exe | `src-tauri/target/release/zzmm.exe` (needs WebView2 on the machine) |
 
 `bundle.targets` is `nsis` only: the MSI the project used to ship was retired, so
 a release carries exactly these two executables plus `latest.json`.
 
 The installer is per-user (`nsis.installMode: currentUser`), so it installs
-to `%LOCALAPPDATA%\Programs\ZZMM` without prompting for administrator rights.
+to `%LOCALAPPDATA%\Programs\Eous` without prompting for administrator rights.
 That matters here: the app only ever writes to user-owned folders (its config
 folder and the user-chosen Mods folder).
 
@@ -85,7 +85,7 @@ need the Evergreen Runtime installed beforehand.
 The NSIS installer uses a pinned custom template
 (`src-tauri/windows/installer.nsi`, copied from Tauri v2.12.5) with only the
 `Already Installed / Uninstall before installing` page omitted. Running the
-installer over an existing ZZMM therefore upgrades it in place: it reuses the
+installer over an existing Eous therefore upgrades it in place: it reuses the
 install directory recorded in the registry (`RestorePreviousInstallLocation`)
 and never touches `%APPDATA%\app.zzmm.desktop` or the user's Mods folder.
 
@@ -467,14 +467,14 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   can filter by visibility, so it is applied while walking pages (bounded by the
   same lookahead cap) and the browse cache key includes the selected mode.
 - **Descriptions** are HTML fragments in GameBanana's `_sText` field (with
-  `<br>`, `<b>`, `<font>`, `&nbsp;`, and occasional BBCode). ZZMM parses them
+  `<br>`, `<b>`, `<font>`, `&nbsp;`, and occasional BBCode). Eous parses them
   into readable plain text — preserving paragraph and line breaks, list bullets
   and link labels/URLs — and renders that as text, so no raw markup or script is
   injected.
 - Responses are cached on disk: browse/search 30 minutes, detail 2 hours,
   update checks 30 minutes, categories 12 hours. Cached pages are labelled
   `cached`.
-- Requests use a stable `ZZMM/<version> (ZZMI mod manager; +https://github.com/loaf684/zzmm)`
+- Requests use a stable `Eous/<version> (ZZMI mod manager; +https://github.com/loaf684/zzmm)`
   User-Agent, a 300 ms gap between request starts, and exponential backoff with
   `Retry-After` support on HTTP 429. Update checks remain capped at 25 mods and
   are serialized by the shared client.
@@ -623,10 +623,10 @@ archive.
   from its in-memory values on exit and on F10 (`config_reload`), so a value
   written mid-session is clobbered at the loader's next save. When a save
   happens while the game process (`ZenlessZoneZero.exe`, checked with a
-  Toolhelp process snapshot) exists, ZZMM arms one watcher per `d3dx_user.ini`.
+  Toolhelp process snapshot) exists, Eous arms one watcher per `d3dx_user.ini`.
   It polls only the file's size and modified time every 400 ms, waits 350 ms of
   quiet after a rewrite before reading (so a half-written file is never
-  merged), and rewrites **only the keys ZZMM owns** — this mod's declared
+  merged), and rewrites **only the keys Eous owns** — this mod's declared
   toggles under the INI that declares them; every other line the loader wrote
   is left byte-for-byte. Re-application is bounded per rewrite burst: 3
   applications, with a 5 s quiet gap starting a new burst, then the watcher
@@ -734,7 +734,7 @@ executed). `schemaVersion` is 2 and `databaseVersion` is monotonic.
   database themselves. **Check now** bypasses both. `fixer_database_update` is
   the explicit button and works even with automatic updates off.
 - A download is bounded (8 MiB), its detached minisign signature is verified
-  over `ZZMM-FIXER-DB-V1\n` + payload with the compile-time pinned public key,
+  over `Eous-FIXER-DB-V1\n` + payload with the compile-time pinned public key,
   then its size, SHA-256 and full schema are checked. Unknown fields (including
   code-like keys), unknown commands, unknown argument keys, malformed hashes and
   inconsistent counts are rejected.
@@ -756,7 +756,7 @@ executed). `schemaVersion` is 2 and `databaseVersion` is monotonic.
 Upstream's `Ini.save()` moves every original into
 `(.ini) Caches` as `DISABLED_BACKUP_<unixtime>_<basename>.txt`, i.e. one more
 copy on every run; mods fixed after several game updates leave a pile nobody can
-tell apart, and its rollback has to guess which copy to put back. ZZMM keeps a
+tell apart, and its rollback has to guess which copy to put back. Eous keeps a
 **bounded, per-mod** snapshot instead (`fixer::undo`):
 
 ```
@@ -791,7 +791,7 @@ tell apart, and its rollback has to guess which copy to put back. ZZMM keeps a
 - Nothing is written into the mod folder, and no `.buf` copies are made because
   no `.buf` file is rewritten.
 
-A file fixed by upstream's tool can still be rolled back by it; ZZMM's undo does
+A file fixed by upstream's tool can still be rolled back by it; Eous's undo does
 not read those `DISABLED_BACKUP_*` files.
 
 ### Ignoring a fix
@@ -845,7 +845,7 @@ the only question the page answers afterwards is "put this mod back one fix".
 Every one of these is deliberate; `cargo test` covers the ones that could regress
 quietly.
 
-| Upstream | ZZMM | Why |
+| Upstream | Eous | Why |
 | -------- | ---- | --- |
 | Reads and writes the whole file in Python text mode, so every line ending becomes the platform's (CRLF on Windows, LF elsewhere; a mixed-endings file is normalised) | Keeps each line's own ending; inserted lines use the file's dominant ending | A fix should be a minimal diff that looks right in any editor, and CRLF must survive on any platform |
 | `splitlines()` + `'\n'.join()` for captured and reinserted sections | Line objects with their original endings | Same reason - unrelated lines stay byte-identical |

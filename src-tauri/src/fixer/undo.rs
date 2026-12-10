@@ -2,7 +2,7 @@
 //!
 //! Upstream ZZZ-Mod-Fixer keeps every original it ever moved, named after the
 //! second it was written (`DISABLED_BACKUP_<time>_<name>.txt`), so a mod fixed
-//! after each game update leaves a pile of copies nobody can tell apart. ZZMM
+//! after each game update leaves a pile of copies nobody can tell apart. Eous
 //! instead keeps **at most one snapshot per mod**: `fixer_apply` captures the
 //! bytes a run is about to overwrite into `<config>/fixer-undo/<mod>/`, and a
 //! later run on the same mod **replaces** that folder, so undo always returns

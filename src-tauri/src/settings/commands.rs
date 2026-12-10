@@ -4,8 +4,9 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, AppResult};
+use crate::games;
 use crate::settings::model::{
-    DetectedModsDir, ModsDirState, PathsView, Settings, SettingsView, SCHEMA_VERSION,
+    DetectedModsDir, GameSummary, ModsDirState, PathsView, Settings, SettingsView, SCHEMA_VERSION,
 };
 use crate::settings::paths::{inspect_mods_dir, AppPaths};
 use crate::settings::{detect, store};
@@ -120,12 +121,90 @@ pub async fn detect_mods_dirs() -> AppResult<Vec<DetectedModsDir>> {
         .map_err(|error| AppError::Task(error.to_string()))
 }
 
+/// Switch the game the app manages. Every feature reads the single `mods_dir`
+/// field, so the switch is one assignment: the active game's stored folder, or
+/// nothing when that game has no folder linked yet.
+#[tauri::command]
+pub async fn set_active_game(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game: String,
+) -> AppResult<SettingsView> {
+    let profile = games::by_id(&game).ok_or_else(|| AppError::UnknownGame(game.clone()))?;
+
+    let mut next = state
+        .settings
+        .read()
+        .map_err(|_| AppError::StateLock)?
+        .clone();
+    next.game = profile.id.to_string();
+    next.mods_dir = next.mods_dir_for(profile.id).map(str::to_string);
+    next.migrate();
+
+    let settings_file = state.paths.settings_file.clone();
+    let payload = next.clone();
+    tauri::async_runtime::spawn_blocking(move || store::save(&settings_file, &payload))
+        .await
+        .map_err(|error| AppError::Task(error.to_string()))??;
+
+    {
+        let mut guard = state.settings.write().map_err(|_| AppError::StateLock)?;
+        *guard = next.clone();
+    }
+
+    // Browse, search and the category sync all key off the active game.
+    crate::api::set_active_game(profile.id);
+    // The roster is per game as well: publish the new game's mapping before any
+    // scan files a mod under the previous game's characters.
+    crate::mods::character_map::load(&state.paths.config_dir);
+
+    if let Some(dir) = next.mods_dir.as_deref() {
+        if let Err(error) = crate::mods::asset_scope::allow(&app, Path::new(dir)) {
+            log::warn!("Could not grant thumbnail access to {dir}: {error}");
+        }
+    }
+
+    log::info!("Active game switched to {} ({})", profile.game, profile.id);
+    Ok(build_view(&app, &state.paths, &next))
+}
+
 fn build_view(app: &AppHandle, paths: &AppPaths, settings: &Settings) -> SettingsView {
     let mods_dir_state = settings
         .mods_dir
         .as_deref()
         .map(|path| inspect_mods_dir(Path::new(path)))
         .unwrap_or_default();
+
+    let games = games::all()
+        .iter()
+        .map(|profile| {
+            let linked = settings
+                .mods_dir_for(profile.id)
+                .map(str::to_string)
+                .or_else(|| {
+                    // The active game may have a folder that predates the
+                    // per-game map; it is still that game's folder.
+                    (settings.game == profile.id)
+                        .then(|| settings.mods_dir.clone())
+                        .flatten()
+                });
+            let state = linked
+                .as_deref()
+                .map(|path| inspect_mods_dir(Path::new(path)))
+                .unwrap_or_default();
+
+            GameSummary {
+                id: profile.id.to_string(),
+                game: profile.game.to_string(),
+                short: profile.short.to_string(),
+                importer: profile.importer.to_string(),
+                game_banana_id: profile.game_banana_id,
+                active: settings.game.eq_ignore_ascii_case(profile.id),
+                mods_dir: linked,
+                mods_dir_state: state,
+            }
+        })
+        .collect();
 
     SettingsView {
         settings: settings.clone(),
@@ -136,6 +215,7 @@ fn build_view(app: &AppHandle, paths: &AppPaths, settings: &Settings) -> Setting
             app_version: app.package_info().version.to_string(),
         },
         mods_dir_state,
+        games,
     }
 }
 
@@ -144,6 +224,11 @@ fn build_view(app: &AppHandle, paths: &AppPaths, settings: &Settings) -> Setting
 fn normalize_settings(mut settings: Settings) -> AppResult<Settings> {
     settings.schema_version = SCHEMA_VERSION;
 
+    if games::by_id(&settings.game).is_none() {
+        settings.game = games::DEFAULT_GAME.to_string();
+    }
+
+    let game = settings.game.clone();
     let cleaned = settings
         .mods_dir
         .as_deref()
@@ -161,11 +246,16 @@ fn normalize_settings(mut settings: Settings) -> AppResult<Settings> {
             if !state.is_dir {
                 return Err(AppError::ModsDirNotDir(path));
             }
-            settings.mods_dir = Some(path);
+            settings.mods_dir = Some(path.clone());
+            settings.remember_mods_dir(&game, &path);
         }
-        None => settings.mods_dir = None,
+        None => {
+            settings.mods_dir = None;
+            settings.mods_dirs.remove(&game);
+        }
     }
 
+    settings.migrate();
     Ok(settings)
 }
 

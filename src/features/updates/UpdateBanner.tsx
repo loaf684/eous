@@ -38,7 +38,7 @@ export function UpdateBanner() {
             <p className="flex items-baseline gap-2 font-display text-[11px] uppercase tracking-[0.16em] text-zinc-200">
               {status === "installing"
                 ? "Installing update"
-                : `Downloading ZZMM ${info?.version ?? ""}`}
+                : `Downloading Eous ${info?.version ?? ""}`}
               {status === "downloading" ? (
                 <span className="font-mono text-[10px] text-zinc-500">
                   {percent}%
@@ -47,7 +47,7 @@ export function UpdateBanner() {
             </p>
             <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
               {status === "installing"
-                ? "The installer will close and relaunch ZZMM."
+                ? "The installer will close and relaunch Eous."
                 : "The signed package is verified before the installer runs."}
             </p>
             {status === "downloading" ? (
@@ -70,7 +70,7 @@ export function UpdateBanner() {
         <ArrowDownToLine className="h-4 w-4 shrink-0 text-acid-400" aria-hidden />
         <p className="min-w-0 flex-1 text-[12px] leading-relaxed text-zinc-300">
           <span className="font-medium text-zinc-100">
-            ZZMM {info?.version} is available.
+            Eous {info?.version} is available.
           </span>{" "}
           You are running {info?.currentVersion}.
         </p>

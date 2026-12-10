@@ -13,7 +13,7 @@ export function StorageSection({ paths }: StorageSectionProps) {
     <Panel
       eyebrow="Local data"
       title="Storage & logs"
-      description="Configuration and logs stay on this machine. ZZMM never uploads telemetry."
+      description="Configuration and logs stay on this machine. Eous never uploads telemetry."
     >
       <dl className="space-y-3.5">
         <PathRow icon={FileJson} label="Settings file" value={paths.settingsFile} />
@@ -21,7 +21,7 @@ export function StorageSection({ paths }: StorageSectionProps) {
         <PathRow
           icon={HardDrive}
           label="App version"
-          value={`ZZMM ${paths.appVersion} · Tauri 2`}
+          value={`Eous ${paths.appVersion} · Tauri 2`}
         />
       </dl>
     </Panel>

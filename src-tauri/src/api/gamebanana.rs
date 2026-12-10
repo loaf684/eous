@@ -10,7 +10,7 @@ use crate::api::model::{
     to_detail, BrowsePage, BrowseParams, CategoryChip, ModDetail, ModSummary, NsfwLevel,
     RawDetail, RawGameProfile, RawPage, RawRecord, UpdateCheckResult, UpdateInfo,
 };
-use crate::api::GAME_ID;
+use crate::api::game_id;
 use crate::error::{AppError, AppResult};
 use crate::mods::{metadata, scanner};
 
@@ -153,7 +153,7 @@ fn index_url(category_id: Option<u64>, page: u32, sort: Sort) -> String {
     // the query string for us.
     let filter = match category_id {
         Some(id) => format!("_aFilters%5BGeneric_Category%5D={id}"),
-        None => format!("_aFilters%5BGeneric_Game%5D={GAME_ID}"),
+        None => format!("_aFilters%5BGeneric_Game%5D={}", game_id()),
     };
     let order = match sort.index_alias() {
         Some(alias) => format!("&_sSort={alias}"),
@@ -169,13 +169,17 @@ fn subfeed_url(sort: Sort, page: u32) -> String {
         _ => "default",
     };
 
-    format!("{BASE}/Game/{GAME_ID}/Subfeed?_nPage={page}&_sSort={order}&_csvModelInclusions=Mod")
+    format!(
+        "{BASE}/Game/{}/Subfeed?_nPage={page}&_sSort={order}&_csvModelInclusions=Mod",
+        game_id()
+    )
 }
 
 fn search_url(query: &str, page: u32) -> String {
     format!(
-        "{BASE}/Util/Search/Results?_sSearchString={}&_idGameRow={GAME_ID}&_sModelName=Mod&_nPage={page}",
-        encode(query)
+        "{BASE}/Util/Search/Results?_sSearchString={}&_idGameRow={}&_sModelName=Mod&_nPage={page}",
+        encode(query),
+        game_id()
     )
 }
 
@@ -469,13 +473,14 @@ pub async fn rails(cache_dir: &Path, nsfw: Option<String>) -> AppResult<Vec<Brow
 /// apiv11 endpoint for the subcategory tree, so characters are matched by name
 /// against each record's subcategory instead.
 pub async fn categories(cache_dir: &Path) -> AppResult<Vec<CategoryChip>> {
-    const KEY: &str = "categories|game-roots";
+    let key = format!("categories|game-{}|game-roots", game_id());
 
-    if let Some(chips) = cache::read::<Vec<CategoryChip>>(cache_dir, KEY, CATEGORY_TTL) {
+    if let Some(chips) = cache::read::<Vec<CategoryChip>>(cache_dir, &key, CATEGORY_TTL) {
         return Ok(chips);
     }
 
-    let raw: RawGameProfile = get_json(&format!("{BASE}/Game/{GAME_ID}/ProfilePage")).await?;
+    let raw: RawGameProfile =
+        get_json(&format!("{BASE}/Game/{}/ProfilePage", game_id())).await?;
 
     let chips: Vec<CategoryChip> = raw
         .root_categories
@@ -494,7 +499,7 @@ pub async fn categories(cache_dir: &Path) -> AppResult<Vec<CategoryChip>> {
         })
         .collect();
 
-    cache::write(cache_dir, KEY, &chips);
+    cache::write(cache_dir, &key, &chips);
     Ok(chips)
 }
 

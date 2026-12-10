@@ -26,7 +26,10 @@ pub fn load(path: &Path) -> Settings {
     };
 
     match serde_json::from_str::<Settings>(&raw) {
-        Ok(settings) => settings,
+        Ok(mut settings) => {
+            settings.migrate();
+            settings
+        }
         Err(error) => {
             let backup = path.with_extension(format!("json.corrupt-{}", unix_timestamp()));
             log::error!(

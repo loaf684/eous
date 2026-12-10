@@ -1,6 +1,6 @@
-# Releasing ZZMM
+# Releasing Eous
 
-ZZMM ships signed updater packages. The app verifies every download against the
+Eous ships signed updater packages. The app verifies every download against the
 minisign public key pinned in `src-tauri/tauri.conf.json`
 (`plugins.updater.pubkey`) and refuses to install anything that does not match.
 The private key is never committed.
@@ -87,11 +87,11 @@ pnpm tauri build
 
 $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
 node scripts/make-updater-manifest.mjs
-Copy-Item src-tauri/target/release/zzmm.exe "ZZMM_${version}_x64_portable.exe"
+Copy-Item src-tauri/target/release/zzmm.exe "Eous_${version}_x64_portable.exe"
 
 gh release create "v$version" --draft --generate-notes `
-  "src-tauri/target/release/bundle/nsis/ZZMM_${version}_x64-setup.exe" `
-  "ZZMM_${version}_x64_portable.exe" `
+  "src-tauri/target/release/bundle/nsis/Eous_${version}_x64-setup.exe" `
+  "Eous_${version}_x64_portable.exe" `
   latest.json
 ```
 
@@ -116,8 +116,8 @@ The workflow:
 
    | File | Signed bytes |
    | --- | --- |
-   | `database.json` | `ZZMM-FIXER-DB-V1\n` + file |
-   | `fixer-db.json` | `ZZMM-FIXER-DB-MANIFEST-V1\n` + file |
+   | `database.json` | `Eous-FIXER-DB-V1\n` + file |
+   | `fixer-db.json` | `Eous-FIXER-DB-MANIFEST-V1\n` + file |
 
 5. verifies both signatures with `minisign` against `plugins.updater.pubkey`;
 6. uploads `database.json`, `database.json.sig`, `fixer-db.json` and
@@ -141,7 +141,7 @@ Verify a published feed manually:
 ```bash
 gh release download fixer-db -p database.json -p database.json.sig -p fixer-db.json -p fixer-db.json.sig
 jq -r '.plugins.updater.pubkey' src-tauri/tauri.conf.json | base64 -d > zzmm.pub
-printf 'ZZMM-FIXER-DB-V1\n' > database.envelope && cat database.json >> database.envelope
+printf 'Eous-FIXER-DB-V1\n' > database.envelope && cat database.json >> database.envelope
 # Tauri and minisign write signatures as base64 of the armored text.
 base64 -d database.json.sig > database.sig
 minisign -Vm database.envelope -x database.sig -p zzmm.pub

@@ -77,7 +77,7 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
         set({ status: "available", info, error: null });
         if (manual) {
           toast.success(
-            `ZZMM ${info.version} is available`,
+            `Eous ${info.version} is available`,
             "Install it from here or from Settings.",
           );
         }
@@ -117,7 +117,7 @@ export const useUpdaterStore = create<UpdaterStore>((set, get) => ({
       set({
         status: "error",
         progress: null,
-        error: "The installer could not be started. Restart ZZMM and try again.",
+        error: "The installer could not be started. Restart Eous and try again.",
       });
     } catch (error) {
       const message = toUserMessage(error);

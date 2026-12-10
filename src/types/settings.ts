@@ -5,9 +5,26 @@
 
 export interface Settings {
   schemaVersion: number;
+  /** Importer the app manages right now: GIMI, SRMI, WWMI, ZZMI, EFMI or HIMI. */
+  game: string;
+  /** Mods folder of the active game. */
   modsDir: string | null;
+  /** Mods folder per importer, so switching games never loses a link. */
+  modsDirs: Record<string, string>;
   /** Check/install signed fixer-database updates on launch. Menu actions still work when off. */
   fixerAutoUpdate: boolean;
+}
+
+/** One game in the profile switcher. */
+export interface GameSummary {
+  id: string;
+  game: string;
+  short: string;
+  importer: string;
+  gameBananaId: number;
+  active: boolean;
+  modsDir: string | null;
+  modsDirState: ModsDirState;
 }
 
 export interface ModsDirState {
@@ -30,12 +47,16 @@ export interface SettingsView {
   settings: Settings;
   paths: AppPaths;
   modsDirState: ModsDirState;
+  /** Every game the app can manage, with its linked folder. */
+  games: GameSummary[];
 }
 
 export interface DetectedModsDir {
   path: string;
   label: string;
   source: string;
+  /** Importer the folder belongs to, or empty when unrecognised. */
+  game: string;
   modCount: number;
   disabledCount: number;
 }

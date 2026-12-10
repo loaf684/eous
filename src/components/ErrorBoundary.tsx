@@ -32,7 +32,7 @@ export class ErrorBoundary extends Component<
   componentDidCatch(error: Error, info: ErrorInfo) {
     // React logs the error object itself; keep the component stack with it.
     this.setState({ componentStack: info.componentStack ?? null });
-    console.error("ZZMM crashed while rendering", error, info.componentStack);
+    console.error("Eous crashed while rendering", error, info.componentStack);
   }
 
   render() {
@@ -51,7 +51,7 @@ export class ErrorBoundary extends Component<
             <div className="min-w-0">
               <p className="eyebrow text-hot-400">Unexpected error</p>
               <h1 className="mt-2 font-display text-xl font-bold text-zinc-50">
-                ZZMM hit a problem while drawing this screen
+                Eous hit a problem while drawing this screen
               </h1>
               <p className="mt-2 text-xs leading-relaxed text-zinc-400">
                 Your mods and settings are untouched — this is a rendering

@@ -127,10 +127,10 @@ fn retry_delay(attempt: u32, retry_after: Option<Duration>) -> Option<Duration> 
 fn rate_limit_message(retry_after: Option<Duration>) -> String {
     match retry_after {
         Some(delay) => format!(
-            "GameBanana is rate-limiting ZZMM. It asked us to wait {} seconds; try again after that.",
+            "GameBanana is rate-limiting Eous. It asked us to wait {} seconds; try again after that.",
             delay.as_secs().max(1)
         ),
-        None => "GameBanana is rate-limiting ZZMM. Wait a minute and try again.".to_string(),
+        None => "GameBanana is rate-limiting Eous. Wait a minute and try again.".to_string(),
     }
 }
 

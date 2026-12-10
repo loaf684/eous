@@ -2,7 +2,7 @@ import { call } from "@/lib/api/client";
 import type { AppUpdateInfo } from "@/types/updater";
 
 export const updaterApi = {
-  /** Ask the configured release manifest for a newer ZZMM version. */
+  /** Ask the configured release manifest for a newer Eous version. */
   check(): Promise<AppUpdateInfo> {
     return call<AppUpdateInfo>("check_app_update");
   },

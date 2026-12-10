@@ -56,7 +56,7 @@ export async function callBytes(
   if (!hasTauriBridge()) {
     throw new ApiError(
       "bridge_unavailable",
-      "ZZMM's desktop backend is not available. Start the app with `pnpm tauri dev`.",
+      "Eous's desktop backend is not available. Start the app with `pnpm tauri dev`.",
     );
   }
 
@@ -78,7 +78,7 @@ export async function call<T>(
   if (!hasTauriBridge()) {
     throw new ApiError(
       "bridge_unavailable",
-      "ZZMM's desktop backend is not available. Start the app with `pnpm tauri dev`.",
+      "Eous's desktop backend is not available. Start the app with `pnpm tauri dev`.",
     );
   }
 

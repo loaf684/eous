@@ -1467,7 +1467,11 @@ fn walk(
                 }
                 Some(Slot::Texture) if key == "ps-t0" => run.current_ps0 = Some(resource.clone()),
                 Some(Slot::Texture) => {
-                    if is_data_texture_name(&resource) || looks_like_null_texture(&resource) {
+                    if matches!(
+                        super::roles::binding_role(&key, &resource),
+                        Some(super::roles::Role::Data)
+                    ) || looks_like_null_texture(&resource)
+                    {
                         if run
                             .current_color
                             .as_ref()
@@ -1585,8 +1589,11 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
             bound
                 .iter()
                 .rev()
-                .find(|(_, resource)| {
-                    !is_data_texture_name(resource) && !looks_like_null_texture(resource)
+                .find(|(slot, resource)| {
+                    !matches!(
+                        super::roles::binding_role(slot, resource),
+                        Some(super::roles::Role::Data)
+                    ) && !looks_like_null_texture(resource)
                 })
                 .map(|(_, resource)| (*resource).to_string())
         })
@@ -1817,47 +1824,13 @@ fn looks_like_ui_texture(resource: &str) -> bool {
 }
 
 /// True when a texture name marks it as data, so it is never a colour source.
-///
-/// A name that also says `diffuse`/`albedo` stays colour whatever else it
-/// carries (`BodyMaterialDiffuse` is the sheet, `BodyMaterial` is the map), and
-/// `material` is matched without the `Map` suffix because mods ship both
-/// (`ResourceBodyMaterial`, `ResourceBodyMaterialMap`).
+/// The vocabulary lives in [`super::roles`], which also reads slot names and the
+/// loader's own slot tables.
 pub(crate) fn is_data_texture_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-
-    const COLOUR: &[&str] = &[
-        "diffuse",
-        "albedo",
-        "basecolor",
-        "base_color",
-        "colormap",
-        "colourmap",
-    ];
-    if COLOUR.iter().any(|marker| name.contains(marker)) {
-        return false;
-    }
-
-    [
-        "normal",
-        "light",
-        "material",
-        "mask",
-        "specular",
-        "roughness",
-        "metalness",
-        "metallic",
-        "emissive",
-        "glow",
-        "heightmap",
-        "opacity",
-        "alpha",
-        "shader",
-        "wengine",
-        "_fx",
-        "null",
-    ]
-    .iter()
-    .any(|marker| name.contains(marker))
+    matches!(
+        super::roles::role_of_name(name),
+        Some(super::roles::Role::Data)
+    )
 }
 
 /// `drawindexed = 7173, 0, 0` → `Some((7173, 0))` as (count, start). Lines

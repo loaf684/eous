@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ZZMM",
+  "productName": "Eous",
   "version": "1.0.4",
   "identifier": "app.zzmm.desktop",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "ZZMM — Zenless Zone Mod Manager",
+        "title": "Eous \u2014 XXMI Mod Manager",
         "width": 1440,
         "height": 900,
         "minWidth": 1080,
@@ -52,12 +52,14 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": ["nsis"],
-    "publisher": "ZZMM",
-    "copyright": "Copyright © 2026 ZZMM contributors",
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "Eous",
+    "copyright": "Copyright \u00a9 2026 Eous contributors",
     "category": "Utility",
-    "shortDescription": "Mod manager for Zenless Zone Zero (ZZMI / XXMI)",
-    "longDescription": "ZZMM installs, enables, and previews Zenless Zone Zero mods for the ZZMI / XXMI (3DMigoto) loader. It browses GameBanana, installs archives, checks updates, and edits mod INI hotkeys with backups.",
+    "shortDescription": "Mod manager for XXMI games: Genshin, Star Rail, Wuthering Waves, Zenless Zone Zero, Endfield and Honkai Impact 3rd",
+    "longDescription": "Eous installs, enables and previews 3DMigoto mods for every game the XXMI Launcher supports, with per-game profiles, GameBanana browsing, a signed fixer database and an in-app 3D preview.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

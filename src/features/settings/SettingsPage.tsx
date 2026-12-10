@@ -10,6 +10,7 @@ import { useSettingsStore } from "@/store/settings";
 import { toast } from "@/store/toasts";
 import type { ModsDirState } from "@/types/settings";
 import { CharacterMapSection } from "./CharacterMapSection";
+import { GameSection } from "./GameSection";
 import { ModsFolderSection } from "./ModsFolderSection";
 import { StorageSection } from "./StorageSection";
 import { UpdatesSection } from "./UpdatesSection";
@@ -41,6 +42,8 @@ export function SettingsPage() {
    * draft is not saved: the folder is still the user's to confirm, and the
    * validation below reports what that folder holds before it is written.
    */
+  const setActiveGame = useSettingsStore((state) => state.setActiveGame);
+
   const runDetection = useCallback(async () => {
     setDetecting(true);
     try {
@@ -51,9 +54,14 @@ export function SettingsPage() {
       if (!best) {
         toast.error(
           "No install detected",
-          "ZZMM checked the usual XXMI and ZZMI folders. Use Browse to pick yours.",
+          "Eous checked the usual XXMI folders for every supported game. Use Browse to pick yours.",
         );
         return;
+      }
+      // A folder under another importer switches the profile with it: saving the
+      // path alone would link it to the game that is active right now.
+      if (best.game && best.game !== view?.settings.game) {
+        await setActiveGame(best.game);
       }
       setDraft(best.path);
       toast.success("Install detected", best.path);
@@ -62,7 +70,7 @@ export function SettingsPage() {
     } finally {
       setDetecting(false);
     }
-  }, []);
+  }, [setActiveGame, view?.settings.game]);
 
   // First run convenience: look for a likely install automatically.
   useEffect(() => {
@@ -125,21 +133,27 @@ export function SettingsPage() {
     if (!value) {
       toast.error(
         "No folder selected",
-        "Choose the Mods folder used by ZZMI before saving.",
+        "Choose the Mods folder used by the active game before saving.",
       );
       return;
     }
 
     const saved = await save({
       ...(view?.settings ?? {
-        schemaVersion: 1,
+        schemaVersion: 2,
+        game: "ZZMI",
         modsDir: null,
+        modsDirs: {},
         fixerAutoUpdate: true,
       }),
       modsDir: value,
     });
     if (saved) {
-      toast.success("Settings saved", "ZZMM is linked to your Mods folder.");
+      const active = view?.games.find((game) => game.active);
+      toast.success(
+        "Settings saved",
+        `Eous is linked to ${active?.game ?? "your"} Mods folder.`,
+      );
     }
   };
 
@@ -154,8 +168,8 @@ export function SettingsPage() {
             Settings
           </h1>
           <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-zinc-500">
-            Link ZZMM to your ZZMI folder and keep an eye on local storage.
-            The mod loader does the rest.
+            Pick a game, link its Mods folder, and keep an eye on local
+            storage. Each game keeps its own profile.
           </p>
         </div>
         <Badge tone="muted">Local only</Badge>
@@ -167,6 +181,8 @@ export function SettingsPage() {
         <ErrorState message={loadError} onRetry={() => void load()} />
       ) : view ? (
         <div className="mt-8 space-y-5">
+          <GameSection />
+
           <ModsFolderSection
             draft={draft}
             saved={view.settings.modsDir}

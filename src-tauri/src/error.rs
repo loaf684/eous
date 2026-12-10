@@ -21,13 +21,19 @@ pub enum AppError {
     #[error("That path is not a folder: {0}")]
     ModsDirNotDir(String),
 
+    #[error("Unknown game profile: {0}")]
+    UnknownGame(String),
+
+    #[error("The hash fixer has no database for {0}. It covers Zenless Zone Zero only.")]
+    FixerUnsupportedGame(String),
+
     #[error("The folder picker could not be opened: {0}")]
     Dialog(String),
 
     #[error("A background task failed: {0}")]
     Task(String),
 
-    #[error("Internal settings state is unavailable. Restart ZZMM and try again.")]
+    #[error("Internal settings state is unavailable. Restart Eous and try again.")]
     StateLock,
 
     #[error("No Mods folder is configured. Link one in Settings first.")]
@@ -113,7 +119,7 @@ pub enum AppError {
     )]
     UpdaterNotConfigured,
 
-    #[error("No newer ZZMM release is available.")]
+    #[error("No newer Eous release is available.")]
     NoUpdate,
 }
 
@@ -127,6 +133,8 @@ impl Serialize for AppError {
             AppError::Io(_) => "io_error",
             AppError::Json(_) => "json_error",
             AppError::ModsDirMissing(_) | AppError::ModsDirNotDir(_) => "invalid_mods_dir",
+            AppError::UnknownGame(_) => "unknown_game",
+            AppError::FixerUnsupportedGame(_) => "fixer_unsupported_game",
             AppError::Dialog(_) => "dialog_error",
             AppError::Task(_) => "task_failed",
             AppError::StateLock => "state_locked",

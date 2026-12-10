@@ -54,7 +54,7 @@ export function CharacterMapSection() {
     <Panel
       eyebrow="GameBanana"
       title="Character categories"
-      description="Character skins are mapped onto the ZZMM roster automatically. A GameBanana category the roster has not named yet becomes its own category under GameBanana's name, with no manual step; a later sync or roster update converges it onto the roster name."
+      description="Character skins are mapped onto the Eous roster automatically. A GameBanana category the roster has not named yet becomes its own category under GameBanana's name, with no manual step; a later sync or roster update converges it onto the roster name."
       action={
         <Button
           size="sm"

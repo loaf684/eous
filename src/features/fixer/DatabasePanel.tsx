@@ -113,7 +113,7 @@ export function DatabasePanel() {
       className="mt-6"
       eyebrow="Signed data feed"
       title="Fixer database"
-      description="Fix mappings are versioned JSON data from the ZZZ-Mod-Fixer project. ZZMM verifies a repository signature before using an update; it never downloads or runs upstream Python."
+      description="Fix mappings are versioned JSON data from the ZZZ-Mod-Fixer project. Eous verifies a repository signature before using an update; it never downloads or runs upstream Python."
       action={
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Badge

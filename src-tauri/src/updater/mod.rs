@@ -243,7 +243,7 @@ pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
     };
 
     log::info!(
-        "Installing ZZMM {} over {}",
+        "Installing Eous {} over {}",
         update.version,
         update.current_version
     );
@@ -256,7 +256,7 @@ pub async fn install_app_update(app: AppHandle) -> AppResult<()> {
         .map_err(|error| AppError::Updater(error.to_string()))?;
 
     // Windows exits inside the plugin. This line only runs on platforms that
-    // relaunch after install, which ZZMM does not ship.
+    // relaunch after install, which Eous does not ship.
     log::info!("Updater finished; restart the app to load the new version");
     Ok(())
 }

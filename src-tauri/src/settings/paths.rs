@@ -81,7 +81,7 @@ pub fn inspect_mods_dir(path: &Path) -> ModsDirState {
                     "Folder not found. Check the path or use Browse.".to_string()
                 }
                 std::io::ErrorKind::PermissionDenied => {
-                    "Windows denied access to this folder. Try running ZZMM normally (not elevated) or pick another folder."
+                    "Windows denied access to this folder. Try running Eous normally (not elevated) or pick another folder."
                         .to_string()
                 }
                 _ => format!("Could not read folder: {error}"),

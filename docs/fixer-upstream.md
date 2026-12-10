@@ -2,7 +2,7 @@
 
 The Mod Fixer compares INIs against a versioned JSON database. The data comes
 from [Vonksdesu/ZZZ-Mod-Fixer](https://github.com/Vonksdesu/ZZZ-Mod-Fixer); the
-Rust engine in `src-tauri/src/fixer/` is ZZMM's own implementation. Upstream's
+Rust engine in `src-tauri/src/fixer/` is Eous's own implementation. Upstream's
 fix data is Python, so the only safe boundary is:
 
 - **never execute upstream source** — a static AST translator reads the modules
@@ -88,8 +88,8 @@ python src-tauri/assets/zzz-mod-fixer/translate_database.py \
 5. signs two canonical envelopes with the repository release key:
 
    ```
-   ZZMM-FIXER-DB-V1\n          + database.json
-   ZZMM-FIXER-DB-MANIFEST-V1\n  + fixer-db.json
+   Eous-FIXER-DB-V1\n          + database.json
+   Eous-FIXER-DB-MANIFEST-V1\n  + fixer-db.json
    ```
 
    Only those exact bytes are signed. Signatures are never printed.
@@ -129,9 +129,9 @@ the key pinned in `plugins.updater.pubkey`. Constraints:
 `fixer_database_update` implement:
 
 1. **Manifest check** — bounded fetch, detached signature verified over
-   `ZZMM-FIXER-DB-MANIFEST-V1\n` + bytes, schema/pin/date/size/hash validated.
+   `Eous-FIXER-DB-MANIFEST-V1\n` + bytes, schema/pin/date/size/hash validated.
 2. **Download** — bounded `database.json`, signature verified over
-   `ZZMM-FIXER-DB-V1\n` + bytes, size and SHA-256 matched, then the full strict
+   `Eous-FIXER-DB-V1\n` + bytes, size and SHA-256 matched, then the full strict
    schema (unknown fields rejected, command/argument allowlists, counts, source
    pin, bounded strings).
 3. **Monotonicity** — `databaseVersion` must be greater than the active version;
@@ -154,13 +154,13 @@ updates are off. The page shows active version/provenance, latest published
 version, last checked, last successful check, installed version and the last
 error.
 
-## Behavior the data cannot make ZZMM execute
+## Behavior the data cannot make Eous execute
 
 The translation is complete for the data, but the Rust engine intentionally does
 not implement every command upstream's Python can:
 
 - `zzz_13_remap_texcoord`, `zzz_12_shrink_texcoord_color` and
-  `update_buffer_blend_indices` rewrite `.buf` files. ZZMM detects and reports
+  `update_buffer_blend_indices` rewrite `.buf` files. Eous detects and reports
   them as `requires the buffer pass`; the INI half is still fixed and the file is
   marked partly fixed. A half-applied buffer edit would corrupt geometry, so
   nothing is written for them.

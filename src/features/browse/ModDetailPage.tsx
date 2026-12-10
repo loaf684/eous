@@ -257,7 +257,7 @@ export function ModDetailPage() {
           <Panel eyebrow="Install" title="Files">
             {detail.files.length === 0 ? (
               <p className="text-xs leading-relaxed text-zinc-500">
-                This mod has no downloadable files on GameBanana, so ZZMM cannot
+                This mod has no downloadable files on GameBanana, so Eous cannot
                 install it automatically.
               </p>
             ) : (

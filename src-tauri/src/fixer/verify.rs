@@ -18,9 +18,9 @@ use minisign_verify::{PublicKey, Signature};
 pub const PUBLIC_KEY_ARMOR: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEwQjU2OTE1RkRDRjAwMUQKUldRZEFNLzlGV20xRUlVNk1IaytSbm8vRjVFUm5yTHVaTTQrOFVEVktMM3hSaVBpSEE2WFNZcG4K";
 
 /// Prefix signed with `database.json`.
-pub const DATABASE_PREFIX: &[u8] = b"ZZMM-FIXER-DB-V1\n";
+pub const DATABASE_PREFIX: &[u8] = b"Eous-FIXER-DB-V1\n";
 /// Prefix signed with `fixer-db.json` (the small metadata manifest).
-pub const MANIFEST_PREFIX: &[u8] = b"ZZMM-FIXER-DB-MANIFEST-V1\n";
+pub const MANIFEST_PREFIX: &[u8] = b"Eous-FIXER-DB-MANIFEST-V1\n";
 
 /// Verify a detached signature over `prefix || payload`.
 pub fn verify_payload(prefix: &[u8], payload: &[u8], signature: &str) -> Result<(), String> {

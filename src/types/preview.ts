@@ -97,7 +97,7 @@ export interface PreviewToggleSave {
   missing: string[];
   ambiguous: string[];
   /**
-   * True when the game was running at save time. ZZMM then watches
+   * True when the game was running at save time. Eous then watches
    * `d3dx_user.ini` and re-applies only its own keys after 3DMigoto rewrites
    * the file, bounded so it cannot fight the game.
    */

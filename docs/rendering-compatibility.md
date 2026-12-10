@@ -346,7 +346,7 @@ lose them.
 ### The 3DMigoto caveat
 
 `d3dx_user.ini` is 3DMigoto's file, and the game rewrites it while it runs. A
-value saved from ZZMM can therefore be overwritten by the game until it is
+value saved from Eous can therefore be overwritten by the game until it is
 closed; the panel says so next to the toggle controls. The app's own store keeps
 the value either way, so the preview does not fall back to the default.
 

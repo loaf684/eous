@@ -1,6 +1,7 @@
 mod api;
 mod error;
 mod fixer;
+mod games;
 mod ini_parser;
 mod installer;
 mod mesh_loader;
@@ -26,7 +27,7 @@ fn logger() -> tauri::plugin::TauriPlugin<Wry> {
     tauri_plugin_log::Builder::new()
         .clear_targets()
         .target(Target::new(TargetKind::LogDir {
-            file_name: Some("zzmm".into()),
+            file_name: Some("eous".into()),
         }))
         .target(Target::new(TargetKind::Stdout))
         .level(log::LevelFilter::Info)
@@ -75,8 +76,12 @@ pub fn run() {
 
             let settings = store::load(&paths.settings_file);
 
+            // Browse, search and the category sync are keyed to one game; the
+            // saved profile decides which before the first command runs.
+            api::set_active_game(&settings.game);
+
             log::info!(
-                "ZZMM {} starting — config: {}, logs: {}",
+                "Eous {} starting — config: {}, logs: {}",
                 app.package_info().version,
                 paths.config_dir.display(),
                 paths.log_dir.display()
@@ -114,6 +119,7 @@ pub fn run() {
             commands::validate_mods_dir,
             commands::choose_mods_folder,
             commands::detect_mods_dirs,
+            commands::set_active_game,
             mods::commands::scan_mods,
             mods::commands::set_mod_enabled,
             mods::commands::apply_mod_states,
@@ -180,7 +186,7 @@ pub fn run() {
     // `expect` here would kill the process silently, so log it and exit with a
     // non-zero code that the installer and shells can see.
     if let Err(error) = result {
-        log::error!("ZZMM stopped: {error}");
+        log::error!("Eous stopped: {error}");
         std::process::exit(1);
     }
 }

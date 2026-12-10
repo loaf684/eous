@@ -588,7 +588,7 @@ export function InstalledPage() {
               {modsDir
                 ? view.modsDirState.message ??
                   "The configured Mods folder cannot be read."
-                : "ZZMM reads the folder ZZMI loads mods from. Link it once and this page will fill in automatically."}
+                : "Eous reads the Mods folder of the active game. Link it once and this page will fill in automatically."}
             </p>
             <Button variant="primary" onClick={() => navigate("/settings")}>
               Open settings

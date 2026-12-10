@@ -2,14 +2,14 @@
 //!
 //! 3DMigoto loads every `global persist $var` from `d3dx_user.ini` at start and
 //! writes the file back from its in-memory values on exit and on F10
-//! (`config_reload`). A value ZZMM writes while the game runs is therefore
+//! (`config_reload`). A value Eous writes while the game runs is therefore
 //! clobbered at the loader's next save, which is why a toggle saved in the
 //! panel used to be lost unless the game was closed first.
 //!
 //! This module watches that file after a save while the game process is alive.
 //! It polls only the file's size and modified time (cheap, no file lock, no
 //! inotify dependency), waits for a rewrite to settle so a half-written file is
-//! never read, and re-merges *only the keys ZZMM owns* — every other line the
+//! never read, and re-merges *only the keys Eous owns* — every other line the
 //! loader wrote is left byte-for-byte. Re-application is bounded per rewrite
 //! burst: after [`REAPPLY_BOUND`] attempts in a row the watcher stops and says
 //! so, so the app can never spin in a fight with the game.
@@ -459,7 +459,7 @@ async fn watch(
             Step::Blocked(reason) => (
                 "locked",
                 format!(
-                    "d3dx_user.ini could not be written ({reason}). The value is kept in ZZMM; close the game and save again to write it to the file."
+                    "d3dx_user.ini could not be written ({reason}). The value is kept in Eous; close the game and save again to write it to the file."
                 ),
             ),
             Step::Finished => (

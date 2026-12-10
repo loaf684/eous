@@ -95,7 +95,7 @@ Display scaling does not change the artifact.
 
 ## The installed v1.0.12 build
 
-Launched the shipped `%LOCALAPPDATA%\ZZMM\zzmm.exe` with a CDP endpoint, opened
+Launched the shipped `%LOCALAPPDATA%\Eous\zzmm.exe` with a CDP endpoint, opened
 the Qingyimod preview, switched to 3D, expanded it and wheeled out to the
 minimum. Its drawing buffer cannot be read back (`preserveDrawingBuffer: false`,
 and a CDP init script does not reach the Tauri document, so the harness's

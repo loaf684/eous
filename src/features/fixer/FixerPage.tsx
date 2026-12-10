@@ -479,7 +479,7 @@ export function FixerPage() {
               className="h-3.5 w-3.5 accent-acid-400"
             />
             Keep one undo snapshot per mod (the original inis are copied into
-            ZZMM&apos;s config folder, replacing the previous snapshot)
+            Eous&apos;s config folder, replacing the previous snapshot)
           </label>
 
           <ul className="divide-y divide-ink-700/60">
@@ -669,7 +669,7 @@ export function FixerPage() {
                         <p className="max-w-xl text-[11px] leading-relaxed text-zinc-600">
                           Ignoring writes nothing to the ini. It only tells the
                           fixer to skip this fix in every later scan and apply;
-                          the list is kept in ZZMM&apos;s config folder.
+                          the list is kept in Eous&apos;s config folder.
                         </p>
                         <Button
                           variant="ghost"
@@ -710,7 +710,7 @@ export function FixerPage() {
           className="mt-6"
           eyebrow="Ignore list"
           title={`${ignored.length} fix${ignored.length === 1 ? "" : "es"} the fixer leaves alone`}
-          description="Saved in ZZMM's config folder, so they survive restarts and later scans. An ignored mod or ini is hidden from the scan; unignore it here and it comes back. The fixer never writes to an ignored ini, and nothing here edits a mod."
+          description="Saved in Eous's config folder, so they survive restarts and later scans. An ignored mod or ini is hidden from the scan; unignore it here and it comes back. The fixer never writes to an ignored ini, and nothing here edits a mod."
         >
           <ul className="divide-y divide-ink-700/60">
             {[...ignored]

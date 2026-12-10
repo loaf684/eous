@@ -43,7 +43,7 @@ pub struct SectionAddition {
     pub ignored: bool,
 }
 
-/// A command ZZMM will not run. Never silently dropped.
+/// A command Eous will not run. Never silently dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsupportedCommand {

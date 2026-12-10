@@ -1,6 +1,6 @@
 <div align="center">
 
-# ZZMM
+# Eous
 
 [![Release](https://img.shields.io/github/v/release/loaf684/zzmm)](https://github.com/loaf684/zzmm/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white)](#requirements)
@@ -10,7 +10,7 @@
 
 <br />
 
-<img src="src-tauri/icons/icon.png" alt="ZZMM icon" width="150" />
+<img src="src-tauri/icons/icon.png" alt="Eous icon" width="150" />
 
 # Zenless Zone Mod Manager
 
@@ -20,7 +20,7 @@ A desktop mod manager for Zenless Zone Zero, built for the ZZMI / XXMI (3DMigoto
 
 </div>
 
-ZZMM keeps your Zenless Zone Zero mod library organized: it scans your Mods folder, groups mods by character, installs `.zip` / `.7z` / `.rar` archives, checks GameBanana for updates, and previews meshes and textures in 3D. Local-first, with no account and no telemetry.
+Eous keeps your Zenless Zone Zero mod library organized: it scans your Mods folder, groups mods by character, installs `.zip` / `.7z` / `.rar` archives, checks GameBanana for updates, and previews meshes and textures in 3D. Local-first, with no account and no telemetry.
 
 ## Contents
 
@@ -41,19 +41,19 @@ ZZMM keeps your Zenless Zone Zero mod library organized: it scans your Mods fold
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshot-installed.png" alt="ZZMM Installed page filtered to Belle, showing three enabled mod cards" width="100%" />
+      <img src="docs/screenshot-installed.png" alt="Eous Installed page filtered to Belle, showing three enabled mod cards" width="100%" />
       <br />
       <strong>Installed: mod library grouped by character</strong>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshot-browse-detail.png" alt="GameBanana mod page inside ZZMM with a one-click install button" width="100%" />
+      <img src="docs/screenshot-browse-detail.png" alt="GameBanana mod page inside Eous with a one-click install button" width="100%" />
       <br />
       <strong>Browse: GameBanana mod page with one-click install</strong>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshot-hotkeys.png" alt="ZZMM hotkey editor showing conflicts across enabled mods with inline rebinding controls" width="100%" />
+      <img src="docs/screenshot-hotkeys.png" alt="Eous hotkey editor showing conflicts across enabled mods with inline rebinding controls" width="100%" />
       <br />
       <strong>Hotkeys: conflict warnings and inline rebinding</strong>
     </td>
@@ -80,7 +80,7 @@ ZZMM keeps your Zenless Zone Zero mod library organized: it scans your Mods fold
   - Folders with no INI, texture dumps, shader caches, and temp/system folders are not listed as mods.
   - Ambiguous names (e.g. `Orphee Magnuson`) land in **Uncategorized** instead of being guessed.
 - **Characters** — Every character group gets a portrait: the bundled roster, or GameBanana's own icon for a category added by the daily sync, so a new character needs no app update.
-  - A mod ZZMM cannot place asks once which character it belongs to, then moves into that group.
+  - A mod Eous cannot place asks once which character it belongs to, then moves into that group.
   - You can also change any mod's category by hand from its detail panel. The choice is stored with the mod (a `manual` badge) and kept on later scans until you reset it to automatic detection.
 - **GameBanana** — Browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
 - **Archives** — Drop `.zip` / `.7z` / `.rar` anywhere. Wrapper folders, multi-part outfits (`body/`, `face/`) and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
@@ -105,14 +105,14 @@ Download a prebuilt release — two executables, nothing else:
 
 | Asset | Notes |
 | --- | --- |
-| `ZZMM_<version>_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
-| `ZZMM_<version>_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
+| `Eous_<version>_x64-setup.exe` | NSIS installer; per-user, no administrator prompt; upgrades an existing install in place |
+| `Eous_<version>_x64_portable.exe` | Standalone; nothing installed, needs WebView2 |
 
 `latest.json` in the same release is the signed in-app updater manifest; the installer's signature lives inside it, so no separate `.sig` files are published.
 
-> **Portable users, read this first:** Check for updates from the portable exe installs/upgrades the per-user NSIS copy under `%LOCALAPPDATA%\ZZMM` — the installer relaunches that copy — and never rewrites the portable file you launched, which keeps its version. To stay fully portable, download the new portable exe instead of updating in place.
+> **Portable users, read this first:** Check for updates from the portable exe installs/upgrades the per-user NSIS copy under `%LOCALAPPDATA%\Eous` — the installer relaunches that copy — and never rewrites the portable file you launched, which keeps its version. To stay fully portable, download the new portable exe instead of updating in place.
 
-The executables are not Authenticode-signed, so Windows SmartScreen may warn about an unknown publisher. In-app updates are separately signed with the project's updater key and verified before the installer runs; the updater private key is never shipped. Running an installer over an existing ZZMM keeps `%APPDATA%\app.zzmm.desktop` (settings, loadouts, fixer state) and the linked Mods folder untouched.
+The executables are not Authenticode-signed, so Windows SmartScreen may warn about an unknown publisher. In-app updates are separately signed with the project's updater key and verified before the installer runs; the updater private key is never shipped. Running an installer over an existing Eous keeps `%APPDATA%\app.zzmm.desktop` (settings, loadouts, fixer state) and the linked Mods folder untouched.
 
 ### Build from source
 
@@ -131,7 +131,7 @@ pnpm tauri build    # build zzmm.exe and the NSIS installer
 | Artifact | Path |
 | --- | --- |
 | Portable | `src-tauri/target/release/zzmm.exe` |
-| NSIS | `src-tauri/target/release/bundle/nsis/ZZMM_<version>_x64-setup.exe` |
+| NSIS | `src-tauri/target/release/bundle/nsis/Eous_<version>_x64-setup.exe` |
 
 ## Quick start
 
@@ -157,8 +157,8 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 
 ## Privacy and safety
 
-- GameBanana requests and downloads go directly from your machine; there is no ZZMM proxy or central server, and GameBanana sees your IP address.
-- Requests use a stable `ZZMM/<version>` User-Agent, a 300 ms gap, and exponential backoff on HTTP 429. Responses are cached for 30 minutes to 12 hours.
+- GameBanana requests and downloads go directly from your machine; there is no Eous proxy or central server, and GameBanana sees your IP address.
+- Requests use a stable `Eous/<version>` User-Agent, a 300 ms gap, and exponential backoff on HTTP 429. Responses are cached for 30 minutes to 12 hours.
 - No telemetry. Settings, loadouts, cache, and downloads live in `%APPDATA%\app.zzmm.desktop`; logs are in `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`.
 - The Mod Fixer checks a signed data feed at most once every six hours (and when you press **Check now**). It downloads a versioned JSON database only, verifies a domain-separated minisign signature, schema and monotonic version, and atomically activates it after staging; the previous database is kept as a backup. It never downloads or runs upstream Python, and offline fixing keeps using the bundled database when the feed is unreachable.
 - The feed is built by a scheduled GitHub Action from upstream's literal data with a static AST translator (no upstream code is executed) and published as a signed `fixer-db` release. It never becomes the app's `latest` release.
@@ -196,4 +196,4 @@ Thanks to [ZZMI/XXMI](https://github.com/SpectrumQT/XXMI-Launcher), [3DMigoto](h
 
 Issues and pull requests are welcome at [loaf684/zzmm](https://github.com/loaf684/zzmm). © 2026 bread.
 
-The 3D preview fetches the game's own per-component model assets from the community [ZZ-Model-Importer-Assets](https://github.com/leotorrez/ZZ-Model-Importer-Assets) repository at runtime. They stay the work of their authors, keep their own license, and are never bundled with ZZMM.
+The 3D preview fetches the game's own per-component model assets from the community [ZZ-Model-Importer-Assets](https://github.com/leotorrez/ZZ-Model-Importer-Assets) repository at runtime. They stay the work of their authors, keep their own license, and are never bundled with Eous.

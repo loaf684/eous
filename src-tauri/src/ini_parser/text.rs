@@ -90,7 +90,7 @@ pub fn read(path: &Path) -> AppResult<(String, Encoding)> {
 
     if metadata.len() > MAX_INI_BYTES {
         return Err(AppError::IniPath(format!(
-            "{} is larger than {} MB and is not editable in ZZMM.",
+            "{} is larger than {} MB and is not editable in Eous.",
             path.display(),
             MAX_INI_BYTES / (1024 * 1024)
         )));

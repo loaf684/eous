@@ -26,6 +26,18 @@ use crate::settings::model::Settings;
 use crate::state::AppState;
 use crate::util::unix_now;
 
+/// The hash database and its INI rewrites were built for Zenless Zone Zero. For
+/// any other game every scan would find nothing and an apply would be a no-op
+/// dressed as a fix, so the fixer answers plainly instead.
+fn ensure_fixable_game() -> AppResult<()> {
+    let game = crate::api::active_game();
+    if game.game_banana_id == crate::api::DEFAULT_GAME_ID {
+        Ok(())
+    } else {
+        Err(AppError::FixerUnsupportedGame(game.game.to_string()))
+    }
+}
+
 /// Read-only scan of a Mods folder: nothing is written, not even a snapshot.
 /// INIs the ignore list covers whole are counted, not listed.
 #[tauri::command]
@@ -33,6 +45,7 @@ pub async fn fixer_scan(
     state: State<'_, AppState>,
     mods_dir: String,
 ) -> AppResult<FixerScanResult> {
+    ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
     blocking(move || {
         let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir)));
@@ -53,6 +66,7 @@ pub async fn fixer_apply(
     ini_paths: Vec<String>,
     snapshot: bool,
 ) -> AppResult<FixerApplyResult> {
+    ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
     blocking(move || {
         let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir)));
@@ -90,6 +104,7 @@ pub async fn fixer_undo(
 /// call, not cached.
 #[tauri::command]
 pub async fn fixer_state(state: State<'_, AppState>) -> AppResult<FixerStateView> {
+    ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
     blocking(move || {
         Ok(store::view(
@@ -148,6 +163,7 @@ pub async fn fixer_ignore(
 /// Reads disk only; no network request.
 #[tauri::command]
 pub async fn fixer_database_status(state: State<'_, AppState>) -> AppResult<FixerDatabaseStatus> {
+    ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
     let settings = settings_snapshot(&state)?;
     blocking(move || status_now(&config_dir, &settings)).await
@@ -165,6 +181,7 @@ pub async fn fixer_database_check(
     state: State<'_, AppState>,
     manual: bool,
 ) -> AppResult<FixerDatabaseStatus> {
+    ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
     let settings = settings_snapshot(&state)?;
     let _guard = state.database_lock.lock().await;
@@ -220,6 +237,7 @@ pub async fn fixer_database_check(
 /// automatic checks are disabled. It never installs an older or equal version.
 #[tauri::command]
 pub async fn fixer_database_update(state: State<'_, AppState>) -> AppResult<FixerDatabaseStatus> {
+    ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
     let settings = settings_snapshot(&state)?;
     let _guard = state.database_lock.lock().await;

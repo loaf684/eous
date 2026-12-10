@@ -1,4 +1,4 @@
-/// Texture layouts ZZMM understands. 3DMigoto mods are almost always BC7,
+/// Texture layouts Eous understands. 3DMigoto mods are almost always BC7,
 /// BC1 or BC3; uncompressed DDS files come from hand-made texture swaps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DdsFormat {

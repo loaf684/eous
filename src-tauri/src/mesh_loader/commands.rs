@@ -17,6 +17,7 @@ use crate::mesh_loader::resources::{self, IniResource};
 use crate::mesh_loader::sync::{self, TogglePlan};
 use crate::mesh_loader::toggles;
 use crate::mesh_loader::variants::{self, Harvest, ToggleState};
+use crate::mesh_loader::roles;
 use crate::mesh_loader::{encode_f32, encode_u32};
 use crate::mods::{actions, metadata, scanner};
 use crate::state::AppState;
@@ -313,6 +314,9 @@ fn write_preview_toggles(
     values: &[PreviewToggleValue],
 ) -> AppResult<SavedToggles> {
     let root = actions::mod_dir(mods, folder_name)?;
+    // Texture slots mean different things per loader; the table comes from the
+    // loader that owns this Mods folder (`Core/<importer>/*.ini`).
+    roles::install(roles::for_mod_root(&root));
     // The folder keeps the `DISABLED_` prefix on disk, but the loader names the
     // persisted namespace after the mod folder itself, so a value survives a
     // disable and a re-enable under one key.
@@ -4138,14 +4142,14 @@ drawindexed = 3, 0, 0
     }
 
     /// Diagnostic: print the harvest's colour/hash grouping for one mod folder.
-    /// `ZZMM_SWEEP_DIR=<Mods folder> ZZMM_SWEEP_ONLY=<folder> ZZMM_DIAG=1 cargo test --lib diag_hash_textures -- --ignored --nocapture`
+    /// `Eous_SWEEP_DIR=<Mods folder> Eous_SWEEP_ONLY=<folder> Eous_DIAG=1 cargo test --lib diag_hash_textures -- --ignored --nocapture`
     #[test]
-    #[ignore = "manual: needs ZZMM_SWEEP_DIR and ZZMM_SWEEP_ONLY"]
+    #[ignore = "manual: needs Eous_SWEEP_DIR and Eous_SWEEP_ONLY"]
     fn diag_hash_textures() {
-        let Some(root) = std::env::var_os("ZZMM_SWEEP_DIR").map(PathBuf::from) else {
+        let Some(root) = std::env::var_os("Eous_SWEEP_DIR").map(PathBuf::from) else {
             return;
         };
-        let folder = std::env::var("ZZMM_SWEEP_ONLY").unwrap_or_default();
+        let folder = std::env::var("Eous_SWEEP_ONLY").unwrap_or_default();
         let dir = root.join(&folder);
         let mut parsed: Vec<ParsedIni> = Vec::new();
         for (relative, path, _size) in collect_ini_files(&dir) {
@@ -4159,7 +4163,7 @@ drawindexed = 3, 0, 0
         for (_, _, lines) in &parsed {
             variants::collect_defaults(lines, &mut state);
         }
-        if let Ok(raw) = std::env::var("ZZMM_DIAG_TOGGLE") {
+        if let Ok(raw) = std::env::var("Eous_DIAG_TOGGLE") {
             if let Some((name, value)) = raw.split_once('=') {
                 state.set(name.trim(), value.trim());
                 println!("TOGGLE {name}={value}");
@@ -4207,11 +4211,11 @@ drawindexed = 3, 0, 0
     }
 
     /// Maintenance sweep over an installed library:
-    /// `ZZMM_SWEEP_DIR=<Mods folder> cargo test --lib sweep_installed_mods -- --ignored --nocapture`
+    /// `Eous_SWEEP_DIR=<Mods folder> cargo test --lib sweep_installed_mods -- --ignored --nocapture`
     #[test]
-    #[ignore = "manual: needs ZZMM_SWEEP_DIR pointing at a Mods folder"]
+    #[ignore = "manual: needs Eous_SWEEP_DIR pointing at a Mods folder"]
     fn sweep_installed_mods() {
-        let Some(root) = std::env::var_os("ZZMM_SWEEP_DIR").map(PathBuf::from) else {
+        let Some(root) = std::env::var_os("Eous_SWEEP_DIR").map(PathBuf::from) else {
             return;
         };
 
@@ -4223,14 +4227,14 @@ drawindexed = 3, 0, 0
             .filter(|name| !name.starts_with('.'))
             .collect();
         folders.sort();
-        if let Some(only) = std::env::var_os("ZZMM_SWEEP_ONLY") {
+        if let Some(only) = std::env::var_os("Eous_SWEEP_ONLY") {
             let only = only.to_string_lossy().to_string();
             folders.retain(|folder| folder == &only);
         }
 
-        // `ZZMM_SWEEP_TOGGLE=variant=1` renders each folder under one toggle
+        // `Eous_SWEEP_TOGGLE=variant=1` renders each folder under one toggle
         // value, which is how a mod's variants are compared without the UI.
-        let override_value = std::env::var("ZZMM_SWEEP_TOGGLE").ok().and_then(|raw| {
+        let override_value = std::env::var("Eous_SWEEP_TOGGLE").ok().and_then(|raw| {
             let (name, value) = raw.split_once('=')?;
             Some(PreviewToggleValue {
                 name: name.trim().to_string(),

@@ -266,7 +266,7 @@ function ToggleSaveStatus({
       className="text-[9px] text-zinc-600"
       title={
         saved?.gameRunning
-          ? "3DMigoto rewrites d3dx_user.ini on F10 and exit; ZZMM re-applies only this mod's saved values after each rewrite."
+          ? "3DMigoto rewrites d3dx_user.ini on F10 and exit; Eous re-applies only this mod's saved values after each rewrite."
           : "Saved in the app and in d3dx_user.ini."
       }
     >

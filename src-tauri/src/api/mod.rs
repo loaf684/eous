@@ -1,6 +1,6 @@
 //! GameBanana (apiv11) integration: browsing, caching, downloads and updates.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 pub mod cache;
 pub mod client;
@@ -10,8 +10,40 @@ pub mod download;
 pub mod gamebanana;
 pub mod model;
 
-/// GameBanana game ID for Zenless Zone Zero.
-pub const GAME_ID: u64 = 19567;
+/// GameBanana game ID for the game the app currently manages. The default is
+/// Zenless Zone Zero; `set_active_game` repoints it when the user switches, and
+/// every browse/search/profile request follows.
+pub const DEFAULT_GAME_ID: u64 = 19567;
+
+static ACTIVE_GAME: LazyLock<Mutex<&'static crate::games::GameProfile>> =
+    LazyLock::new(|| Mutex::new(crate::games::resolve(crate::games::DEFAULT_GAME)));
+
+/// The GameBanana row for the active game: browse, search and the category sync
+/// are all keyed to it.
+pub fn game_id() -> u64 {
+    active_game().game_banana_id
+}
+
+pub fn active_game() -> &'static crate::games::GameProfile {
+    *ACTIVE_GAME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Repoint every game-scoped API at one importer. Called on startup from the
+/// saved settings and whenever the user switches profiles.
+pub fn set_active_game(id: &str) {
+    let profile = crate::games::resolve(id);
+    let mut guard = ACTIVE_GAME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = profile;
+    log::info!(
+        "GameBanana requests now target {} ({})",
+        profile.game,
+        profile.game_banana_id
+    );
+}
 
 /// Public project/contact page included in the User-Agent so GameBanana can
 /// reach the maintainer instead of silently blocking the app. Replace this with
@@ -22,7 +54,7 @@ pub const CONTACT_URL: &str = "https://github.com/loaf684/zzmm";
 /// contact us instead of blocking the app outright.
 pub static USER_AGENT: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "ZZMM/{} (ZZMI mod manager; +{})",
+        "Eous/{} (ZZMI mod manager; +{})",
         env!("CARGO_PKG_VERSION"),
         CONTACT_URL
     )

@@ -28,4 +28,9 @@ export const settingsApi = {
   detectModsDirs(): Promise<DetectedModsDir[]> {
     return call<DetectedModsDir[]>("detect_mods_dirs");
   },
+
+  /** Switch the managed game; the active Mods folder follows that game's link. */
+  setActiveGame(game: string): Promise<SettingsView> {
+    return call<SettingsView>("set_active_game", { game });
+  },
 };

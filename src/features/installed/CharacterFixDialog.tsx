@@ -73,7 +73,7 @@ export function CharacterFixDialog({
             </h2>
             <p className="mt-2 text-[12px] leading-relaxed text-zinc-400">
               <span className="font-medium text-zinc-200">{fix.displayName}</span>{" "}
-              was installed, but ZZMM could not tell which character it belongs
+              was installed, but Eous could not tell which character it belongs
               to
               {fix.guessed ? ` — it guessed “${fix.guessed}”` : ""}. Name the
               character and the mod moves into that group; skipping leaves it

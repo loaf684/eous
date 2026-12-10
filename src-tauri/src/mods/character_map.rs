@@ -37,7 +37,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -546,19 +546,37 @@ pub fn is_stale(map: &CharacterMap) -> bool {
 // Process-wide mapping
 // ---------------------------------------------------------------------------
 
-static MAP: LazyLock<RwLock<CharacterMap>> = LazyLock::new(|| RwLock::new(CharacterMap::baseline()));
+/// One immutable mapping per game, swapped as a whole. Readers clone an `Arc`
+/// (one atomic increment), so a lookup never holds a lock while it walks the
+/// entries and a game switch cannot leak the previous roster into the next game.
+static MAPS: LazyLock<RwLock<HashMap<u64, Arc<CharacterMap>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Serializes refreshes so two triggers cannot race the file or the mapping.
 static SYNC_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-fn read_map() -> std::sync::RwLockReadGuard<'static, CharacterMap> {
-    MAP.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// The active game's mapping, opening the game's default on first use.
+fn current_map() -> Arc<CharacterMap> {
+    let game = crate::api::game_id();
+    if let Some(map) = MAPS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&game)
+    {
+        return map.clone();
+    }
+
+    let mut maps = MAPS.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    maps.entry(game)
+        .or_insert_with(|| Arc::new(baseline_for(game)))
+        .clone()
 }
 
 fn publish(map: &CharacterMap) {
     {
-        let mut current = MAP.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *current = map.clone();
+        let game = crate::api::game_id();
+        let mut maps = MAPS.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        maps.insert(game, Arc::new(map.clone()));
     }
 
     // The scanner resolves a mod onto these names, so an auto-registered
@@ -576,17 +594,17 @@ fn publish(map: &CharacterMap) {
 
 /// The current mapping, cloned for callers that need more than one lookup.
 pub fn snapshot() -> CharacterMap {
-    read_map().clone()
+    (*current_map()).clone()
 }
 
 /// Resolve one GameBanana subcategory name against the current mapping. Cheap
 /// enough to call per browse result: a read lock, no allocation of the map.
 pub fn resolve_subcategory(name: &str) -> ResolvedCharacter {
-    read_map().resolve(name)
+    current_map().resolve(name)
 }
 
 pub fn status() -> CharacterMapStatus {
-    read_map().status(false)
+    current_map().status(false)
 }
 
 /// Load the persisted mapping, falling back to the bundled baseline. Called once
@@ -606,22 +624,47 @@ pub fn load(config_dir: &Path) -> CharacterMap {
                     path.display(),
                     map.version
                 );
-                CharacterMap::baseline()
+                baseline_for(crate::api::game_id())
             }
             Err(error) => {
                 log::warn!("Ignoring invalid character map {}: {error}", path.display());
-                CharacterMap::baseline()
+                baseline_for(crate::api::game_id())
             }
         },
-        Err(_) => CharacterMap::baseline(),
+        Err(_) => baseline_for(crate::api::game_id()),
     };
 
     publish(&map);
     map
 }
 
+/// The bundled roster only describes Zenless Zone Zero. Other games start
+/// empty and take their categories from their own GameBanana tree, so a Genshin
+/// mod can never be filed under a ZZZ agent.
+fn baseline_for(game: u64) -> CharacterMap {
+    if game == crate::api::DEFAULT_GAME_ID {
+        CharacterMap::baseline()
+    } else {
+        CharacterMap {
+            source: "categories".to_string(),
+            category_id: 0,
+            ..CharacterMap::default()
+        }
+    }
+}
+
+/// Per-game map file. The Zenless mapping keeps the pre-profile file name so an
+/// installed copy is adopted instead of rebuilt.
 pub fn path_in(config_dir: &Path) -> PathBuf {
-    config_dir.join(MAP_FILE)
+    let game = crate::api::game_id();
+    if game == crate::api::DEFAULT_GAME_ID {
+        let legacy = config_dir.join(MAP_FILE);
+        if legacy.exists() {
+            return legacy;
+        }
+    }
+
+    config_dir.join(format!("character-map-{game}.json"))
 }
 
 fn save(config_dir: &Path, map: &CharacterMap) {
@@ -646,13 +689,8 @@ fn save(config_dir: &Path, map: &CharacterMap) {
     }
 }
 
-async fn fetch_subcategories() -> AppResult<Vec<RawSubCategory>> {
-    get_json::<Vec<RawSubCategory>>(&endpoint(SKINS_CATEGORY_ID)).await
-}
-
-/// The live API response for the configured category.
-pub async fn fetch_live() -> AppResult<Vec<RawSubCategory>> {
-    fetch_subcategories().await
+async fn fetch_subcategories(category_id: u64) -> AppResult<Vec<RawSubCategory>> {
+    get_json::<Vec<RawSubCategory>>(&endpoint(category_id)).await
 }
 
 /// The categories a refresh should ask for children: the ones the roster does
@@ -771,6 +809,12 @@ fn wiki_icon_title(character: &str) -> String {
 /// through the file-namespace search. Failures are logged and skipped: an icon
 /// is decoration, so a wiki outage must never fail the mapping refresh.
 async fn fetch_wiki_icons(names: Vec<String>) -> HashMap<String, String> {
+    // The portrait wiki is Zenless-only; another game's characters get their
+    // GameBanana category art or the letter tile instead of a wrong portrait.
+    if crate::api::game_id() != crate::api::DEFAULT_GAME_ID {
+        return HashMap::new();
+    }
+
     let mut icons = HashMap::new();
     let mut missing: Vec<String> = Vec::new();
 
@@ -1076,19 +1120,56 @@ pub async fn refresh(config_dir: &Path, force: bool) -> CharacterMapStatus {
         return current.status(false);
     }
 
+    let category_id = match character_root(config_dir).await {
+        Ok(id) => id,
+        Err(message) => {
+            let mut failed = current;
+            failed.apply_failure(message);
+            publish(&failed);
+            return failed.status(false);
+        }
+    };
+
     refresh_with(
         config_dir,
-        fetch_live,
+        category_id,
+        || fetch_subcategories(category_id),
         fetch_container_children,
         fetch_wiki_icons,
     )
     .await
 }
 
+/// The GameBanana category that holds the active game's characters.
+///
+/// Zenless is pinned to its Character Skins row, which the roster was built
+/// from. Every other game names that row differently, so it is found by name in
+/// the game's own root categories — the same tree the browse page draws. No
+/// candidate means no guess: filing weapons or UI under characters is worse than
+/// an empty sidebar.
+async fn character_root(config_dir: &Path) -> Result<u64, String> {
+    let game = crate::api::active_game();
+    if game.game_banana_id == crate::api::DEFAULT_GAME_ID {
+        return Ok(SKINS_CATEGORY_ID);
+    }
+
+    let chips = crate::api::gamebanana::categories(config_dir)
+        .await
+        .map_err(|error| format!("Could not read the category tree: {error}"))?;
+
+    chips
+        .iter()
+        .filter(|chip| chip.name.to_ascii_lowercase().contains("character"))
+        .max_by_key(|chip| chip.count)
+        .map(|chip| chip.id)
+        .ok_or_else(|| format!("GameBanana lists no character category for {}.", game.game))
+}
+
 /// [`refresh`] with injectable fetches, so tests can exercise the failure and
 /// container paths without touching the network.
 async fn refresh_with<F, Fut, C, CFut, W, WFut>(
     config_dir: &Path,
+    category_id: u64,
     fetch: F,
     fetch_children: C,
     fetch_icons: W,
@@ -1106,7 +1187,7 @@ where
     match fetch().await {
         Ok(raw) => {
             let children = fetch_children(container_candidates(&raw)).await;
-            match CharacterMap::build(SKINS_CATEGORY_ID, &raw, &children, now_secs()) {
+            match CharacterMap::build(category_id, &raw, &children, now_secs()) {
                 Ok(mut next) => {
                     let names: Vec<String> = next
                         .entries
@@ -1486,6 +1567,7 @@ mod tests {
 
         let status = tauri::async_runtime::block_on(refresh_with(
             &config,
+            SKINS_CATEGORY_ID,
             || async {
                 Err(AppError::GameBanana(
                     "offline: could not reach gamebanana.com".to_string(),

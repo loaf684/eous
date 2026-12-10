@@ -50,32 +50,32 @@ export function UpdatesSection({ currentVersion }: UpdatesSectionProps) {
     <Panel
       eyebrow="Application"
       title="Updates"
-      description="ZZMM checks the signed release feed on launch. Settings and mod files are kept when an update installs."
+      description="Eous checks the signed release feed on launch. Settings and mod files are kept when an update installs."
       action={<Badge tone={toneFor(status)}>{STATUS_LABEL[status]}</Badge>}
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
-          <p className="font-mono text-[11px] text-zinc-400">ZZMM {version}</p>
+          <p className="font-mono text-[11px] text-zinc-400">Eous {version}</p>
 
           {status === "available" && info?.version ? (
             <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-400">
               <span className="font-medium text-zinc-100">
-                ZZMM {info.version}
+                Eous {info.version}
               </span>{" "}
               has been published. The download is verified against this build's
               public key before the installer runs.
             </p>
           ) : status === "up-to-date" ? (
             <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-500">
-              {info ? upToDateSummary(info) : `ZZMM ${version} is up to date.`}
+              {info ? upToDateSummary(info) : `Eous ${version} is up to date.`}
             </p>
           ) : status === "downloading" ? (
             <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-500">
-              Downloading ZZMM {info?.version ?? ""} — {progress?.percent ?? 0}%.
+              Downloading Eous {info?.version ?? ""} — {progress?.percent ?? 0}%.
             </p>
           ) : status === "installing" ? (
             <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-500">
-              The installer is starting. ZZMM will close and relaunch.
+              The installer is starting. Eous will close and relaunch.
             </p>
           ) : status === "error" ? (
             <p className="mt-1.5 text-[12px] leading-relaxed text-hot-400">
