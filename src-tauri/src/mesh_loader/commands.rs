@@ -2537,7 +2537,7 @@ fn load_texture(
 
     let preferred_texture = preferred
         .and_then(|preferred| named_resource(&visible, preferred, texture_scope))
-        .filter(|chosen| !is_data_map(&chosen.lower_stem()));
+        .filter(|chosen| !variants::is_data_texture_name(&chosen.lower_stem()));
 
     // A mod that binds a diffuse per index buffer is telling us exactly which
     // atlas paints which submesh. `component_core` collapses A/B/C as variants
@@ -2569,7 +2569,7 @@ fn load_texture(
     if ib_core.len() >= 2 {
         if let Some(chosen) = visible.iter().copied().find(|texture| {
             let stem = texture.lower_stem();
-            !is_data_map(&stem)
+            !variants::is_data_texture_name(&stem)
                 && stem.starts_with(&ib_core)
                 && resolve_file(root, texture).is_some()
         }) {
@@ -2611,7 +2611,7 @@ fn load_texture(
 
         if let Some((_, target)) = best {
             if let Some(chosen) = named_resource(&visible, target, texture_scope) {
-                if !is_data_map(&chosen.lower_stem()) {
+                if !variants::is_data_texture_name(&chosen.lower_stem()) {
                     return finish_texture(root, chosen, warnings, cache);
                 }
             }
@@ -2624,7 +2624,7 @@ fn load_texture(
         if !stem.is_empty() {
             if let Some(chosen) = visible.iter().copied().find(|texture| {
                 let candidate = texture.lower_stem();
-                !is_data_map(&candidate)
+                !variants::is_data_texture_name(&candidate)
                     && candidate.starts_with(&stem)
                     && resolve_file(root, texture).is_some()
             }) {
@@ -2637,7 +2637,7 @@ fn load_texture(
                 resources::cores_match(&resources::component_core(mesh), &ib_core)
             }) {
                 if let Some(chosen) = named_resource(&visible, target, texture_scope) {
-                    if !is_data_map(&chosen.lower_stem()) {
+                    if !variants::is_data_texture_name(&chosen.lower_stem()) {
                         return finish_texture(root, chosen, warnings, cache);
                     }
                 }
@@ -2654,7 +2654,7 @@ fn load_texture(
             .copied()
             .filter(|texture| {
                 !key.is_empty()
-                    && !is_data_map(&texture.lower_stem())
+                    && !variants::is_data_texture_name(&texture.lower_stem())
                     && texture.lower_stem().contains(key)
             })
             .collect()
@@ -2668,7 +2668,7 @@ fn load_texture(
             matching
                 .iter()
                 .copied()
-                .find(|texture| !is_data_map(&texture.lower_stem()))
+                .find(|texture| !variants::is_data_texture_name(&texture.lower_stem()))
         });
 
     if let Some(chosen) = chosen {
@@ -2713,33 +2713,8 @@ fn is_head_texture(stem: &str) -> bool {
     .any(|marker| stem.contains(marker))
 }
 
-fn is_data_map(stem: &str) -> bool {
-    [
-        "normal",
-        "lightmap",
-        "light",
-        "glow",
-        "materialmap",
-        "mask",
-        "specular",
-        "roughness",
-        "metalness",
-        "metallic",
-        "emissive",
-        "heightmap",
-        "opacity",
-        "alpha",
-        "shader",
-        "wengine",
-        "_fx",
-        "null",
-    ]
-    .iter()
-    .any(|marker| stem.contains(marker))
-}
-
 fn is_diffuse(stem: &str) -> bool {
-    !is_data_map(stem)
+    !variants::is_data_texture_name(stem)
         && (stem.contains("diffuse")
             || stem.contains("albedo")
             || stem.contains("basecolor")

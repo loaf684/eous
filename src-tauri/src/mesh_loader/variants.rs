@@ -1467,7 +1467,7 @@ fn walk(
                 }
                 Some(Slot::Texture) if key == "ps-t0" => run.current_ps0 = Some(resource.clone()),
                 Some(Slot::Texture) => {
-                    if looks_like_data_texture(&resource) || looks_like_null_texture(&resource) {
+                    if is_data_texture_name(&resource) || looks_like_null_texture(&resource) {
                         if run
                             .current_color
                             .as_ref()
@@ -1586,7 +1586,7 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
                 .iter()
                 .rev()
                 .find(|(_, resource)| {
-                    !looks_like_data_texture(resource) && !looks_like_null_texture(resource)
+                    !is_data_texture_name(resource) && !looks_like_null_texture(resource)
                 })
                 .map(|(_, resource)| (*resource).to_string())
         })
@@ -1672,7 +1672,7 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
             .or_else(|| draw.color.clone())
             .or_else(|| texture.clone())
             .filter(|resource| {
-                !looks_like_null_texture(resource) && !looks_like_data_texture(resource)
+                !looks_like_null_texture(resource) && !is_data_texture_name(resource)
             });
         out.draws
             .entry(ib.to_string())
@@ -1816,23 +1816,48 @@ fn looks_like_ui_texture(resource: &str) -> bool {
     .any(|marker| resource.to_ascii_lowercase().contains(marker))
 }
 
-fn looks_like_data_texture(resource: &str) -> bool {
+/// True when a texture name marks it as data, so it is never a colour source.
+///
+/// A name that also says `diffuse`/`albedo` stays colour whatever else it
+/// carries (`BodyMaterialDiffuse` is the sheet, `BodyMaterial` is the map), and
+/// `material` is matched without the `Map` suffix because mods ship both
+/// (`ResourceBodyMaterial`, `ResourceBodyMaterialMap`).
+pub(crate) fn is_data_texture_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+
+    const COLOUR: &[&str] = &[
+        "diffuse",
+        "albedo",
+        "basecolor",
+        "base_color",
+        "colormap",
+        "colourmap",
+    ];
+    if COLOUR.iter().any(|marker| name.contains(marker)) {
+        return false;
+    }
+
     [
         "normal",
         "light",
-        "materialmap",
+        "material",
         "mask",
         "specular",
         "roughness",
         "metalness",
+        "metallic",
         "emissive",
         "glow",
         "heightmap",
         "opacity",
         "alpha",
+        "shader",
+        "wengine",
+        "_fx",
+        "null",
     ]
     .iter()
-    .any(|marker| resource.to_ascii_lowercase().contains(marker))
+    .any(|marker| name.contains(marker))
 }
 
 /// `drawindexed = 7173, 0, 0` → `Some((7173, 0))` as (count, start). Lines
@@ -2611,7 +2636,7 @@ pub fn harvest_signature(harvest: &Harvest) -> Vec<String> {
     );
 
     let hidden = |resource: &str| {
-        looks_like_data_texture(resource)
+        is_data_texture_name(resource)
             || looks_like_null_texture(resource)
             || looks_like_ui_texture(resource)
     };
@@ -3466,6 +3491,47 @@ mod tests {
         );
         // A lone data map is never a colour source.
         assert_eq!(harvest.texture_for_index("ResourceSeedHairIB"), None);
+    }
+
+    /// Coolnny names its material map `ResourceBodyMaterial` (no `Map`
+    /// suffix) and binds all four maps of a sub-draw on `ps-t[Filter…]` slots.
+    /// Counting the material map as the colour painted every part with it.
+    #[test]
+    fn a_material_map_without_the_map_suffix_is_not_a_colour() {
+        let ini = lines(
+            "[TextureOverrideDracaeneDressB]\r\n\
+             ib = ResourceDracaeneDressBIB\r\n\
+             ps-t[FilterDracaeneDressBDiffuse] = ref ResourceBodyDiffuse\r\n\
+             ps-t[FilterDracaeneDressBNormalMap] = ref ResourceBodyNormal\r\n\
+             ps-t[FilterDracaeneDressBLightMap] = ref ResourceBodyLight\r\n\
+             ps-t[FilterDracaeneDressBMaterialMap] = ref ResourceBodyMaterial\r\n\
+             drawindexed = 3, 0, 0\r\n",
+        );
+
+        let harvest = harvest(&ini, &ToggleState::default());
+        assert_eq!(
+            harvest.texture_for_index("ResourceDracaeneDressBIB"),
+            Some("resourcebodydiffuse")
+        );
+    }
+
+    /// A colour sheet whose name also says "material" stays colour: only the
+    /// kind word decides, which is what keeps `ResourceBodyMaterial` a data map
+    /// while `ResourceBodyMaterialDiffuse` remains the sheet.
+    #[test]
+    fn a_colour_sheet_named_after_material_stays_colour() {
+        let ini = lines(
+            "[TextureOverrideSheet]\r\n\
+             ib = ResourceSheetIB\r\n\
+             ps-t2 = ResourceBodyMaterialDiffuse\r\n\
+             drawindexed = 3, 0, 0\r\n",
+        );
+
+        let harvest = harvest(&ini, &ToggleState::default());
+        assert_eq!(
+            harvest.texture_for_index("ResourceSheetIB"),
+            Some("resourcebodymaterialdiffuse")
+        );
     }
 
     #[test]
