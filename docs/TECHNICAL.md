@@ -1115,7 +1115,7 @@ default-src 'self';
 connect-src 'self' ipc: http://ipc.localhost;
 img-src 'self' asset: http://asset.localhost data: https://*.gamebanana.com;
 style-src 'self' 'unsafe-inline';
-script-src 'self';
+script-src 'self' 'wasm-unsafe-eval';
 font-src 'self' data:;
 worker-src 'none';
 media-src 'self';
@@ -1132,10 +1132,14 @@ Each relaxation is there for a specific feature:
 | `data:` on `img-src`          | DDS texture previews, sent as PNG data URLs           |
 | `https://*.gamebanana.com`    | Remote thumbnails, galleries and avatars              |
 | `'unsafe-inline'` on `style-src` | React `style` props (card sizes, drag overlay)    |
+| `'wasm-unsafe-eval'` on `script-src` | `WebAssembly.instantiate`, i.e. three's meshopt decoder that unpacks the preview geometry |
 
-`script-src` stays `'self'`: the production bundle loads no CDN script, uses no
-`eval`, and contains no inline script. Tauri appends its own nonces and hashes
-to the policy at build time for the code it injects.
+`script-src` stays `'self'` apart from `'wasm-unsafe-eval'`: the production
+bundle loads no CDN script, uses no `eval`, and contains no inline script.
+`'wasm-unsafe-eval'` permits `WebAssembly.compile`/`instantiate` only, which the
+preview's meshopt decoder needs — it does not enable `eval` or `new Function`.
+Tauri appends its own nonces and hashes to the policy at build time for the code
+it injects.
 
 `app.security.devCsp` is a separate, slightly relaxed policy used only by
 `pnpm tauri dev` — it adds `http://localhost:1420` and `ws://localhost:1420` so
