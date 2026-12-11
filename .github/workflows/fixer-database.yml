@@ -10,7 +10,7 @@ name: Fixer database
 #   never touches the app release or `releases/latest`.
 # - Signing uses the repository-held release key (the same minisign key pinned in
 #   `plugins.updater.pubkey`) but signs a *domain-separated envelope*
-#   (`ZZMM-FIXER-DB-V1\n` + payload). A database signature cannot be replayed as
+#   (`Eous-FIXER-DB-V1\n` + payload). A database signature cannot be replayed as
 #   an installer signature.
 # - The private key is only exposed to the `tauri signer sign` step through the
 #   environment. It is never printed. If the secret is missing the run fails
@@ -180,8 +180,8 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           envelopes = {
-              "database": b"ZZMM-FIXER-DB-V1\n",
-              "fixer-db": b"ZZMM-FIXER-DB-MANIFEST-V1\n",
+              "database": b"Eous-FIXER-DB-V1\n",
+              "fixer-db": b"Eous-FIXER-DB-MANIFEST-V1\n",
           }
           for name, prefix in envelopes.items():
               payload = Path(f"dist/{name}.json").read_bytes()
@@ -221,7 +221,7 @@ jobs:
             gh release create fixer-db \
               --title "Fixer database" \
               --latest=false \
-              --notes "Signed fixer database for ZZMM. Data only: no upstream code is shipped or executed."
+              --notes "Signed fixer database for Eous. Data only: no upstream code is shipped or executed."
           fi
           gh release upload fixer-db \
             dist/database.json \

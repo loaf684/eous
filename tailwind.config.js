@@ -17,7 +17,7 @@ export default {
           600: "#3a3a3a",
           500: "#52525b",
         },
-        // ZZMM's primary signal colour (acid yellow-green).
+        // Eous's primary signal colour (acid yellow-green).
         acid: {
           200: "#f0ffb0",
           300: "#e4ff7c",

@@ -1,9 +1,9 @@
-; ZZMM custom NSIS template.
+; Eous custom NSIS template.
 ;
 ; Pinned from tauri v2.12.5
 ; (crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi) with one change:
 ; the "Already Installed / Uninstall before installing" maintenance page is not
-; inserted, so running the installer over an existing ZZMM upgrades it in place.
+; inserted, so running the installer over an existing Eous upgrades it in place.
 ; The install directory is reused from the previous install's registry entry and
 ; user data in %APPDATA%\app.zzmm.desktop is never touched. Re-sync this file when
 ; upgrading the Tauri CLI, keeping only this deviation.
@@ -191,8 +191,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !insertmacro MULTIUSER_PAGE_INSTALLMODE
 !endif
 
-; 4. ZZMM: the upstream reinstall/uninstall choice page is intentionally not
-;    inserted. Installing over an existing ZZMM is an in-place upgrade: Section
+; 4. Eous: the upstream reinstall/uninstall choice page is intentionally not
+;    inserted. Installing over an existing Eous is an in-place upgrade: Section
 ;    Install writes the new files, and RestorePreviousInstallLocation (called
 ;    from .onInit) reuses the directory recorded by the previous installation.
 ;    The helper functions below are left untouched so this template stays a

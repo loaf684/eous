@@ -24,6 +24,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 
+import appIcon from "@/assets/app-icon.png";
 import { Button } from "@/components/ui/Button";
 import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
 import { ToastViewport } from "@/components/ui/Toast";
@@ -72,7 +73,7 @@ function isSupportedArchive(path: string): boolean {
 /**
  * Window chrome for the frameless window: a draggable strip carrying the three
  * window controls and nothing else. The native title bar used to sit here with
- * the app icon and name, which the sidebar labels already say.
+ * the app icon and name, which the sidebar's brand row already shows.
  *
  * The strip is the topmost layer of the app (`z-[100]`), so the controls stay
  * reachable while a drawer, the expanded preview stage or a dialog covers the
@@ -267,8 +268,19 @@ export function AppShell() {
       <TitleBar />
       <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside className="flex w-[260px] shrink-0 flex-col border-r border-ink-700/70 bg-ink-950">
+        {/* The shipped app icon doubles as the sidebar's brand mark. */}
+        <Link
+          to="/installed"
+          className="flex items-center gap-2.5 px-3.5 pt-4"
+          aria-label="Eous — Installed"
+        >
+          <img src={appIcon} alt="" className="h-8 w-8 shrink-0 rounded-md" />
+          <span className="min-w-0 flex-1 truncate font-display text-[13px] font-semibold tracking-tight text-zinc-100">
+            Eous
+          </span>
+        </Link>
         <nav
-          className="flex flex-col gap-0.5 px-2 pt-4"
+          className="flex flex-col gap-0.5 px-2 pt-3"
           aria-label="Main navigation"
         >
           {NAV_ITEMS.map((item) => (

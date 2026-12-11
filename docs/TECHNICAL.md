@@ -3,10 +3,12 @@
 > This is the detailed implementation, release, and API reference. For the
 > project overview and quick start, see the [README](../README.md).
 
-A desktop mod manager for **Zenless Zone Zero**, built for the **ZZMI / XXMI**
-(3DMigoto) mod loader.
+A desktop mod manager for every game the **XXMI Launcher** can mod, built on the
+**ZZMI / XXMI** (3DMigoto) loaders: Zenless Zone Zero, Genshin Impact, Honkai:
+Star Rail, Wuthering Waves, Arknights: Endfield and Honkai Impact 3rd.
 
-> **Status: complete (Phases 1–7).** Settings, installed-mod management, the
+> **Status: complete (Phases 1–7).** Settings, per-game profiles for every XXMI
+> importer, installed-mod management, the
 > mod detail panel (previews, embedded 3D preview, notes, rename and hotkey
 > editing), local archive installation (zip/7z/rar), mod-root detection,
 > drag-and-drop, hash conflict detection, GameBanana browsing/installing/update
@@ -163,13 +165,19 @@ overwritten. Relative folder paths are resolved to absolute paths on save.
 
 ```json
 {
-  "schemaVersion": 1,
-  "modsDir": "C:\\XXMI\\ZZMI\\Mods"
+  "schemaVersion": 2,
+  "game": "ZZMI",
+  "modsDir": "C:\\XXMI Launcher\\ZZMI\\Mods",
+  "modsDirs": { "ZZMI": "C:\\XXMI Launcher\\ZZMI\\Mods" },
+  "fixerAutoUpdate": true
 }
 ```
 
 Unknown fields are ignored on load, so a file written by an older build that
-still carries `oneActivePerCharacter` keeps working.
+still carries `oneActivePerCharacter` keeps working. A `schemaVersion` 1 file —
+one `modsDir` and no game — loads as the default `ZZMI` profile with that folder
+linked, and an importer id no profile names falls back to `ZZMI` with a warning
+instead of failing to start.
 
 ### Per-mod metadata
 
@@ -190,6 +198,42 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 ```
 
 ## Features
+
+### Game profiles
+
+One XXMI Launcher install holds one folder per model importer, each with its own
+`Mods` folder. `src-tauri/src/games.rs` is the whole table — importer id, game
+name, short tag, importer name, executable names, game folder names and the
+GameBanana game row that browse, search and the category sync are keyed to:
+
+| Importer | Game | GameBanana |
+| --- | --- | --- |
+| `ZZMI` (default) | Zenless Zone Zero | 19567 |
+| `GIMI` | Genshin Impact | 8552 |
+| `SRMI` | Honkai: Star Rail | 18366 |
+| `WWMI` | Wuthering Waves | 20357 |
+| `EFMI` | Arknights: Endfield | 21842 |
+| `HIMI` | Honkai Impact 3rd | 10349 |
+
+- `settings.game` is the active importer and `settings.mods_dirs` keeps one
+  linked folder per importer, so switching back and forth never loses a link.
+  `settings.mods_dir` stays the single path every feature reads, which makes a
+  switch one assignment. An id written by an older build — or hand-edited into
+  `settings.json` — resolves to `ZZMI` with a warning instead of failing.
+- `api::active_game()` is a process-wide pointer, set from the saved settings at
+  startup and on every switch; it is what browse, the category sync, the
+  character map and the fixer's game check read.
+- Detection (`settings/detect.rs`) probes `XXMI Launcher/<importer>/Mods` for
+  every profile, plus standalone loader locations, and labels each hit with the
+  game it belongs to.
+- Character grouping is per game. Zenless keeps its bundled roster and wiki
+  portraits; every other game finds that game's own "character" root category in
+  its GameBanana tree and registers those subcategories, so its sidebar groups
+  carry GameBanana's icons. A game whose tree names no character category gets
+  an empty roster rather than guessed groups.
+- The Mod Fixer is Zenless-only: `fixer/commands.rs` answers
+  `fixer_unsupported_game` for every other game, because the hash database and
+  its INI rewrites are ZZZ data.
 
 ### Settings
 
@@ -304,9 +348,9 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
   applies the same file rules as the panel, so bindings inside `DISABLED*.ini` /
   `desktop.ini` never produce a warning.
 - The old dedicated Hotkeys and Preview pages are gone; `/hotkeys` and
-  `/preview` redirect to `/installed`, and the sidebar only lists Installed,
-  Browse and Settings. The sidebar uses the real app icon and puts search,
-  status and the character list at the top-left.
+  `/preview` redirect to `/installed`, and the sidebar lists Installed, Browse,
+  Fixer and Settings. The sidebar draws the shipped app icon as its brand mark
+  and puts search, status and the character list at the top-left.
 
 ### Installing archives
 
@@ -354,8 +398,9 @@ are flagged **Unlinked**. Unknown or missing fields are tolerated.
 
 ### Browsing GameBanana
 
-- **Browse** (`/browse`) lists Zenless Zone Zero mods (game ID `19567`) with a
-  card grid: thumbnail, name, author, likes and version.
+- **Browse** (`/browse`) lists the active game's mods — GameBanana's game row
+  comes from the profile (`19567` for Zenless) — with a card grid: thumbnail,
+  name, author, likes and version.
 - Search, category filter (GameBanana root categories), character filter,
   content filter and sorting, with infinite scroll and a manual *Load more*
   fallback.
@@ -527,7 +572,7 @@ archive.
   uncompressed RGBA/BGRA/masked layouts. Only the base mip is read, and a source
   larger than 2048 px is decoded from every second (or Nth) block first, so a
   4K atlas costs a quarter of the decoder work for a preview that cannot show
-  the difference; the result is box-downscaled to 1024 px. Decoded previews are
+  the difference; the result is box-downscaled to 2048 px. Decoded previews are
   cached for the life of the process, keyed by the file's path, length and
   modification time, so switching a mod's in-game toggle (which rebuilds the
   preview) or opening the same mod again re-decodes nothing.
@@ -878,6 +923,7 @@ src/
   features/settings/  Settings page
 src-tauri/src/
   error.rs            thiserror enum serialised as { code, message }
+  games.rs            XXMI importer table: id, game, exe/folder names, GameBanana row
   state.rs            App state (settings cache + paths)
   settings/           model, atomic store, path resolution, detection, commands
   mods/               scanner, metadata, characters, category catalog, actions, asset scope, commands
@@ -1043,19 +1089,33 @@ Vite's inline React-refresh preamble and HMR socket work. It is never shipped.
 
 ## Regenerating the app icon
 
-The icon source is `src-tauri/app-icon.png` (generated by
-`scripts/generate-icon.mjs`), and the platform icon set is produced with:
+The icon source is the 1024 px artwork `src-tauri/app-icon.png`; the platform
+icon set is generated from it:
 
 ```bash
-node scripts/generate-icon.mjs
 pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons
 ```
 
-The sidebar uses the shipped app icon (`src-tauri/icons/icon.png`, copied to
-`src/assets/app-icon.png`) rather than a separate logo.
+Then copy `src-tauri/icons/icon.png` over `src/assets/app-icon.png`.
+
+Windows uses `icon.ico` (taskbar, Start menu, the NSIS installer and its
+uninstaller), and the bundler also emits the
+`Square*Logo.png` / `StoreLogo.png` sizes for the Microsoft Store. The sidebar
+draws the same image as its brand mark and `index.html` uses it as the favicon,
+so there is no second logo asset to keep in sync.
+
+The command also writes `ios/` and `android/` folders into the output directory.
+This app is Windows-only and does not track them — delete both after a
+regeneration.
 
 ## Known limitations / notes
 
+- The Mod Fixer is Zenless Zone Zero only: another game answers
+  `fixer_unsupported_game` instead of reporting a clean scan, because the hash
+  database and the INI rewrites built on it are ZZZ data.
+- Bundled character portraits and the built-in roster are Zenless Zone Zero's. A
+  group synced from another game's GameBanana tree uses GameBanana's own icon and
+  has no bundled portrait.
 - Character grouping for unlinked mods is heuristic; ambiguous names fall into
   **Uncategorized**. UI and Bangboo targets are recognized from the folder and
   display name only, so a local mod whose title never says "UI" or "Bangboo" has
@@ -1096,7 +1156,7 @@ The sidebar uses the shipped app icon (`src-tauri/icons/icon.png`, copied to
   mods with mutually exclusive conditions are still reported.
 - The 3D preview ignores the blend buffer, so models are shown in bind pose;
   vertex colours and morphs are not applied.
-- Texture previews are capped at 1024 px and only the base mip is decoded.
+- Texture previews are capped at 2048 px and only the base mip is decoded.
 - Merged or custom vertex layouts that fit no known stride are skipped with a
   warning instead of guessed further.
 - The CSP still allows inline **styles** (`'unsafe-inline'` on `style-src`),

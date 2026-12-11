@@ -51,7 +51,7 @@ function anotherKeyId() {
 
 /** A bundle tree with the NSIS artifact, as `tauri build` leaves it. */
 function stageBundles(directory, { nsisSignature }) {
-  const nsis = join(directory, "nsis", "ZZMM_1.0.5_x64-setup.exe");
+  const nsis = join(directory, "nsis", "Eous_1.0.5_x64-setup.exe");
 
   mkdirSync(join(directory, "nsis"), { recursive: true });
   writeFileSync(nsis, "installer");

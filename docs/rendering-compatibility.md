@@ -204,7 +204,7 @@ sub-draws bind it and however often the preview is rebuilt: switching an in-game
 toggle rebuilds the preview around the same atlases, and the decoded preview is
 cached by the file's path, length and modification time. A source taller or
 wider than 2048 px is decoded from a sampled block grid (every second 4x4 block,
-and so on) before the box filter to the 1024 px preview, so a 4K atlas costs a
+and so on) before the box filter to the 2048 px preview, so a 4K atlas costs a
 quarter of the decoder work for detail the preview could never show. Both matter
 in practice: an 8192x8192 BC7 atlas costs about 29 s per full decode in the
 pure-Rust decoder, and one installed mod binds three of them plus 2048 px maps

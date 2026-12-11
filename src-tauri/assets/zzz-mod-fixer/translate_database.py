@@ -78,7 +78,7 @@ SIGNATURES: dict[str, list[str]] = {
     "add_ib_check_if_missing": [],
     "add_section_if_missing": ["equiv_hashes", "section_title", "section_content"],
     "skip_unfixable_update": ["component", "era"],
-    # Buffer-level commands: detected and reported by ZZMM, never executed.
+    # Buffer-level commands: detected and reported by Eous, never executed.
     "zzz_13_remap_texcoord": ["id", "old_format", "new_format", "blend_hash"],
     "zzz_12_shrink_texcoord_color": ["id"],
     "update_buffer_blend_indices": ["hash", "old_indices", "new_indices"],

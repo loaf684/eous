@@ -12,15 +12,15 @@
 
 <img src="src-tauri/icons/icon.png" alt="Eous icon" width="150" />
 
-# Zenless Zone Mod Manager
+### Mod manager for every XXMI game
 
-A desktop mod manager for Zenless Zone Zero, built for the ZZMI / XXMI (3DMigoto) loader.
+Zenless Zone Zero, Genshin Impact, Honkai: Star Rail, Wuthering Waves, Arknights: Endfield and Honkai Impact 3rd — one mod library per game, on the ZZMI / XXMI (3DMigoto) loaders.
 
 [Download](https://github.com/loaf684/zzmm/releases) · [Documentation](docs/TECHNICAL.md) · [Report bug](https://github.com/loaf684/zzmm/issues) · [Request feature](https://github.com/loaf684/zzmm/issues)
 
 </div>
 
-Eous keeps your Zenless Zone Zero mod library organized: it scans your Mods folder, groups mods by character, installs `.zip` / `.7z` / `.rar` archives, checks GameBanana for updates, and previews meshes and textures in 3D. Local-first, with no account and no telemetry.
+Eous keeps one mod library per game organized: link the Mods folder of every XXMI model importer you use, and it scans them, groups mods by character, installs `.zip` / `.7z` / `.rar` archives, checks GameBanana for updates, and previews meshes and textures in 3D. Local-first, with no account and no telemetry.
 
 ## Contents
 
@@ -74,6 +74,7 @@ Eous keeps your Zenless Zone Zero mod library organized: it scans your Mods fold
 
 ## Features
 
+- **Game profiles** — Eous detects every XXMI model importer on the machine (`ZZMI`, `GIMI`, `SRMI`, `WWMI`, `EFMI`, `HIMI`) and points the whole app — Installed, Browse, Fixer and Preview — at the game you pick. Each game keeps its own Mods folder link, GameBanana category tree and character roster, so switching never mixes two libraries.
 - **Library** — Scan the Mods folder, group mods by character, and enable or disable them with the `DISABLED_` prefix. Hash conflicts between enabled mods are flagged.
   - Grouping uses the `.zzmm.json` sidecar, the fixer database's hashes, folder and INI names, resource names, and finally INI comments and readmes — so a hand-installed mod with a generic folder name is still filed correctly.
   - A name read from a mod's files carries a `content` badge, and is only accepted when those files agree on one character.
@@ -82,7 +83,7 @@ Eous keeps your Zenless Zone Zero mod library organized: it scans your Mods fold
 - **Characters** — Every character group gets a portrait: the bundled roster, or GameBanana's own icon for a category added by the daily sync, so a new character needs no app update.
   - A mod Eous cannot place asks once which character it belongs to, then moves into that group.
   - You can also change any mod's category by hand from its detail panel. The choice is stored with the mod (a `manual` badge) and kept on later scans until you reset it to automatic detection.
-- **GameBanana** — Browse, search, filter and sort ZZZ mods, open a mod page, and install without leaving the app.
+- **GameBanana** — Browse, search, filter and sort the active game's mods, open a mod page, and install without leaving the app.
 - **Archives** — Drop `.zip` / `.7z` / `.rar` anywhere. Wrapper folders, multi-part outfits (`body/`, `face/`) and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
 - **Mod updates** — Compare stored file IDs against GameBanana. An update installs beside the old folder and disables it instead of deleting it.
 - **Mod Fixer** — Scan every INI in the Mods folder against the community hash database, review the proposed rewrites, and apply the selected fixes with a per-mod undo snapshot. Keep an ignore list for rows that must stay untouched.
@@ -97,7 +98,7 @@ Eous keeps your Zenless Zone Zero mod library organized: it scans your Mods fold
 
 - Windows 10 or 11 (x64)
 - [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) — preinstalled on Windows 11 and most Windows 10 machines
-- XXMI Launcher with ZZMI to load mods in-game
+- [XXMI Launcher](https://github.com/SpectrumQT/XXMI-Launcher) with the model importer for the game you mod (ZZMI, GIMI, SRMI, WWMI, EFMI or HIMI)
 
 ## Install
 
@@ -135,14 +136,14 @@ pnpm tauri build    # build zzmm.exe and the NSIS installer
 
 ## Quick start
 
-1. Install XXMI Launcher and let it set up ZZMI.
-2. Link your `.../XXMI Launcher/ZZMI/Mods` folder in **Settings** (auto-detection suggests common paths).
+1. Install XXMI Launcher and let it set up the model importer for your game.
+2. Pick the game in **Settings → Game profile**, then link its `.../XXMI Launcher/<importer>/Mods` folder (auto-detection suggests common paths for every supported game).
 3. Install a mod by dropping an archive or browsing GameBanana. It is enabled automatically, unless another mod for the same character is already installed.
-4. Press **F10** in-game to reload ZZMI.
+4. Press **F10** in-game to reload the importer.
 
 ## Architecture
 
-Filesystem, archive, INI, mesh, texture, network and text work runs in Rust behind Tauri commands — character detection, the category catalog, GameBanana description parsing and the storefront shelf grouping included. React owns presentation and view state.
+Filesystem, archive, INI, mesh, texture, network and text work runs in Rust behind Tauri commands — the per-game profile table, character detection, the category catalog, GameBanana description parsing and the storefront shelf grouping included. React owns presentation and view state.
 
 | Layer | Choice |
 | --- | --- |
@@ -170,7 +171,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 
 - Windows only; encrypted ZIP/RAR archives and some 7z codecs are unsupported.
 - Character grouping is heuristic; ambiguous names land in **Uncategorized** rather than being guessed. UI and Bangboo-targeted mods group under GameBanana's **UI** and **Bangboo Skins** categories instead.
-- The 3D preview shows the bind pose (no skinning, morphs, or normal maps); textures are capped at 1024 px and the base mip only.
+- The 3D preview shows the bind pose (no skinning, morphs, or normal maps); textures are capped at 2048 px and the base mip only.
 - Hotkey conflicts compare keys, not `condition` expressions.
 - GameBanana descriptions render as plain text, and the API exposes no download-count sort.
 
@@ -186,7 +187,7 @@ cargo test  --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-`package.json` has no JS lint and no app test script; `test:scripts` covers only `scripts/`. Regenerate icons with `node scripts/generate-icon.mjs` and `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`.
+`package.json` has no JS lint and no app test script; `test:scripts` covers only `scripts/`. The icon source is the 1024 px artwork `src-tauri/app-icon.png`; regenerate the platform set with `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`, then copy `src-tauri/icons/icon.png` over `src/assets/app-icon.png` (the sidebar brand mark and the browser favicon).
 
 Signed release builds need `TAURI_SIGNING_PRIVATE_KEY`; see [docs/RELEASING.md](docs/RELEASING.md) for the keypair, the `plugins.updater.pubkey` field, GitHub secrets, and `scripts/make-updater-manifest.mjs`.
 
@@ -195,5 +196,3 @@ Signed release builds need `TAURI_SIGNING_PRIVATE_KEY`; see [docs/RELEASING.md](
 Thanks to [ZZMI/XXMI](https://github.com/SpectrumQT/XXMI-Launcher), [3DMigoto](https://github.com/bo3b/3Dmigoto), and [GameBanana](https://gamebanana.com); built with Tauri, React, Vite, and three.js.
 
 Issues and pull requests are welcome at [loaf684/zzmm](https://github.com/loaf684/zzmm). © 2026 bread.
-
-The 3D preview fetches the game's own per-component model assets from the community [ZZ-Model-Importer-Assets](https://github.com/leotorrez/ZZ-Model-Importer-Assets) repository at runtime. They stay the work of their authors, keep their own license, and are never bundled with Eous.
