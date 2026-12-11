@@ -1,7 +1,7 @@
 {
   "name": "eous",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.0.8",
   "type": "module",
   "description": "Eous - a desktop mod manager for every game the XXMI Launcher supports",
   "scripts": {
