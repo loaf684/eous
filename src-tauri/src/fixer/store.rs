@@ -18,7 +18,9 @@ use crate::fixer::model::{
 use crate::fixer::undo;
 use crate::ini_parser::text;
 
-pub const STATE_FILE: &str = "fixer.json";
+/// Game-agnostic state file written before 1.0.7; only read to hand its ignore
+/// list to the default game the first time that game is opened.
+const LEGACY_FILE: &str = "fixer.json";
 
 /// Bumped when the file's shape changes: 2 dropped the per-fix history that
 /// accumulated one backup per run (the bounded `fixer-undo` snapshots replaced
@@ -48,9 +50,41 @@ impl Default for FixerState {
     }
 }
 
-/// `<config dir>/fixer.json`.
-pub fn path_in(config_dir: &Path) -> PathBuf {
-    config_dir.join(STATE_FILE)
+/// `<config dir>/fixer-<ID>.json`: one ignore list per importer, so switching
+/// games never applies one game's ignores to another.
+pub fn path_in(config_dir: &Path, game_id: &str) -> PathBuf {
+    adopt_legacy(config_dir, game_id);
+    config_dir.join(format!("fixer-{game_id}.json"))
+}
+
+/// Hand the pre-1.0.7 shared `fixer.json` to the default game, once. Another
+/// game never adopts it: with no file of its own it simply starts empty. The
+/// legacy file is *moved*, so it cannot be adopted a second time.
+fn adopt_legacy(config_dir: &Path, game_id: &str) {
+    if !game_id.eq_ignore_ascii_case(crate::games::DEFAULT_GAME) {
+        return;
+    }
+
+    let path = config_dir.join(format!("fixer-{game_id}.json"));
+    if path.exists() {
+        return;
+    }
+
+    let legacy = config_dir.join(LEGACY_FILE);
+    if !legacy.exists() {
+        return;
+    }
+
+    match fs::rename(&legacy, &path) {
+        Ok(()) => log::info!(
+            "Adopted the shared fixer state file {} for {game_id}",
+            legacy.display()
+        ),
+        Err(error) => log::warn!(
+            "Could not adopt the shared fixer state file {} for {game_id}: {error}",
+            legacy.display()
+        ),
+    }
 }
 
 /// Read the state file, falling back to empty. An unparsable file is moved
@@ -188,10 +222,10 @@ fn same_path(left: Option<&str>, right: Option<&str>) -> bool {
 /// The UI shape: the ignore list as stored, and every mod whose last fix can
 /// still be undone, newest capture first. Whether a snapshot is usable is
 /// answered by reading the undo folder on disk *now*, never cached.
-pub fn view(config_dir: &Path, state: &FixerState) -> FixerStateView {
+pub fn view(config_dir: &Path, game_id: &str, state: &FixerState) -> FixerStateView {
     FixerStateView {
         ignored: state.ignored.clone(),
-        snapshots: undo::list(config_dir)
+        snapshots: undo::list(config_dir, game_id)
             .into_iter()
             .map(|snapshot| FixerSnapshotEntry {
                 folder: snapshot.manifest.folder.clone(),
@@ -211,6 +245,9 @@ pub fn view(config_dir: &Path, state: &FixerState) -> FixerStateView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The default importer, which is the one a legacy file is adopted for.
+    const GAME: &str = crate::games::DEFAULT_GAME;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -246,7 +283,7 @@ mod tests {
     #[test]
     fn state_round_trips_and_a_corrupt_file_is_kept_aside() {
         let dir = scratch("roundtrip");
-        let file = path_in(&dir);
+        let file = path_in(&dir, GAME);
 
         let mut state = FixerState::default();
         assert!(set_ignored(&mut state, ignored("S11Mod", None, "S11Mod"), true));
@@ -278,7 +315,7 @@ mod tests {
     #[test]
     fn an_older_state_file_keeps_its_ignore_list() {
         let dir = scratch("older");
-        let file = path_in(&dir);
+        let file = path_in(&dir, GAME);
         fs::write(
             &file,
             r#"{
@@ -409,17 +446,17 @@ mod tests {
         let mut state = FixerState::default();
         set_ignored(&mut state, ignored("S11Mod", None, "S11Mod"), true);
 
-        assert!(view(&dir, &state).snapshots.is_empty(), "nothing captured yet");
+        assert!(view(&dir, GAME, &state).snapshots.is_empty(), "nothing captured yet");
 
         let capture = |folder: &str, when: u64, ini: &str| {
-            let mut writer = undo::Writer::begin(&dir, folder, when).expect("begin");
+            let mut writer = undo::Writer::begin(&dir, GAME, folder, when).expect("begin");
             writer.add(ini, b"pre-fix\n").expect("add");
             writer.commit().expect("commit");
         };
         capture("S11Mod", 100, "C:\\Mods\\S11Mod\\S11.ini");
         capture("Ellen Mod", 200, "C:\\Mods\\Ellen Mod\\body\\merged.ini");
 
-        let shown = view(&dir, &state);
+        let shown = view(&dir, GAME, &state);
         assert_eq!(shown.ignored.len(), 1);
         assert_eq!(shown.snapshots.len(), 2);
         assert_eq!(shown.snapshots[0].folder, "Ellen Mod", "newest capture first");
@@ -429,8 +466,56 @@ mod tests {
         assert_eq!(shown.snapshots[1].folder, "S11Mod");
 
         // Undoing consumes the snapshot, so the view stops offering it.
-        undo::discard(&dir, "Ellen Mod").expect("discard");
-        assert_eq!(view(&dir, &state).snapshots.len(), 1);
+        undo::discard(&dir, GAME, "Ellen Mod").expect("discard");
+        assert_eq!(view(&dir, GAME, &state).snapshots.len(), 1);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn games_keep_separate_ignore_lists() {
+        let dir = scratch("per-game");
+
+        let zzmi = path_in(&dir, "ZZMI");
+        let gimi = path_in(&dir, "GIMI");
+        assert_ne!(zzmi, gimi, "each importer gets its own file");
+
+        let mut zzmi_state = FixerState::default();
+        set_ignored(&mut zzmi_state, ignored("S11Mod", None, "S11Mod"), true);
+        save(&zzmi, &zzmi_state).expect("save zzmi");
+
+        let mut gimi_state = FixerState::default();
+        set_ignored(&mut gimi_state, ignored("AmberMod", None, "AmberMod"), true);
+        save(&gimi, &gimi_state).expect("save gimi");
+
+        let zzmi_loaded = load(&zzmi);
+        let gimi_loaded = load(&gimi);
+        assert_eq!(zzmi_loaded.ignored.len(), 1);
+        assert_eq!(zzmi_loaded.ignored[0].folder, "S11Mod");
+        assert_eq!(gimi_loaded.ignored.len(), 1);
+        assert_eq!(gimi_loaded.ignored[0].folder, "AmberMod");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_legacy_shared_file_is_adopted_once_by_the_default_game() {
+        let dir = scratch("legacy");
+        fs::write(
+            dir.join(LEGACY_FILE),
+            r#"{"version":2,"ignored":[{"folder":"S11Mod","iniPath":null,"key":null,"label":"S11Mod","ignoredAt":1}]}"#,
+        )
+        .expect("write legacy file");
+
+        // Another game starts empty and leaves the legacy file for the default.
+        assert!(load(&path_in(&dir, "GIMI")).ignored.is_empty());
+        assert!(dir.join(LEGACY_FILE).exists());
+
+        // The default game adopts it exactly once.
+        let adopted = path_in(&dir, GAME);
+        assert_eq!(load(&adopted).ignored.len(), 1);
+        assert!(!dir.join(LEGACY_FILE).exists(), "the legacy file is moved");
+        assert_eq!(load(&adopted).ignored.len(), 1, "adopted once, never twice");
 
         fs::remove_dir_all(&dir).ok();
     }

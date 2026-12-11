@@ -1,16 +1,17 @@
 import * as THREE from "three";
 
 import type { MeshPart } from "@/types/preview";
-import { decodeFloat32, decodeUint32 } from "./binary";
+import { decodeIndices, decodeNormals, decodePositions, decodeUvs } from "./meshopt";
 import { applyRecolor } from "./recolor";
 
 /**
  * Geometry and material for one draw range.
  *
- * The buffers arrive base64 because that is the only binary channel the webview
- * gives a JSON payload; each is decoded once per part and cached against the
- * payload object, because framing reads every position before the mesh is built
- * and a toggle rebuild hands back the same parts again.
+ * Every buffer arrives base64 of meshoptimizer-encoded bytes because that is
+ * both the smallest and the only binary channel a JSON payload gives the
+ * webview; each is decoded once per part and cached against the payload object,
+ * because framing reads every position before the mesh is built and a toggle
+ * rebuild hands back the same parts again.
  */
 interface Decoded {
   positions: Float32Array;
@@ -28,9 +29,9 @@ function decode(part: MeshPart): Decoded {
   const cached = decoded.get(part);
   if (cached) return cached;
 
-  const positions = decodeFloat32(part.positions);
-  const normals = decodeFloat32(part.normals);
-  const uvs = part.uvs.length > 0 ? decodeFloat32(part.uvs) : null;
+  const positions = decodePositions(part);
+  const normals = decodeNormals(part);
+  const uvs = part.uvs.length > 0 ? decodeUvs(part) : null;
 
   const entry: Decoded = {
     positions,
@@ -44,10 +45,14 @@ function decode(part: MeshPart): Decoded {
 }
 
 /**
- * Drop triangles whose indices point past the vertex array: a mis-decoded index
- * buffer would otherwise draw garbage or throw for the whole part.
+ * Drop triangles whose indices point past the vertex array: the backend drops
+ * them too, so this only ever catches a malformed payload - without it one bad
+ * index would draw garbage or throw for the whole part.
  */
-function sanitize(indices: Uint32Array, vertexCount: number): Uint32Array {
+function sanitize(
+  indices: Uint16Array | Uint32Array,
+  vertexCount: number,
+): Uint16Array | Uint32Array {
   let outOfRange = false;
   for (const value of indices) {
     if (value >= vertexCount) {
@@ -80,7 +85,9 @@ export function buildGeometry(part: MeshPart): THREE.BufferGeometry {
   if (uvs) geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
 
   const vertexCount = Math.floor(positions.length / 3);
-  geometry.setIndex(new THREE.BufferAttribute(sanitize(decodeUint32(part.indices), vertexCount), 1));
+  geometry.setIndex(
+    new THREE.BufferAttribute(sanitize(decodeIndices(part), vertexCount), 1),
+  );
   geometry.computeBoundingSphere();
 
   return geometry;

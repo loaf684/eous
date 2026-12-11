@@ -7,7 +7,8 @@ use tauri::{AppHandle, State};
 use crate::api::download;
 use crate::api::gamebanana::{self, BrowseShelf};
 use crate::api::model::{
-    BrowsePage, BrowseParams, CategoryChip, DownloadOutcome, ModDetail, UpdateCheckResult,
+    BrowsePage, BrowseParams, CategoryChip, DownloadOutcome, GameIcon, ModDetail,
+    UpdateCheckResult,
 };
 use crate::error::{AppError, AppResult};
 use crate::mods::character_map::{self, CharacterMapStatus};
@@ -49,6 +50,16 @@ pub async fn get_gamebanana_mod(state: State<'_, AppState>, mod_id: u64) -> AppR
 pub async fn get_gamebanana_categories(state: State<'_, AppState>) -> AppResult<Vec<CategoryChip>> {
     let cache = cache_dir(&state);
     gamebanana::categories(&cache).await
+}
+
+/// Icons for the game switcher in the sidebar, one entry per game.
+///
+/// Always `Ok`: a game whose icon cannot be fetched comes back with
+/// `iconUrl: null`, and the UI draws that game's own tile instead.
+#[tauri::command]
+pub async fn get_game_icons(state: State<'_, AppState>) -> AppResult<Vec<GameIcon>> {
+    let cache = cache_dir(&state);
+    Ok(gamebanana::game_icons(&cache).await)
 }
 
 /// The dashboard shelf: GameBanana's trending character mods, grouped and

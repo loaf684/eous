@@ -298,6 +298,27 @@ pub struct RawRootCategory {
     pub item_count: Option<u32>,
 }
 
+/// The game row GameBanana attaches to a submission. Only its icon is read: the
+/// row's id and name are already in the profile table.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawGameRow {
+    #[serde(rename = "_sIconUrl", default)]
+    pub icon_url: Option<String>,
+}
+
+/// A `Mod/Index` page, as far as the game icon of its first record is concerned.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawGamePage {
+    #[serde(rename = "_aRecords", default)]
+    pub records: Vec<RawGameRecord>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawGameRecord {
+    #[serde(rename = "_aGame", default)]
+    pub game: Option<RawGameRow>,
+}
+
 // ---------------------------------------------------------------------------
 // View models sent to the webview.
 // ---------------------------------------------------------------------------
@@ -411,6 +432,17 @@ pub struct CategoryChip {
     pub id: u64,
     pub name: String,
     pub count: u32,
+}
+
+/// One game's icon, for the game switcher at the top of the sidebar.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameIcon {
+    /// Importer id (`ZZMI`, `GIMI`, …), which is what the UI keys on.
+    pub id: String,
+    pub game: String,
+    /// Absolute URL, or `None` when GameBanana has no icon for that game.
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -17,6 +17,7 @@ import {
 import { useBrowseStore } from "@/store/browse";
 import { useDownloadStore } from "@/store/download";
 import { useFixerStore } from "@/store/fixer";
+import { useGameIconsStore } from "@/store/gameIcons";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
 import { usePreviewStore } from "@/store/preview";
@@ -36,6 +37,12 @@ export default function App() {
     void useBrowseStore.getState().loadCharacterMap();
   }, []);
 
+  // Game icons for the sidebar's game switcher: fetched once, and a game without
+  // one is drawn as its own tile, so this never blocks the UI.
+  useEffect(() => {
+    void useGameIconsStore.getState().load();
+  }, []);
+
   // Automatic update check. Delayed so the first paint and the settings read
   // are not competing with the GitHub request.
   useEffect(() => {
@@ -48,10 +55,15 @@ export default function App() {
   // Signed fixer-database check. The backend throttles this to one attempt
   // every six hours, does nothing when automatic updates are disabled, and
   // installs only a newer verified database. Any failure leaves the current
-  // database and offline fixing untouched.
+  // database and offline fixing untouched. Only a profile the fixer has data
+  // for is checked: the feed is that game's patch data, so there is nothing to
+  // fetch for any other (and its Fixer page says so instead).
   useEffect(() => {
     const timer = setTimeout(() => {
-      void useFixerStore.getState().checkDatabase(false);
+      const active = useSettingsStore
+        .getState()
+        .view?.games.find((game) => game.active);
+      if (active?.fixer) void useFixerStore.getState().checkDatabase(false);
     }, 4000);
     return () => clearTimeout(timer);
   }, []);

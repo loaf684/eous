@@ -491,8 +491,8 @@ pub fn sequential_indices(vertex_count: usize) -> Vec<u32> {
 
 /// Area-weighted smooth normals. ZZZ meshes do not carry usable normals in the
 /// position buffer, so they are derived from the triangles instead.
-pub fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<f32> {
-    let mut normals = vec![0.0f32; positions.len() * 3];
+pub fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+    let mut normals = vec![[0.0f32; 3]; positions.len()];
 
     for triangle in indices.chunks_exact(3) {
         let (a, b, c) = (
@@ -523,26 +523,22 @@ pub fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<f32> {
         ];
 
         for vertex in [a, b, c] {
-            normals[vertex * 3] += normal[0];
-            normals[vertex * 3 + 1] += normal[1];
-            normals[vertex * 3 + 2] += normal[2];
+            normals[vertex][0] += normal[0];
+            normals[vertex][1] += normal[1];
+            normals[vertex][2] += normal[2];
         }
     }
 
-    for vertex in 0..positions.len() {
-        let x = normals[vertex * 3];
-        let y = normals[vertex * 3 + 1];
-        let z = normals[vertex * 3 + 2];
-        let length = (x * x + y * y + z * z).sqrt();
+    for normal in &mut normals {
+        let length =
+            (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
 
         if length > 1e-8 {
-            normals[vertex * 3] = x / length;
-            normals[vertex * 3 + 1] = y / length;
-            normals[vertex * 3 + 2] = z / length;
+            normal[0] /= length;
+            normal[1] /= length;
+            normal[2] /= length;
         } else {
-            normals[vertex * 3] = 0.0;
-            normals[vertex * 3 + 1] = 0.0;
-            normals[vertex * 3 + 2] = 1.0;
+            *normal = [0.0, 0.0, 1.0];
         }
     }
 
@@ -838,10 +834,12 @@ mod tests {
         let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         let normals = compute_normals(&positions, &[0, 1, 2]);
 
-        assert_eq!(normals.len(), 9);
-        for vertex in 0..3 {
-            let z = normals[vertex * 3 + 2];
-            assert!((z.abs() - 1.0).abs() < 1e-6, "normal should be ±Z");
+        assert_eq!(normals.len(), 3);
+        for normal in normals {
+            assert!(
+                (normal[2].abs() - 1.0).abs() < 1e-6,
+                "normal should be ±Z"
+            );
         }
     }
 }

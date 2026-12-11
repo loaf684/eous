@@ -122,6 +122,9 @@ impl Default for StoredState {
 #[serde(rename_all = "camelCase")]
 pub struct FixerDatabaseStatus {
     pub repo: String,
+    /// Importer whose game this database covers: the hash data is Zenless Zone
+    /// Zero's, so the Fixer page is honest about which profile can use it.
+    pub game: &'static str,
     pub active_version: u64,
     pub active_schema_version: u32,
     /// `bundled` or `installed`.
@@ -219,6 +222,7 @@ pub fn view(database: &Database, state: &StoredState, settings: &Settings) -> Fi
 
     FixerDatabaseStatus {
         repo: source.repo.clone(),
+        game: crate::games::DEFAULT_GAME,
         active_version: active,
         active_schema_version: database.schema_version(),
         active_origin: database.origin().as_str(),

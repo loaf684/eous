@@ -58,7 +58,7 @@ Eous keeps one mod library per game organized: link the Mods folder of every XXM
       <strong>Hotkeys: conflict warnings and inline rebinding</strong>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshot-preview.png" alt="3D model preview of a Belle mod with part visibility and in-game toggle controls" width="100%" />
+      <img src="docs/screenshot-preview.png" alt="3D model preview of a mod with part visibility and its in-game toggle strip" width="100%" />
       <br />
       <strong>3D preview: mesh, parts, and in-game toggle states</strong>
     </td>
@@ -74,25 +74,25 @@ Eous keeps one mod library per game organized: link the Mods folder of every XXM
 
 ## Features
 
-- **Game profiles** — Eous detects every XXMI model importer on the machine (`ZZMI`, `GIMI`, `SRMI`, `WWMI`, `EFMI`, `HIMI`) and points the whole app — Installed, Browse, Fixer and Preview — at the game you pick. Each game keeps its own Mods folder link, GameBanana category tree and character roster, so switching never mixes two libraries.
+- **Game profiles** — Eous detects every XXMI model importer on the machine (`ZZMI`, `GIMI`, `SRMI`, `WWMI`, `EFMI`, `HIMI`). The switcher at the top of the sidebar shows the active game with that game's own icon and points the whole app — Installed, Browse, Fixer and Preview — at it. Each game keeps its own Mods folder link, GameBanana category tree and character roster, so switching never mixes two libraries.
 - **Library** — Scan the Mods folder, group mods by character, and enable or disable them with the `DISABLED_` prefix. Hash conflicts between enabled mods are flagged.
   - Grouping uses the `.zzmm.json` sidecar, the fixer database's hashes, folder and INI names, resource names, and finally INI comments and readmes — so a hand-installed mod with a generic folder name is still filed correctly.
   - A name read from a mod's files carries a `content` badge, and is only accepted when those files agree on one character.
   - Folders with no INI, texture dumps, shader caches, and temp/system folders are not listed as mods.
   - Ambiguous names (e.g. `Orphee Magnuson`) land in **Uncategorized** instead of being guessed.
-- **Characters** — Every character group gets a portrait: the bundled roster, or GameBanana's own icon for a category added by the daily sync, so a new character needs no app update.
+- **Characters** — Each game lists its own characters, straight from its GameBanana category tree: Zenless's `Character Skins`, Genshin's and Star Rail's `Skins/Characters`, Wuthering Waves' flat `Skins`, Endfield's `Skins/Operators`. Every one of them has an icon — GameBanana's own image, or, on Zenless, the Zenless Zone Zero Wiki's portrait — and the list is what Browse's character filter, the sidebar and the mod picker offer, so a new character needs no app update.
   - A mod Eous cannot place asks once which character it belongs to, then moves into that group.
   - You can also change any mod's category by hand from its detail panel. The choice is stored with the mod (a `manual` badge) and kept on later scans until you reset it to automatic detection.
 - **GameBanana** — Browse, search, filter and sort the active game's mods, open a mod page, and install without leaving the app.
 - **Archives** — Drop `.zip` / `.7z` / `.rar` anywhere. Wrapper folders, multi-part outfits (`body/`, `face/`) and multi-mod packs are detected, and existing folders are never overwritten. A new mod is enabled unless another mod for the same character is already installed.
 - **Mod updates** — Compare stored file IDs against GameBanana. An update installs beside the old folder and disables it instead of deleting it.
-- **Mod Fixer** — Scan every INI in the Mods folder against the community hash database, review the proposed rewrites, and apply the selected fixes with a per-mod undo snapshot. Keep an ignore list for rows that must stay untouched.
+- **Mod Fixer** — Scan every INI in the Mods folder against the community hash database, review the proposed rewrites, and apply the selected fixes with a per-mod undo snapshot. Keep an ignore list for rows that must stay untouched. The database is Zenless Zone Zero's patch data, so a profile the fixer has no data for shows a plain "no Mod Fixer for this game" page — no scan, ignore list or undo — instead of the other game's; its ignore list and undo snapshots are kept per game.
   - The page shows the active database version, checks a signed data feed, and can install a newer verified database without downloading or running upstream Python. The bundled asset stays as the offline fallback.
 - **3D preview** — Render a mod's mesh and decoded DDS textures from its INI, with per-part visibility, wireframe, and controls for the mod's part and visibility toggles (bind pose).
   - A mod's own recolour pass is applied, so a "Black Dress" whose atlas is red is black here too.
   - Toggle changes are staged in the preview and written to the game only when you press Save. Closing the panel puts every part back on.
 - **Hotkeys** — View and rebind hotkeys inline, detect conflicts across enabled mods, keep per-mod notes, and write a one-time `.ini.bak` on the first save.
-- **Loadouts** — Snapshot which mods are enabled and switch back to that setup later, without touching mods added afterward.
+- **Loadouts** — Snapshot which mods are enabled and switch back to that setup later, without touching mods added afterward. Loadouts are kept per game, so switching profiles never lists another game's setups.
 
 ## Requirements
 
@@ -151,6 +151,7 @@ Filesystem, archive, INI, mesh, texture, network and text work runs in Rust behi
 | UI | React 18 + TypeScript + Vite 6 |
 | State | Zustand + React Router 7 |
 | 3D | three.js + React Three Fiber |
+| Mesh codec | meshoptimizer (`meshopt`; the viewer uses three's Wasm decoder) |
 | Archives | `zip`, `sevenz-rust2`, `unrar` |
 | HTTP | `reqwest` + on-disk TTL cache |
 
@@ -160,7 +161,7 @@ See [docs/TECHNICAL.md](docs/TECHNICAL.md) for commands, data layout, and API no
 
 - GameBanana requests and downloads go directly from your machine; there is no Eous proxy or central server, and GameBanana sees your IP address.
 - Requests use a stable `Eous/<version>` User-Agent, a 300 ms gap, and exponential backoff on HTTP 429. Responses are cached for 30 minutes to 12 hours.
-- No telemetry. Settings, loadouts, cache, and downloads live in `%APPDATA%\app.zzmm.desktop`; logs are in `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`.
+- No telemetry. Settings, loadouts, cache, and downloads live in `%APPDATA%\app.zzmm.desktop`; logs are in `%LOCALAPPDATA%\app.zzmm.desktop\logs\eous.log`.
 - The Mod Fixer checks a signed data feed at most once every six hours (and when you press **Check now**). It downloads a versioned JSON database only, verifies a domain-separated minisign signature, schema and monotonic version, and atomically activates it after staging; the previous database is kept as a backup. It never downloads or runs upstream Python, and offline fixing keeps using the bundled database when the feed is unreachable.
 - The feed is built by a scheduled GitHub Action from upstream's literal data with a static AST translator (no upstream code is executed) and published as a signed `fixer-db` release. It never becomes the app's `latest` release.
 - App updates come from the signed release feed on GitHub. The updater verifies the package against the public key pinned in the build before running the installer, and `plugins.updater.requireSignedVersion` additionally rejects a feed that announces a version the package was not signed for; signature verification cannot be disabled, and a build without a configured key reports updates as unavailable.
@@ -187,7 +188,7 @@ cargo test  --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-`package.json` has no JS lint and no app test script; `test:scripts` covers only `scripts/`. The icon source is the 1024 px artwork `src-tauri/app-icon.png`; regenerate the platform set with `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`, then copy `src-tauri/icons/icon.png` over `src/assets/app-icon.png` (the sidebar brand mark and the browser favicon).
+`package.json` has no JS lint and no app test script; `test:scripts` covers only `scripts/`. The icon source is the 1024 px squircle artwork `src-tauri/app-icon.png`; regenerate the platform set with `pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons`, then copy `src-tauri/icons/icon.png` over `src/assets/app-icon.png` (the browser favicon).
 
 Signed release builds need `TAURI_SIGNING_PRIVATE_KEY`; see [docs/RELEASING.md](docs/RELEASING.md) for the keypair, the `plugins.updater.pubkey` field, GitHub secrets, and `scripts/make-updater-manifest.mjs`.
 

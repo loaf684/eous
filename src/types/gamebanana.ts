@@ -142,17 +142,20 @@ export interface CategoryMapping {
 /** One character's portrait from the Zenless Zone Zero Wiki, for the sidebar. */
 export interface CharacterIcon {
   character: string;
-  /** The wiki file the portrait came from. */
+  /** Where the image comes from: the Zenless Zone Zero Wiki file for a Zenless
+   *  character it resolved one for, GameBanana's own category image otherwise. */
   url: string;
   /** Downloaded copy served over the asset protocol, when the sync cached it. */
   path: string | null;
 }
 
-/** Snapshot of the persisted GameBanana -> roster mapping. */
+/** Snapshot of the persisted GameBanana -> roster mapping, for one game. */
 export interface CharacterMapStatus {
+  /** Importer id this mapping belongs to. */
+  game: string;
   version: number;
   categoryId: number;
-  /** `baseline` | `disk` | `network`. */
+  /** `baseline` (Zenless) | `disk` | `network` | `empty` (never synced). */
   source: string;
   /** Unix seconds of the last successful network sync; null for the baseline. */
   fetchedAt: number | null;
@@ -160,7 +163,7 @@ export interface CharacterMapStatus {
   endpoint: string;
   /** Character categories: every subcategory, minus the containers. */
   subcategories: number;
-  /** Subcategories whose category name the roster supplies. */
+  /** Subcategories whose category name the bundled Zenless roster supplies. */
   roster: number;
   /** Subcategories the roster does not name. They are ordinary categories
    *  under GameBanana's own name; this is diagnostic only. */
@@ -169,8 +172,11 @@ export interface CharacterMapStatus {
    *  characters themselves. */
   containers: number;
   autoNames: string[];
-  /** The wiki's portrait for every character it resolved one for, keyed by the
-   *  name it resolves to. Empty until a sync has carried icons. */
+  /** Every character category's name, in display order: what a character field
+   *  offers for this game. */
+  characters: string[];
+  /** The icon of every character category that has one, keyed by the name it
+   *  resolves to. Empty until a sync has carried icons. */
   icons: CharacterIcon[];
   /** How many character categories carry the Zenless Zone Zero Wiki's own
    *  portrait (the bundled roster icons come from the same wiki files). */

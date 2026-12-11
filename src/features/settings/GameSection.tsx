@@ -2,19 +2,18 @@ import { Loader2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/Badge";
 import { Panel } from "@/components/ui/Panel";
-import { cn } from "@/lib/cn";
 import { useSettingsStore } from "@/store/settings";
-import type { GameSummary } from "@/types/settings";
 
 /**
- * The game profile switcher. One XXMI Launcher install can host several
- * importers; each one has its own Mods folder, and every feature of the app
- * (Installed, Browse, Fixer, Preview) follows the active game.
+ * The active game profile, in detail.
+ *
+ * Switching lives in the sidebar's game switcher, which is in reach from every
+ * page; this panel is where the importer, the linked Mods folder and the
+ * GameBanana row the profile is keyed to are spelled out.
  */
 export function GameSection() {
   const view = useSettingsStore((state) => state.view);
   const switchingGame = useSettingsStore((state) => state.switchingGame);
-  const setActiveGame = useSettingsStore((state) => state.setActiveGame);
 
   if (!view) return null;
 
@@ -23,8 +22,8 @@ export function GameSection() {
   return (
     <Panel
       eyebrow="Game profile"
-      title={active ? active.game : "No game selected"}
-      description="Every game the app can manage. Switching points Installed, Browse, Fixer and Preview at that game's Mods folder; each game keeps its own link."
+      title={active ? `Managing ${active.game}` : "No game selected"}
+      description="Switch games from the switcher at the top of the sidebar. Every game keeps its own Mods folder link, so Installed, Browse, Fixer and Preview follow the active one."
       action={
         switchingGame ? (
           <Badge tone="cyan">
@@ -38,64 +37,26 @@ export function GameSection() {
         )
       }
     >
-      <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-        {view.games.map((game) => (
-          <GameTile
-            key={game.id}
-            game={game}
-            disabled={switchingGame}
-            onSelect={() => void setActiveGame(game.id)}
-          />
-        ))}
-      </ul>
+      <dl className="grid gap-y-1.5 text-[11px] sm:grid-cols-[6.5rem_1fr]">
+        <dt className="text-zinc-500">Importer</dt>
+        <dd className="font-mono text-zinc-300">{active?.importer ?? "—"}</dd>
+        <dt className="text-zinc-500">Mods folder</dt>
+        <dd
+          className="min-w-0 truncate font-mono text-zinc-300"
+          title={active?.modsDir ?? undefined}
+        >
+          {active?.modsDir ?? "Not linked yet"}
+        </dd>
+        <dt className="text-zinc-500">GameBanana</dt>
+        <dd className="font-mono text-zinc-300">
+          {active ? `game ${active.gameBananaId}` : "—"}
+        </dd>
+      </dl>
+
       <p className="mt-3 text-[11px] leading-relaxed text-zinc-500">
         Browse and search use each game&apos;s own GameBanana category tree, and
         character detection follows the game&apos;s roster.
       </p>
     </Panel>
-  );
-}
-
-function GameTile({
-  game,
-  disabled,
-  onSelect,
-}: {
-  game: GameSummary;
-  disabled: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={onSelect}
-        disabled={disabled || game.active}
-        className={cn(
-          "w-full rounded-lg border px-3 py-2.5 text-left transition",
-          game.active
-            ? "border-acid-400/60 bg-acid-400/10"
-            : "border-ink-700/70 bg-ink-950/40 hover:border-ink-600 hover:bg-ink-900",
-          disabled && "cursor-not-allowed opacity-60",
-        )}
-      >
-        <span className="flex items-center justify-between gap-2">
-          <span className="font-display text-[13px] font-semibold text-zinc-100">
-            {game.game}
-          </span>
-          <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-zinc-500">
-            {game.id}
-          </span>
-        </span>
-        <span className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-zinc-500">
-          <span className="truncate">{game.modsDir ?? "No Mods folder linked"}</span>
-          {game.modsDirState.valid ? (
-            <span className="shrink-0 text-zinc-400">
-              {game.modsDirState.modCount}
-            </span>
-          ) : null}
-        </span>
-      </button>
-    </li>
   );
 }

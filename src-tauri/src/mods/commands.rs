@@ -271,8 +271,9 @@ pub async fn open_external_url(url: String) -> AppResult<()> {
 #[tauri::command]
 pub async fn list_loadouts(state: State<'_, AppState>) -> AppResult<Vec<LoadoutSummary>> {
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
 
-    tauri::async_runtime::spawn_blocking(move || Ok(loadouts::list(&config_dir)))
+    tauri::async_runtime::spawn_blocking(move || Ok(loadouts::list(&config_dir, game_id)))
         .await
         .map_err(|error| AppError::Task(error.to_string()))?
 }
@@ -281,8 +282,9 @@ pub async fn list_loadouts(state: State<'_, AppState>) -> AppResult<Vec<LoadoutS
 pub async fn save_loadout(state: State<'_, AppState>, name: String) -> AppResult<LoadoutSummary> {
     let dir = mods_dir(&state)?;
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
 
-    tauri::async_runtime::spawn_blocking(move || loadouts::save(&config_dir, &dir, &name))
+    tauri::async_runtime::spawn_blocking(move || loadouts::save(&config_dir, game_id, &dir, &name))
         .await
         .map_err(|error| AppError::Task(error.to_string()))?
 }
@@ -290,8 +292,9 @@ pub async fn save_loadout(state: State<'_, AppState>, name: String) -> AppResult
 #[tauri::command]
 pub async fn delete_loadout(state: State<'_, AppState>, name: String) -> AppResult<()> {
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
 
-    tauri::async_runtime::spawn_blocking(move || loadouts::delete(&config_dir, &name))
+    tauri::async_runtime::spawn_blocking(move || loadouts::delete(&config_dir, game_id, &name))
         .await
         .map_err(|error| AppError::Task(error.to_string()))?
 }
@@ -304,9 +307,10 @@ pub async fn apply_loadout(
 ) -> AppResult<LoadoutApplyResult> {
     let dir = mods_dir(&state)?;
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
 
     tauri::async_runtime::spawn_blocking(move || {
-        let loadout = loadouts::get(&config_dir, &name)?;
+        let loadout = loadouts::get(&config_dir, game_id, &name)?;
         let current = loadouts::snapshot(&dir)?;
 
         let mut updates = Vec::new();

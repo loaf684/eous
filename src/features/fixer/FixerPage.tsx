@@ -86,7 +86,9 @@ function changeSummary(file: FixerFile): string {
 }
 
 export function FixerPage() {
-  const modsDir = useSettingsStore((state) => state.view?.settings.modsDir ?? "");
+  const view = useSettingsStore((state) => state.view);
+  const modsDir = view?.settings.modsDir ?? "";
+  const activeGame = view?.games.find((game) => game.active) ?? null;
   const ignored = useFixerStore((state) => state.ignored);
   const snapshots = useFixerStore((state) => state.snapshots);
   const fixerStateError = useFixerStore((state) => state.loadError);
@@ -107,12 +109,20 @@ export function FixerPage() {
   );
   const [undoing, setUndoing] = useState(false);
 
-  // The ignore list and the undo snapshots live in the config folder, so this
-  // is what makes both survive leaving the Fixer route and coming back.
+  // The fixer's hash database is Zenless Zone Zero's patch data - the one game
+  // hash data is published for. On another profile there is nothing an ini
+  // could be compared against, so the page says that instead of dressing the
+  // other game's database up as this game's fixer.
+  const covered = activeGame?.fixer === true;
+  const coveredGame = view?.games.find((game) => game.fixer)?.game ?? "Zenless Zone Zero";
+
+  // Nothing is read from the fixer on a game it has no data for: its state and
+  // database answer "unsupported" anyway, and neither belongs on this page.
   useEffect(() => {
+    if (!covered) return;
     void loadFixerState();
     void loadDatabase();
-  }, [loadFixerState, loadDatabase]);
+  }, [covered, loadFixerState, loadDatabase]);
 
   const rowLabel = (file: FixerFile) =>
     `${file.folder} · ${shortPath(file.iniPath, modsDir)}`;
@@ -327,6 +337,7 @@ export function FixerPage() {
   );
 
   const files = scan?.files ?? [];
+
   const totals = useMemo(() => {
     let hashes = 0;
     let sections = 0;
@@ -343,6 +354,37 @@ export function FixerPage() {
       unsupported: files.reduce((sum, file) => sum + file.unsupported.length, 0),
     };
   }, [files]);
+
+  // A game the fixer has no data for gets one plain answer instead of the
+  // other game's database, ignore list and undo history on a page that cannot
+  // act on them. Settings decide that, so the page waits for them.
+  if (!view || !activeGame) return null;
+  if (!covered) {
+    return (
+      <div className="mx-auto w-full max-w-[1100px] px-8 py-8">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="eyebrow">Maintenance // Mods</p>
+            <h1 className="mt-1.5 flex items-center gap-2 font-display text-[26px] font-semibold tracking-tight text-zinc-50">
+              <Wrench className="h-5 w-5 text-acid-400" aria-hidden />
+              Mod Fixer
+            </h1>
+          </div>
+        </header>
+
+        <Notice
+          className="mt-6"
+          tone="warning"
+          title={`No Mod Fixer for ${activeGame?.game ?? "this game"}`}
+          message={
+            `The fixer compares every ini in a Mods folder against the game's patch data, and only ${coveredGame} has that published - the hashes and the sections a patch changed. ` +
+            `Nothing here applies to ${activeGame?.game ?? "this game"} mods, so there is no scan, ignore list or undo for this profile. ` +
+            `Installed, Browse and Preview all work for this game; switch to ${coveredGame} with the switcher at the top of the sidebar to fix mods there.`
+          }
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto w-full max-w-[1100px] px-8 py-8">
@@ -363,7 +405,11 @@ export function FixerPage() {
             Nothing is written until you press fix.
           </p>
         </div>
-        <Button onClick={() => void runScan()} loading={scanning} disabled={!modsDir}>
+        <Button
+          onClick={() => void runScan()}
+          loading={scanning}
+          disabled={!modsDir}
+        >
           <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
           Scan mods folder
         </Button>

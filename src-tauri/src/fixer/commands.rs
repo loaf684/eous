@@ -26,12 +26,13 @@ use crate::settings::model::Settings;
 use crate::state::AppState;
 use crate::util::unix_now;
 
-/// The hash database and its INI rewrites were built for Zenless Zone Zero. For
-/// any other game every scan would find nothing and an apply would be a no-op
-/// dressed as a fix, so the fixer answers plainly instead.
+/// The hash database and its INI rewrites were built for Zenless Zone Zero, the
+/// one game a project publishes patch data for. For any other game every scan
+/// would find nothing and an apply would be a no-op dressed as a fix, so the
+/// fixer answers plainly instead (see [`crate::games::GameProfile::fixer`]).
 fn ensure_fixable_game() -> AppResult<()> {
     let game = crate::api::active_game();
-    if game.game_banana_id == crate::api::DEFAULT_GAME_ID {
+    if game.fixer {
         Ok(())
     } else {
         Err(AppError::FixerUnsupportedGame(game.game.to_string()))
@@ -47,8 +48,9 @@ pub async fn fixer_scan(
 ) -> AppResult<FixerScanResult> {
     ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
     blocking(move || {
-        let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir)));
+        let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir, game_id)));
         let database = Database::load_active(&config_dir);
         ops::scan(Path::new(&mods_dir), &ignored, &database)
     })
@@ -68,12 +70,14 @@ pub async fn fixer_apply(
 ) -> AppResult<FixerApplyResult> {
     ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
     blocking(move || {
-        let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir)));
+        let ignored = IgnoreSet::from_state(&store::load(&store::path_in(&config_dir, game_id)));
         let database = Database::load_active(&config_dir);
         ops::apply(
             Path::new(&mods_dir),
             &config_dir,
+            game_id,
             &ini_paths,
             snapshot,
             &ignored,
@@ -96,7 +100,8 @@ pub async fn fixer_undo(
     }
 
     let config_dir = state.paths.config_dir.clone();
-    blocking(move || ops::undo(Path::new(&mods_dir), &config_dir, &folder)).await
+    let game_id = crate::api::active_game().id;
+    blocking(move || ops::undo(Path::new(&mods_dir), &config_dir, game_id, &folder)).await
 }
 
 /// The ignore list and the mods an undo can still put back, for the Mod Fixer
@@ -106,10 +111,12 @@ pub async fn fixer_undo(
 pub async fn fixer_state(state: State<'_, AppState>) -> AppResult<FixerStateView> {
     ensure_fixable_game()?;
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
     blocking(move || {
         Ok(store::view(
             &config_dir,
-            &store::load(&store::path_in(&config_dir)),
+            game_id,
+            &store::load(&store::path_in(&config_dir, game_id)),
         ))
     })
     .await
@@ -139,8 +146,9 @@ pub async fn fixer_ignore(
     }
 
     let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
     blocking(move || {
-        let state_file = store::path_in(&config_dir);
+        let state_file = store::path_in(&config_dir, game_id);
         let mut persisted = store::load(&state_file);
         let entry = FixerIgnoredEntry {
             folder,
@@ -154,7 +162,7 @@ pub async fn fixer_ignore(
         store::save(&state_file, &persisted)?;
         log::info!("Fixer ignore list updated ({ignored})");
 
-        Ok(store::view(&config_dir, &persisted))
+        Ok(store::view(&config_dir, game_id, &persisted))
     })
     .await
 }

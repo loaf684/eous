@@ -2,21 +2,29 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::optimize::IndexFormat;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshPart {
     /// Component name derived from the buffer file name (e.g. `Component1`).
     pub name: String,
+    /// Vertices the triangles actually use, after [`super::optimize`] dropped
+    /// everything the buffer held but no draw range referenced.
     pub vertex_count: u32,
     pub triangle_count: u32,
-    /// base64 of little-endian f32 xyz triples.
+    /// base64 of a meshoptimizer-encoded stream of f32 xyz vertices.
     pub positions: String,
-    /// base64 of little-endian f32 xyz triples (computed, area-weighted).
+    /// base64 of a meshoptimizer-encoded stream of f32 xyz vertices (computed,
+    /// area-weighted).
     pub normals: String,
-    /// base64 of little-endian f32 uv pairs (zeros when the part has no UVs).
+    /// base64 of a meshoptimizer-encoded stream of f32 uv pairs; empty when the
+    /// part has no UVs.
     pub uvs: String,
-    /// base64 of little-endian u32 indices.
+    /// base64 of a meshoptimizer-encoded index stream, read with `index_format`.
     pub indices: String,
+    /// Which index codec encoded `indices`.
+    pub index_format: IndexFormat,
     /// Key into [`MeshPreview::textures`] for the matched DDS, when one decoded.
     /// Parts that bind one file share its entry instead of carrying a copy of
     /// the image each.

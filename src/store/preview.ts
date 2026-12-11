@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { whenMeshoptReady } from "@/features/preview/meshopt";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import type {
@@ -52,6 +53,11 @@ interface PreviewStore {
   toggleSync: PreviewToggleSync | null;
 
   load: (folderName: string) => Promise<void>;
+  /**
+   * Drop the mod on screen and its staged values. A profile switch leaves every
+   * mod behind, so nothing about the previous one may stay on screen.
+   */
+  clear: () => void;
   reload: () => Promise<void>;
   setToggle: (name: string, value: string) => Promise<void>;
   saveToggles: () => Promise<void>;
@@ -157,7 +163,13 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     });
 
     try {
-      const preview = await api.preview.load(folderName, toggleValues);
+      // The mesh arrives encoded: the decoder that reads it is fetched while
+      // the backend is still building the preview, so the first open pays for
+      // both at once and every later part decode is synchronous.
+      const [preview] = await Promise.all([
+        api.preview.load(folderName, toggleValues),
+        whenMeshoptReady(),
+      ]);
       if (ticket !== request || get().modFolder !== folderName) return;
       // A toggle change can add or drop parts: prune hidden names that the new
       // mesh no longer contains so a stale entry never hides a future part.
@@ -190,7 +202,6 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
   return {
     modFolder: null,
     preview: null,
-    blob: null,
     isLoading: false,
     error: null,
 
@@ -201,6 +212,24 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     savedValues: {},
     toggleSave: null,
     toggleSync: null,
+
+    clear: () => {
+      // A build already decoding must not land on the cleared store.
+      request++;
+      loadRequest++;
+
+      set({
+        modFolder: null,
+        preview: null,
+        isLoading: false,
+        error: null,
+        hiddenParts: [],
+        toggleValues: {},
+        savedValues: {},
+        toggleSave: null,
+        toggleSync: null,
+      });
+    },
 
     load: async (folderName) => {
       // A different mod starts from its own stored toggle values and the whole

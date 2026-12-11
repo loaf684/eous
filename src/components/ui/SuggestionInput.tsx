@@ -19,6 +19,12 @@ interface SuggestionInputProps {
 }
 
 /**
+ * How many suggestions the menu renders at once. Every list the app offers fits
+ * (the largest is a game's full character roster), and the menu scrolls.
+ */
+const SUGGESTION_LIMIT = 250;
+
+/**
  * A themed replacement for `<input list=…>`/`<datalist>`.
  *
  * The native datalist popup is drawn by Chromium and cannot be styled: in the
@@ -49,7 +55,10 @@ export function SuggestionInput({
     const pool = query
       ? suggestions.filter((item) => item.toLowerCase().includes(query))
       : suggestions;
-    return pool.slice(0, 40);
+    // The menu scrolls, so the whole list stays reachable; a per-game character
+    // list is over a hundred names, and a lower cut would hide most of them
+    // behind typing. The bound keeps a pathological list from rendering forever.
+    return pool.slice(0, SUGGESTION_LIMIT);
   }, [suggestions, value]);
 
   useEffect(() => {

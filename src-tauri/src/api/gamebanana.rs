@@ -7,11 +7,12 @@ use serde::Serialize;
 use crate::api::cache;
 use crate::api::client::{encode, get_json};
 use crate::api::model::{
-    to_detail, BrowsePage, BrowseParams, CategoryChip, ModDetail, ModSummary, NsfwLevel,
-    RawDetail, RawGameProfile, RawPage, RawRecord, UpdateCheckResult, UpdateInfo,
+    to_detail, BrowsePage, BrowseParams, CategoryChip, GameIcon, ModDetail, ModSummary, NsfwLevel,
+    RawDetail, RawGamePage, RawGameProfile, RawPage, RawRecord, UpdateCheckResult, UpdateInfo,
 };
 use crate::api::game_id;
 use crate::error::{AppError, AppResult};
+use crate::games;
 use crate::mods::{metadata, scanner};
 
 const BASE: &str = "https://gamebanana.com/apiv11";
@@ -28,6 +29,7 @@ const LOOKAHEAD_PAGES: u32 = 8;
 const BROWSE_TTL: Duration = Duration::from_secs(30 * 60);
 const DETAIL_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 const CATEGORY_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+const GAME_ICON_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const UPDATE_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// Cap on update checks per run so a large library cannot hammer the API.
@@ -195,8 +197,11 @@ pub async fn browse(cache_dir: &Path, params: &BrowseParams) -> AppResult<Browse
     let sort = Sort::parse(params.sort.as_deref());
     let nsfw = NsfwMode::parse(params.nsfw.as_deref());
 
+    // The game is part of the key: the same filters against another game's feed
+    // are a different page, and the cache dir is shared by every profile.
     let key = format!(
-        "browse|{cursor}|{}|{}|{}|{}|{}|{}",
+        "browse|game-{}|{cursor}|{}|{}|{}|{}|{}|{}",
+        game_id(),
         sort.key(),
         search.unwrap_or_default().to_lowercase(),
         params
@@ -501,6 +506,60 @@ pub async fn categories(cache_dir: &Path) -> AppResult<Vec<CategoryChip>> {
 
     cache::write(cache_dir, &key, &chips);
     Ok(chips)
+}
+
+/// The icon GameBanana shows for each game the app can manage, for the game
+/// switcher at the top of the sidebar.
+///
+/// apiv11 exposes a game's icon only on a submission payload (the `_aGame` row
+/// that `_csvModelInclusions=Game` includes), so this is one cheap request per
+/// game, cached per game. A game with no icon is cached as such; a *failed*
+/// request is not cached, so it is retried next launch. Either way the caller
+/// gets one entry per game: a missing icon is drawn as a letter tile rather than
+/// failing the switcher.
+pub async fn game_icons(cache_dir: &Path) -> Vec<GameIcon> {
+    let mut icons = Vec::with_capacity(games::all().len());
+
+    for profile in games::all() {
+        let key = format!("game-icon|{}", profile.id);
+        let icon_url = match cache::read::<Option<String>>(cache_dir, &key, GAME_ICON_TTL) {
+            Some(cached) => cached,
+            None => match fetch_game_icon(profile.game_banana_id).await {
+                Ok(icon) => {
+                    cache::write(cache_dir, &key, &icon);
+                    icon
+                }
+                Err(error) => {
+                    log::warn!("No GameBanana icon for {}: {error}", profile.id);
+                    None
+                }
+            },
+        };
+
+        icons.push(GameIcon {
+            id: profile.id.to_string(),
+            game: profile.game.to_string(),
+            icon_url,
+        });
+    }
+
+    icons
+}
+
+async fn fetch_game_icon(game_banana_id: u64) -> AppResult<Option<String>> {
+    let url = format!(
+        "{BASE}/Mod/Index?_nPerpage=1&_csvModelInclusions=Game&_aFilters%5BGeneric_Game%5D={game_banana_id}"
+    );
+
+    let page: RawGamePage = get_json(&url).await?;
+
+    Ok(page
+        .records
+        .into_iter()
+        .next()
+        .and_then(|record| record.game)
+        .and_then(|game| game.icon_url)
+        .filter(|url| url.starts_with("https://")))
 }
 
 // ---------------------------------------------------------------------------
@@ -819,5 +878,48 @@ mod tests {
             Some(2),
             Some("3.0")
         ));
+    }
+}
+
+/// Per-game browse caching. Manual: the assertions are about what GameBanana
+/// returns for two different games, so this needs the live API.
+#[cfg(test)]
+mod browse_cache_tests {
+    use super::*;
+
+    fn ids(page: &BrowsePage) -> Vec<u64> {
+        page.items.iter().map(|item| item.id).collect()
+    }
+
+    /// Switching profiles must not serve the previous game's cached page.
+    #[test]
+    #[ignore = "manual: hits the live GameBanana API"]
+    fn browse_cache_is_per_game() {
+        let dir = std::env::temp_dir().join(format!("eous-browse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let params = BrowseParams::default();
+
+        crate::api::set_active_game("ZZMI");
+        let zzz = tauri::async_runtime::block_on(browse(&dir, &params)).expect("zzz browse");
+
+        crate::api::set_active_game("GIMI");
+        let gi = tauri::async_runtime::block_on(browse(&dir, &params)).expect("gimi browse");
+        let again = tauri::async_runtime::block_on(browse(&dir, &params)).expect("gimi again");
+
+        // A repeat request for the same game is still served from the cache.
+        assert!(again.cached, "a repeat request should still hit the cache");
+
+        crate::api::set_active_game("ZZMI");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (zzz_ids, gi_ids) = (ids(&zzz), ids(&gi));
+        assert!(
+            !zzz_ids.is_empty() && !gi_ids.is_empty(),
+            "the live API returned nothing"
+        );
+        assert_ne!(
+            zzz_ids, gi_ids,
+            "the second game was served the first game's cached page"
+        );
     }
 }

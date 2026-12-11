@@ -14,6 +14,8 @@ interface LoadoutsStore {
   busyName: string | null;
   error: string | null;
 
+  /** Forget the previous game's loadouts; the backend keeps one file per game. */
+  reset: () => void;
   load: () => Promise<void>;
   save: (name: string) => Promise<boolean>;
   remove: (name: string) => Promise<void>;
@@ -37,6 +39,9 @@ export const useLoadoutsStore = create<LoadoutsStore>((set, get) => ({
   isSaving: false,
   busyName: null,
   error: null,
+
+  reset: () =>
+    set({ loadouts: [], isLoading: false, isSaving: false, busyName: null, error: null }),
 
   load: async () => {
     if (get().isLoading) return;

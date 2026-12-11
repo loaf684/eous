@@ -4,10 +4,11 @@
 //! second it was written (`DISABLED_BACKUP_<time>_<name>.txt`), so a mod fixed
 //! after each game update leaves a pile of copies nobody can tell apart. Eous
 //! instead keeps **at most one snapshot per mod**: `fixer_apply` captures the
-//! bytes a run is about to overwrite into `<config>/fixer-undo/<mod>/`, and a
-//! later run on the same mod **replaces** that folder, so undo always returns
-//! the mod to how it was right before the most recent fix, and the storage
-//! never grows with the number of runs.
+//! bytes a run is about to overwrite into `<config>/fixer-undo/<ID>/<mod>/`,
+//! and a later run on the same mod **replaces** that folder, so undo always
+//! returns the mod to how it was right before the most recent fix, and the
+//! storage never grows with the number of runs. The `<ID>` importer folder
+//! keeps two games that both contain a mod of the same name apart.
 //!
 //! A snapshot folder is self-describing (`manifest.json` plus one `.bin` per
 //! file) and is written as a whole:
@@ -89,9 +90,70 @@ fn snapshot_version() -> u32 {
     SNAPSHOT_VERSION
 }
 
-/// `<config dir>/fixer-undo`.
-pub fn dir_in(config_dir: &Path) -> PathBuf {
-    config_dir.join(UNDO_DIR)
+/// `<config dir>/fixer-undo/<ID>`: one importer's snapshots. Keeping them in a
+/// per-importer subfolder means two games that both contain a mod folder with
+/// the same name never share or overwrite each other's undo snapshot.
+pub fn dir_in(config_dir: &Path, game_id: &str) -> PathBuf {
+    config_dir.join(UNDO_DIR).join(game_id)
+}
+
+/// Hand the pre-1.0.7 flat snapshots directly under `fixer-undo` to the default
+/// game, once. Another game never adopts them. Moving each snapshot folder
+/// under `<ID>/` means the flat entries are gone and cannot be adopted twice.
+fn adopt_legacy(config_dir: &Path, game_id: &str) {
+    if !game_id.eq_ignore_ascii_case(crate::games::DEFAULT_GAME) {
+        return;
+    }
+
+    let target = dir_in(config_dir, game_id);
+    if target.exists() {
+        return;
+    }
+
+    let root = config_dir.join(UNDO_DIR);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return;
+    };
+
+    let legacy: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .map(|entry| entry.path())
+        .filter(|dir| {
+            !dir.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        })
+        // Only real snapshot folders; a stray folder is not adopted.
+        .filter(|dir| read_manifest(dir).is_some())
+        .collect();
+
+    if legacy.is_empty() {
+        return;
+    }
+
+    if let Err(error) = fs::create_dir_all(&target) {
+        log::warn!(
+            "Could not create the undo folder {} for {game_id}: {error}",
+            target.display()
+        );
+        return;
+    }
+
+    let mut adopted = 0usize;
+    for dir in legacy {
+        let name = dir.file_name().unwrap_or_default().to_owned();
+        match fs::rename(&dir, target.join(name)) {
+            Ok(()) => adopted += 1,
+            Err(error) => log::warn!(
+                "Could not adopt the undo snapshot {} for {game_id}: {error}",
+                dir.display()
+            ),
+        }
+    }
+
+    if adopted > 0 {
+        log::info!("Adopted {adopted} shared undo snapshot(s) for {game_id}");
+    }
 }
 
 /// Windows paths: case and separators do not tell two mods apart.
@@ -132,8 +194,8 @@ fn key(folder: &str) -> String {
     format!("{readable}-{:016x}", fingerprint(&normalize(folder)))
 }
 
-fn snapshot_dir(config_dir: &Path, folder: &str) -> PathBuf {
-    dir_in(config_dir).join(key(folder))
+fn snapshot_dir(config_dir: &Path, game_id: &str, folder: &str) -> PathBuf {
+    dir_in(config_dir, game_id).join(key(folder))
 }
 
 fn read_manifest(dir: &Path) -> Option<SnapshotManifest> {
@@ -152,8 +214,9 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub fn begin(config_dir: &Path, folder: &str, captured_at: u64) -> AppResult<Self> {
-        let parent = dir_in(config_dir);
+    pub fn begin(config_dir: &Path, game_id: &str, folder: &str, captured_at: u64) -> AppResult<Self> {
+        adopt_legacy(config_dir, game_id);
+        let parent = dir_in(config_dir, game_id);
         fs::create_dir_all(&parent)?;
 
         let tmp = parent.join(format!(
@@ -167,7 +230,7 @@ impl Writer {
 
         Ok(Self {
             tmp,
-            final_dir: snapshot_dir(config_dir, folder),
+            final_dir: snapshot_dir(config_dir, game_id, folder),
             manifest: SnapshotManifest {
                 version: SNAPSHOT_VERSION,
                 folder: folder.to_string(),
@@ -245,8 +308,9 @@ impl Drop for Writer {
 }
 
 /// The snapshot stored for one mod, if there is one.
-pub fn load(config_dir: &Path, folder: &str) -> Option<Snapshot> {
-    let dir = snapshot_dir(config_dir, folder);
+pub fn load(config_dir: &Path, game_id: &str, folder: &str) -> Option<Snapshot> {
+    adopt_legacy(config_dir, game_id);
+    let dir = snapshot_dir(config_dir, game_id, folder);
     let manifest = read_manifest(&dir)?;
     Some(Snapshot { manifest, dir })
 }
@@ -254,9 +318,11 @@ pub fn load(config_dir: &Path, folder: &str) -> Option<Snapshot> {
 /// Every snapshot on disk, newest first. Folders without a readable manifest
 /// (a leftover temp folder, a hand-broken snapshot) are ignored rather than
 /// reported as restorable.
-pub fn list(config_dir: &Path) -> Vec<Snapshot> {
+pub fn list(config_dir: &Path, game_id: &str) -> Vec<Snapshot> {
+    adopt_legacy(config_dir, game_id);
+
     let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir(dir_in(config_dir)) else {
+    let Ok(entries) = fs::read_dir(dir_in(config_dir, game_id)) else {
         return found;
     };
 
@@ -280,8 +346,9 @@ pub fn list(config_dir: &Path) -> Vec<Snapshot> {
 }
 
 /// Drop one mod's snapshot. Removing what is not there is not an error.
-pub fn discard(config_dir: &Path, folder: &str) -> AppResult<()> {
-    match fs::remove_dir_all(snapshot_dir(config_dir, folder)) {
+pub fn discard(config_dir: &Path, game_id: &str, folder: &str) -> AppResult<()> {
+    adopt_legacy(config_dir, game_id);
+    match fs::remove_dir_all(snapshot_dir(config_dir, game_id, folder)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -291,8 +358,8 @@ pub fn discard(config_dir: &Path, folder: &str) -> AppResult<()> {
 /// Keep only `kept` in one mod's snapshot, so a partial undo can be retried
 /// without restoring (or claiming) the files that already came back. The stored
 /// file names are unchanged, so the remaining entries stay valid.
-pub fn retain(config_dir: &Path, folder: &str, kept: &[SnapshotFile]) -> AppResult<()> {
-    let Some(mut snapshot) = load(config_dir, folder) else {
+pub fn retain(config_dir: &Path, game_id: &str, folder: &str, kept: &[SnapshotFile]) -> AppResult<()> {
+    let Some(mut snapshot) = load(config_dir, game_id, folder) else {
         return Ok(());
     };
 
@@ -306,6 +373,9 @@ pub fn retain(config_dir: &Path, folder: &str, kept: &[SnapshotFile]) -> AppResu
 mod tests {
     use super::*;
 
+    /// The default importer, which is the one a legacy folder is adopted for.
+    const GAME: &str = crate::games::DEFAULT_GAME;
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "zzmm-fixer-undo-{name}-{}-{:?}",
@@ -318,7 +388,7 @@ mod tests {
     }
 
     fn capture(config_dir: &Path, folder: &str, when: u64, files: &[(&str, &[u8])]) {
-        let mut writer = Writer::begin(config_dir, folder, when).expect("begin");
+        let mut writer = Writer::begin(config_dir, GAME, folder, when).expect("begin");
         for (ini_path, bytes) in files {
             writer.add(ini_path, bytes).expect("add");
         }
@@ -330,16 +400,16 @@ mod tests {
         let dir = scratch("bounded");
 
         capture(&dir, "S11Mod", 100, &[("C:\\Mods\\S11Mod\\S11.ini", b"one\n")]);
-        let first = load(&dir, "S11Mod").expect("first snapshot");
+        let first = load(&dir, GAME, "S11Mod").expect("first snapshot");
         assert_eq!(first.manifest.captured_at, 100);
         assert_eq!(fs::read(first.stored_path(&first.manifest.files[0])).expect("read"), b"one\n");
 
         // The second run touched a different file of the same mod; the snapshot
         // becomes *that* run's pre-fix state and the earlier copy is gone.
         capture(&dir, "S11Mod", 200, &[("C:\\Mods\\S11Mod\\Other.ini", b"two\n")]);
-        assert_eq!(list(&dir).len(), 1, "one snapshot per mod, however often it is fixed");
+        assert_eq!(list(&dir, GAME).len(), 1, "one snapshot per mod, however often it is fixed");
 
-        let second = load(&dir, "S11Mod").expect("second snapshot");
+        let second = load(&dir, GAME, "S11Mod").expect("second snapshot");
         assert_eq!(second.manifest.captured_at, 200);
         assert_eq!(second.manifest.files.len(), 1);
         assert_eq!(second.manifest.files[0].ini_path, "C:\\Mods\\S11Mod\\Other.ini");
@@ -361,7 +431,7 @@ mod tests {
             ],
         );
 
-        let snapshot = load(&dir, "Ellen Mod").expect("snapshot");
+        let snapshot = load(&dir, GAME, "Ellen Mod").expect("snapshot");
         assert_eq!(snapshot.manifest.files.len(), 2);
         assert_ne!(snapshot.manifest.files[0].stored, snapshot.manifest.files[1].stored);
         assert_eq!(fs::read(snapshot.stored_path(&snapshot.manifest.files[0])).expect("read"), b"body\n");
@@ -383,8 +453,8 @@ mod tests {
         assert!(!weird.ends_with('.'));
 
         let dir = scratch("keys");
-        assert_eq!(snapshot_dir(&dir, "S11Mod").parent(), Some(dir_in(&dir).as_path()));
-        assert_eq!(snapshot_dir(&dir, "s11mod"), snapshot_dir(&dir, "S11Mod"));
+        assert_eq!(snapshot_dir(&dir, GAME, "S11Mod").parent(), Some(dir_in(&dir, GAME).as_path()));
+        assert_eq!(snapshot_dir(&dir, GAME, "s11mod"), snapshot_dir(&dir, GAME, "S11Mod"));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -393,18 +463,18 @@ mod tests {
         let dir = scratch("broken");
         capture(&dir, "Good", 1, &[("C:\\Mods\\Good\\g.ini", b"ok\n")]);
 
-        let broken = dir_in(&dir).join("broken-0000");
+        let broken = dir_in(&dir, GAME).join("broken-0000");
         fs::create_dir_all(&broken).expect("dir");
         fs::write(broken.join(MANIFEST), "{ not json").expect("manifest");
 
-        let found = list(&dir);
+        let found = list(&dir, GAME);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].manifest.folder, "Good");
-        assert!(load(&dir, "Missing").is_none());
+        assert!(load(&dir, GAME, "Missing").is_none());
 
-        discard(&dir, "Good").expect("discard");
-        assert!(list(&dir).is_empty());
-        discard(&dir, "Good").expect("discarding twice is fine");
+        discard(&dir, GAME, "Good").expect("discard");
+        assert!(list(&dir, GAME).is_empty());
+        discard(&dir, GAME, "Good").expect("discarding twice is fine");
 
         fs::remove_dir_all(&dir).ok();
     }
@@ -419,11 +489,11 @@ mod tests {
             &[("C:\\Mods\\Mod\\a.ini", b"a\n"), ("C:\\Mods\\Mod\\b.ini", b"b\n")],
         );
 
-        let snapshot = load(&dir, "Mod").expect("snapshot");
+        let snapshot = load(&dir, GAME, "Mod").expect("snapshot");
         let remaining = vec![snapshot.manifest.files[1].clone()];
-        retain(&dir, "Mod", &remaining).expect("retain");
+        retain(&dir, GAME, "Mod", &remaining).expect("retain");
 
-        let kept = load(&dir, "Mod").expect("snapshot");
+        let kept = load(&dir, GAME, "Mod").expect("snapshot");
         assert_eq!(kept.manifest.files, remaining);
         assert_eq!(kept.manifest.captured_at, 5, "the capture stays honest");
         assert_eq!(fs::read(kept.stored_path(&kept.manifest.files[0])).expect("read"), b"b\n");
@@ -436,14 +506,14 @@ mod tests {
         let dir = scratch("abandon");
         capture(&dir, "Mod", 1, &[("C:\\Mods\\Mod\\a.ini", b"old\n")]);
 
-        let mut writer = Writer::begin(&dir, "Mod", 2).expect("begin");
+        let mut writer = Writer::begin(&dir, GAME, "Mod", 2).expect("begin");
         writer.add("C:\\Mods\\Mod\\a.ini", b"new\n").expect("add");
         drop(writer);
 
         // The earlier snapshot is untouched and no temp folder survives.
-        let snapshot = load(&dir, "Mod").expect("snapshot");
+        let snapshot = load(&dir, GAME, "Mod").expect("snapshot");
         assert_eq!(snapshot.manifest.captured_at, 1);
-        let entries: Vec<_> = fs::read_dir(dir_in(&dir))
+        let entries: Vec<_> = fs::read_dir(dir_in(&dir, GAME))
             .expect("dir")
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().to_string())
@@ -463,10 +533,10 @@ mod tests {
         let dir = scratch("swap-failure");
         capture(&dir, "Mod", 1, &[("C:\\Mods\\Mod\\a.ini", b"old\n")]);
 
-        let mut writer = Writer::begin(&dir, "Mod", 2).expect("begin");
+        let mut writer = Writer::begin(&dir, GAME, "Mod", 2).expect("begin");
         writer.add("C:\\Mods\\Mod\\a.ini", b"new\n").expect("add");
 
-        let tmp = fs::read_dir(dir_in(&dir))
+        let tmp = fs::read_dir(dir_in(&dir, GAME))
             .expect("undo dir")
             .flatten()
             .map(|entry| entry.path())
@@ -482,7 +552,7 @@ mod tests {
 
         // Without the rollback the previous snapshot was deleted before the
         // failing rename, leaving the mod with nothing to undo to.
-        let snapshot = load(&dir, "Mod").expect("the previous snapshot survives");
+        let snapshot = load(&dir, GAME, "Mod").expect("the previous snapshot survives");
         assert_eq!(snapshot.manifest.captured_at, 1);
         assert_eq!(
             fs::read(snapshot.stored_path(&snapshot.manifest.files[0])).expect("read"),
@@ -490,6 +560,80 @@ mod tests {
         );
 
         drop(held);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn games_keep_separate_snapshots_for_a_mod_of_the_same_name() {
+        let dir = scratch("per-game");
+
+        let mut zzmi = Writer::begin(&dir, "ZZMI", "S11Mod", 100).expect("zzmi begin");
+        zzmi.add("C:\\Mods\\S11Mod\\S11.ini", b"zzz\n").expect("add");
+        zzmi.commit().expect("commit");
+
+        let mut gimi = Writer::begin(&dir, "GIMI", "S11Mod", 200).expect("gimi begin");
+        gimi.add("C:\\Mods\\S11Mod\\S11.ini", b"genshin\n").expect("add");
+        gimi.commit().expect("commit");
+
+        assert_ne!(dir_in(&dir, "ZZMI"), dir_in(&dir, "GIMI"));
+
+        let zzmi_snapshot = load(&dir, "ZZMI", "S11Mod").expect("zzmi snapshot");
+        let gimi_snapshot = load(&dir, "GIMI", "S11Mod").expect("gimi snapshot");
+        assert_eq!(
+            fs::read(zzmi_snapshot.stored_path(&zzmi_snapshot.manifest.files[0])).expect("read"),
+            b"zzz\n"
+        );
+        assert_eq!(
+            fs::read(gimi_snapshot.stored_path(&gimi_snapshot.manifest.files[0])).expect("read"),
+            b"genshin\n"
+        );
+
+        // Dropping one game's snapshot leaves the other game's intact.
+        discard(&dir, "ZZMI", "S11Mod").expect("discard");
+        assert!(load(&dir, "ZZMI", "S11Mod").is_none());
+        assert!(load(&dir, "GIMI", "S11Mod").is_some());
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_legacy_flat_snapshots_are_adopted_once_by_the_default_game() {
+        let dir = scratch("legacy-undo");
+        let legacy_dir = dir.join(UNDO_DIR).join(key("LegacyMod"));
+        fs::create_dir_all(&legacy_dir).expect("legacy dir");
+        fs::write(legacy_dir.join("000.bin"), b"orig\n").expect("bytes");
+        let manifest = SnapshotManifest {
+            version: SNAPSHOT_VERSION,
+            folder: "LegacyMod".to_string(),
+            captured_at: 42,
+            files: vec![SnapshotFile {
+                ini_path: "C:\\Mods\\LegacyMod\\a.ini".to_string(),
+                stored: "000.bin".to_string(),
+            }],
+        };
+        fs::write(
+            legacy_dir.join(MANIFEST),
+            serde_json::to_vec(&manifest).expect("manifest json"),
+        )
+        .expect("manifest");
+
+        // Another game never sees or adopts the flat snapshot.
+        assert!(list(&dir, "GIMI").is_empty());
+        assert!(
+            dir.join(UNDO_DIR).join(key("LegacyMod")).exists(),
+            "the flat snapshot is left for the default game"
+        );
+
+        // The default game adopts it exactly once.
+        let adopted = load(&dir, GAME, "LegacyMod").expect("adopted");
+        assert_eq!(adopted.manifest.captured_at, 42);
+        assert!(
+            !dir.join(UNDO_DIR).join(key("LegacyMod")).exists(),
+            "the flat entry is moved under the importer folder"
+        );
+        assert!(load(&dir, GAME, "LegacyMod").is_some(), "adopted once, never twice");
+        assert_eq!(list(&dir, GAME).len(), 1);
+
         fs::remove_dir_all(&dir).ok();
     }
 }

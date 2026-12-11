@@ -1,6 +1,6 @@
 [package]
 name = "zzmm"
-version = "1.0.6"
+version = "1.0.7"
 description = "Eous - a mod manager for every game the XXMI Launcher supports"
 authors = ["Eous contributors"]
 edition = "2021"
@@ -45,9 +45,14 @@ reqwest = { version = "0.12", features = ["json", "gzip"] }
 tokio = { version = "1", features = ["time", "sync"] }
 
 # 3D preview: pure-Rust BCn/DDS decoding, PNG encoding for texture previews and
-# base64 for shipping binary vertex buffers over the JSON IPC bridge.
+# base64 for shipping the encoded mesh streams over the JSON IPC bridge.
 texture2ddecoder = "0.1.2"
 base64 = "0.22"
+# meshoptimizer: drops unused and duplicate vertices, orders what survives for
+# the GPU, and encodes the streams the viewer decodes with three's Wasm build of
+# the same library. The vendored C++ builds with the MSVC toolchain the rest of
+# the tree already needs.
+meshopt = "0.7.0"
 
 # Mod fixer: gb2312 (GBK) decoding for the Chinese mod INIs ZZZ-Mod-Fixer falls
 # back to. Already in the tree through reqwest; used directly for the fixer's

@@ -28,6 +28,7 @@ Star Rail, Wuthering Waves, Arknights: Endfield and Honkai Impact 3rd.
 | Routing    | React Router 7 (`HashRouter`, safe under the Tauri protocol)           |
 | Icons      | lucide-react                                                           |
 | 3D         | three.js + @react-three/fiber + @react-three/drei                       |
+| Mesh codec | meshoptimizer (`meshopt` crate; the viewer decodes with the Wasm build three bundles) |
 | Logging    | `tauri-plugin-log` (rotating file + console)                           |
 | Dialog     | `tauri-plugin-dialog` (native folder picker, called from Rust)         |
 | Thumbnails | Tauri asset protocol, scope granted at runtime                         |
@@ -112,7 +113,7 @@ and never touches `%APPDATA%\app.zzmm.desktop` or the user's Mods folder.
 6. Install the NSIS artifact over an existing install and run through: link a
    Mods folder, install an archive, install from GameBanana, edit a hotkey,
    preview a model, close and reopen the window, check Settings → Updates.
-7. Check the log at `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log` for `ERROR`
+7. Check the log at `%LOCALAPPDATA%\app.zzmm.desktop\logs\eous.log` for `ERROR`
    or `WARN` lines produced during that pass.
 
 See [RELEASING.md](RELEASING.md) for the keypair, public-key config field,
@@ -139,13 +140,13 @@ Both paths are shown in **Settings → Storage & logs**.
 | Data     | Location                                                   |
 | -------- | ---------------------------------------------------------- |
 | Settings | `%APPDATA%\app.zzmm.desktop\settings.json`                  |
-| Loadouts | `%APPDATA%\app.zzmm.desktop\loadouts.json`                  |
-| Fixer ignore list | `%APPDATA%\app.zzmm.desktop\fixer.json`                    |
+| Loadouts | `%APPDATA%\app.zzmm.desktop\loadouts-<ID>.json`, one per importer |
+| Fixer ignore list | `%APPDATA%\app.zzmm.desktop\fixer-<ID>.json`, one per importer |
 | Fixer database state | `%APPDATA%\app.zzmm.desktop\fixer-db-state.json`      |
 | Installed fixer database | `%APPDATA%\app.zzmm.desktop\fixer-db.json` (old copy: `fixer-db.backup.json`) |
-| Fixer undo snapshots | `%APPDATA%\app.zzmm.desktop\fixer-undo\<mod>\`        |
+| Fixer undo snapshots | `%APPDATA%\app.zzmm.desktop\fixer-undo\<ID>\<mod>\`   |
 | State backups | `%APPDATA%\app.zzmm.desktop\backups\mod-state-*.json`  |
-| Logs     | `%LOCALAPPDATA%\app.zzmm.desktop\logs\zzmm.log`             |
+| Logs     | `%LOCALAPPDATA%\app.zzmm.desktop\logs\eous.log`           |
 | API cache| `%APPDATA%\app.zzmm.desktop\cache\gamebanana\*.json`        |
 | Downloads| `%APPDATA%\app.zzmm.desktop\downloads\` (deleted after install) |
 | Window geometry | `%APPDATA%\app.zzmm.desktop\.window-state.json`      |
@@ -226,14 +227,36 @@ GameBanana game row that browse, search and the category sync are keyed to:
 - Detection (`settings/detect.rs`) probes `XXMI Launcher/<importer>/Mods` for
   every profile, plus standalone loader locations, and labels each hit with the
   game it belongs to.
-- Character grouping is per game. Zenless keeps its bundled roster and wiki
-  portraits; every other game finds that game's own "character" root category in
-  its GameBanana tree and registers those subcategories, so its sidebar groups
-  carry GameBanana's icons. A game whose tree names no character category gets
-  an empty roster rather than guessed groups.
-- The Mod Fixer is Zenless-only: `fixer/commands.rs` answers
-  `fixer_unsupported_game` for every other game, because the hash database and
-  its INI rewrites are ZZZ data.
+- Character grouping is per game, and so is the vocabulary it groups under.
+  Zenless keeps its bundled roster and wiki portraits; every other game resolves
+  the category row named in `GameProfile::character_path` (`Skins/Characters`,
+  `Skins/Operators`, a flat `Skins`) and registers exactly those subcategories,
+  each with GameBanana's own icon. A row the live tree does not have is a
+  reported failure — no guessing — so a sidebar can be empty but never wrong, and
+  no ZZZ agent name is offered or matched while another profile is active.
+- The switcher sits at the top of the sidebar, so the profile is reachable from
+  every page: the button shows the active game's own icon and its importer id,
+  and the list switches games. `get_game_icons` resolves one icon per game from
+  GameBanana — apiv11 exposes a game's icon only on a submission payload, so it
+  is one `Mod/Index?...&_csvModelInclusions=Game` request per game, cached per
+  game for twelve hours. A game with no icon, or an offline launch, is drawn as a
+  tile with the game's own initials, and the command always resolves, so the
+  switcher can never fail to render. Settings keeps the active profile's
+  importer, Mods folder and GameBanana row without a second copy of the control.
+- Every piece of per-game state is a per-importer file, so a switch swaps all of
+  it at once: loadouts in `loadouts-<ID>.json`, the fixer's ignore list in
+  `fixer-<ID>.json` and its snapshots under `fixer-undo/<ID>/`, the character
+  mapping in `character-map-<gameBananaId>.json` (`character-map.json` for
+  Zenless, the pre-profile name). Upgrading from the shared layout adopts
+  the old `loadouts.json`, `fixer.json` and flat `fixer-undo/*` for the default
+  game (`ZZMI`) exactly once. The UI follows: switching profiles drops the
+  previous game's client state (`src/lib/gameScope.ts`) and remounts the page.
+- The Mod Fixer has data for one game: `GameProfile::fixer` is true for Zenless
+  Zone Zero only, because the bundled hash database and its INI rewrites are
+  ZZZ patch data. `fixer/commands.rs` refuses every other profile with
+  `fixer_unsupported_game`, and the Fixer page renders a single "no Mod Fixer for
+  this game" notice instead of the database panel, ignore list and undo history.
+  The launch-time feed check skips profiles without data for the same reason.
 
 ### Settings
 
@@ -349,8 +372,9 @@ GameBanana game row that browse, search and the category sync are keyed to:
   `desktop.ini` never produce a warning.
 - The old dedicated Hotkeys and Preview pages are gone; `/hotkeys` and
   `/preview` redirect to `/installed`, and the sidebar lists Installed, Browse,
-  Fixer and Settings. The sidebar draws the shipped app icon as its brand mark
-  and puts search, status and the character list at the top-left.
+  Fixer and Settings. The sidebar opens with the game switcher — the active
+  game's own icon, its name and its importer id — and puts search, status and
+  the character list at the top-left under it.
 
 ### Installing archives
 
@@ -445,16 +469,34 @@ GameBanana game row that browse, search and the category sync are keyed to:
 
 #### Character categories
 
-- The Character Skins subcategory tree
-  (`apiv11 ModCategory/30305/SubCategories`) is synced onto the roster once a
-  day, or on demand from *Settings → Character categories*, and persisted to
-  `character-map.json` beside the other settings. The bundled
-  `assets/character-map.baseline.json` is the offline fallback and carries the
-  same entries.
+- Every game has its own character vocabulary, and the category that holds it is
+  named differently in each GameBanana tree: Zenless files them under
+  *Character Skins* (`ModCategory/30305/SubCategories`, pinned by id because the
+  bundled roster was built from it), Genshin, Star Rail and HI3 under
+  `Skins/Characters`, Wuthering Waves flat under `Skins`, Endfield under
+  `Skins/Operators`. `GameProfile::character_path` holds that chain and the sync
+  walks it against the live root categories; a row that does not exist is a
+  reported failure, not a guess, because filing weapons or UI under characters is
+  worse than an empty list.
+- The mapping is synced once a day, or on demand from *Settings → Character
+  categories*, and persisted per game as `character-map-{gameBananaId}.json` —
+  `character-map.json` for Zenless, the pre-profile file name, so an installed
+  copy is adopted rather than rebuilt. The bundled
+  `assets/character-map.baseline.json` is Zenless's offline fallback and carries
+  the same entries; another game starts empty and fills its list on the first
+  sync.
+- Switching profiles loads that game's file, so Installed grouping, the Browse
+  character filter, the picker in the mod detail panel and the post-install
+  dialog all offer the active game's own names — never another game's. The
+  bundled roster describes Zenless only: while another profile is active no ZZZ
+  agent name is offered, matched or grouped.
 - A subcategory the roster does not name is **auto-registered**: its display name
   is GameBanana's own, it groups and sorts like every other category, and there
   is no manual mapping step and no "unmapped" state anywhere in the UI. Two
-  GameBanana names that differ only by case or punctuation are one entry.
+  GameBanana names that differ only by case or punctuation are one entry. For a
+  game other than Zenless every category is GameBanana's own; that is the whole
+  vocabulary, and the settings panel says so instead of counting misses against a
+  roster that does not describe the game.
 - A subcategory that holds only further subcategories is a **container**
   (GameBanana's `Sunbringer` holds Eldreda, Lindverne and Dracaene). Its
   children are the characters; the container names nobody, is registered
@@ -462,7 +504,10 @@ GameBanana game row that browse, search and the category sync are keyed to:
   own. A mod whose names only mention the group is left unnamed and offered by
   the post-install dialog rather than being filed under it — and a mod whose
   names mention a child (`Eldreda Sunbringer Black Dress`) resolves to that
-  child even though both names are on the category path.
+  child even though both names are on the category path. The container probe runs
+  for Zenless only: a game whose character row was already resolved by name has
+  nothing to look for, and probing there would ask a dozen unnamed categories for
+  children that never come.
 - When a later roster (or a GameBanana rename) names one of these, the next sync
   re-evaluates every subcategory against the current roster and converges it onto
   the roster name. The category string a mod is filed under is unchanged, and the
@@ -472,21 +517,26 @@ GameBanana game row that browse, search and the category sync are keyed to:
 - A failed or offline sync keeps the last good map — auto entries included,
   because they live in the same cached file — and any unknown subcategory not in
   the map still resolves to its GameBanana name rather than `Uncategorized`.
-- Every sync also resolves each character's portrait from the Zenless Zone Zero
-  Wiki (`static.wikia.nocookie.net`): the `Agent <Name> Circle Icon.png` files
-  the bundled roster icons were generated from, queried 50 titles at a time
-  through the MediaWiki API. The wiki's CDN refuses browser requests (403 for a
-  real user agent, 404 for any referer) and answers the scaled variant with 503
-  for some characters, so the sync downloads the original file itself into
+- Every category carries GameBanana's own image (`_sIconUrl`), and that is the
+  character's icon in every game. On Zenless a portrait from the Zenless Zone
+  Zero Wiki overrides it: the `Agent <Name> Circle Icon.png` files the bundled
+  roster icons were generated from, queried 50 titles at a time through the
+  MediaWiki API. The wiki's CDN refuses browser requests (403 for a real user
+  agent, 404 for any referer) and answers the scaled variant with 503 for some
+  characters, so the sync downloads the original file itself into
   `character-icons/` and the sidebar renders that copy over the asset protocol;
-  the URL stays as provenance and as a fallback. That portrait is the only
-  synced icon — GameBanana
-  category images are uploader-picked squares, not character portraits — so a
-  character added upstream gets the same round icon a shipped one has. A lookup
-  that misses (a wiki outage, a renamed file) keeps the portrait the previous
-  sync resolved. The bundled webp files still win for the characters the app
-  ships, so the sidebar is fully offline for them, and the offline baseline
-  carries no synced icons at all.
+  the URL stays as provenance and as a fallback. GameBanana's images are served
+  to the webview directly (the CSP allows `*.gamebanana.com` in `img-src`), and a
+  cache of the wiki files is only pruned by a sync that owns them, so another
+  game's sync can never delete them. A wiki lookup that misses (an outage, a
+  renamed file) keeps the portrait the previous sync resolved. The bundled webp
+  files still win for the characters the app ships, so the sidebar is fully
+  offline for them.
+- A refresh is bound to the game it started for. The category row, the map file
+  and the published map are all resolved from that profile, so switching games
+  while the network is in flight cannot resolve this game's categories, write
+  them into the next game's file or leave them in the scanner's vocabulary; only
+  a previous map of the *same* category root may contribute names to a new one.
 - `auto` in the status payload feeds the diagnostics panel only, which lists the
   GameBanana-named categories under neutral wording. The Browse and Installed
   cards carry no trace of it.
@@ -580,9 +630,30 @@ archive.
   data URL by key and every part points at it, so a mod that binds one atlas to
   six parts sends it six times less than it used to. The viewer uploads one GPU
   texture per key too, and releases whatever the current model no longer uses.
-- Vertex data crosses the IPC bridge as base64 little-endian buffers and is
-  rehydrated into typed arrays, so a 50k-vertex mesh stays around 600 KB rather
-  than megabytes of JSON numbers.
+- Every part's geometry goes through meshoptimizer (`mesh_loader/optimize.rs`)
+  before it crosses the IPC bridge. Vertices no triangle references are dropped
+  and binary-identical ones collapse, which is what a dumped buffer needs most:
+  a mod that draws 1,056 triangles out of a 38,536-vertex buffer ships 752
+  vertices instead. The survivors and the triangles are then ordered for the
+  GPU's post-transform cache and its fetch units (`optimize_vertex_cache` +
+  `optimize_vertex_fetch_remap`), the same triangles with the same attributes,
+  so the rendered frame is unchanged.
+- The streams are then encoded with meshoptimizer's codecs and sent as base64 of
+  the encoded bytes: the vertex codec per attribute stream and the index codec
+  (16-bit triangle codec while the part's vertex count fits it, the 32-bit
+  sequence codec beyond that, reported as `indexFormat`). The viewer decodes them
+  with the same library's WebAssembly decoder, fetched on demand with the first
+  preview. Measured on the library this was built against: 11.4 MB → 1.7 MB for
+  a 250k-vertex dump, 1.75 MB → 0.84 MB for an already-tight one. The vertex
+  codec is pinned to format version 0, because version 1 needs meshoptimizer
+  0.23+ on the decoding side and three ships an older build.
+- A triangle whose index reaches past the position buffer - a mis-decoded dump -
+  is dropped before the codecs see it, and the viewer's own pass keeps the same
+  drop as a safety net. The library indexes the vertex buffer with every index
+  it is handed, so it must never be given one out of range.
+- Geometry crosses the IPC bridge as base64 of those encoded bytes, and the
+  preview log line reports what it costs (`mesh X MB on the wire (Y MB packed
+  from Z MB of buffers)`).
 - Viewer: embedded in the mod detail panel behind an **Image / 3D** tab, with
   orbit / zoom / pan, per-component visibility, an expand control that fills the
   window with the stage (Escape or the restore button docks it back), and
@@ -805,10 +876,14 @@ tell apart, and its rollback has to guess which copy to put back. Eous keeps a
 **bounded, per-mod** snapshot instead (`fixer::undo`):
 
 ```
-%APPDATA%\app.zzmm.desktop\fixer-undo\<mod>-<fingerprint>\
+%APPDATA%\app.zzmm.desktop\fixer-undo\<ID>\<mod>-<fingerprint>\
   manifest.json         { version, folder, capturedAt, files: [{ iniPath, stored }] }
   000.bin, 001.bin ...  the pre-fix bytes of each ini this run wrote
 ```
+
+The importer id is part of the path because two games can both hold a mod folder
+with the same name: without it, the second game's snapshot would overwrite the
+first one's.
 
 - `fixer_apply` captures the bytes it read **before** rewriting, one snapshot per
   mod written in that run. A later apply on the same mod **replaces** the
@@ -852,7 +927,8 @@ first:
 | One ini | `iniPath` only | Every fix in that file is skipped, and the row is hidden from the scan |
 | One mod | `folder` only | Every fix in every ini under that folder is skipped, and all of them are hidden |
 
-- Storage: `fixer.json` in the app config folder (`fixer::store`), written with
+- Storage: `fixer-<ID>.json` in the app config folder (`fixer::store`, one file
+  per importer), written with
   the project's temp-file + rename; a file that cannot be parsed is moved aside
   instead of being overwritten. Ignoring **never touches a mod's ini** - only
   this file changes. A file written by the version that also kept a per-fix
@@ -1089,8 +1165,10 @@ Vite's inline React-refresh preamble and HMR socket work. It is never shipped.
 
 ## Regenerating the app icon
 
-The icon source is the 1024 px artwork `src-tauri/app-icon.png`; the platform
-icon set is generated from it:
+The icon source is the 1024 px artwork `src-tauri/app-icon.png` — the finished
+image, already masked to a squircle (superellipse exponent 5, so the corners are
+transparent and the shape reaches every edge midpoint). The platform icon set is
+generated from it:
 
 ```bash
 pnpm tauri icon src-tauri/app-icon.png -o src-tauri/icons
@@ -1100,9 +1178,10 @@ Then copy `src-tauri/icons/icon.png` over `src/assets/app-icon.png`.
 
 Windows uses `icon.ico` (taskbar, Start menu, the NSIS installer and its
 uninstaller), and the bundler also emits the
-`Square*Logo.png` / `StoreLogo.png` sizes for the Microsoft Store. The sidebar
-draws the same image as its brand mark and `index.html` uses it as the favicon,
-so there is no second logo asset to keep in sync.
+`Square*Logo.png` / `StoreLogo.png` sizes for the Microsoft Store. `index.html`
+uses the same image as the favicon. The sidebar's brand slot belongs to the game
+switcher, which draws each game's own icon, so there is nothing to keep in sync
+between the two.
 
 The command also writes `ios/` and `android/` folders into the output directory.
 This app is Windows-only and does not track them — delete both after a
@@ -1110,9 +1189,10 @@ regeneration.
 
 ## Known limitations / notes
 
-- The Mod Fixer is Zenless Zone Zero only: another game answers
-  `fixer_unsupported_game` instead of reporting a clean scan, because the hash
-  database and the INI rewrites built on it are ZZZ data.
+- The Mod Fixer is Zenless Zone Zero only: another game's Fixer page says there
+  is no fixer for it, and the commands behind it answer
+  `fixer_unsupported_game`, because the hash database and the INI rewrites built
+  on it are ZZZ patch data.
 - Bundled character portraits and the built-in roster are Zenless Zone Zero's. A
   group synced from another game's GameBanana tree uses GameBanana's own icon and
   has no bundled portrait.

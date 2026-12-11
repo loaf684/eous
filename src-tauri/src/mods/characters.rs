@@ -170,9 +170,21 @@ pub const BANGBOO_CATEGORY: &str = "Bangboo Skins";
 /// The single category an unrecognised mod falls back to.
 pub const UNCATEGORIZED: &str = "Uncategorized";
 
-/// Every roster display name, in the roster's own order.
+/// True when the bundled roster describes the active game. It is the Zenless
+/// vocabulary and nothing else, so in another game's profile there is no
+/// bundled roster: the GameBanana categories the last sync saw are the whole
+/// vocabulary, and a ZZZ agent must never be offered, matched or grouped while
+/// another profile is active.
+pub fn roster_applies() -> bool {
+    crate::api::game_id() == crate::api::DEFAULT_GAME_ID
+}
+
+/// Every roster display name, in the roster's own order. Empty while another
+/// game's profile is active, so callers that offer a choice offer that game's
+/// own characters instead.
 pub fn roster_names() -> impl Iterator<Item = &'static str> {
-    ROSTER.iter().map(|(display, _)| *display)
+    let applies = roster_applies();
+    ROSTER.iter().filter(move |_| applies).map(|(display, _)| *display)
 }
 
 /// The GameBanana category names the last sync saw, with their GameBanana
@@ -710,8 +722,14 @@ fn alias_matches(tokens: &[String], alias_tokens: &[String]) -> bool {
 }
 
 /// Returns the roster display name and the length of the matched alias so the
-/// longest match wins (`AnbyS0` is Soldier 0 Anby, not Anby Demara).
+/// longest match wins (`AnbyS0` is Soldier 0 Anby, not Anby Demara). `None`
+/// while another game's profile is active: the roster describes Zenless, and a
+/// Genshin mod called `Trigger` must not become a ZZZ agent.
 fn roster_match(name: &str) -> Option<(&'static str, usize)> {
+    if !roster_applies() {
+        return None;
+    }
+
     let tokens = tokenize(name);
     if tokens.is_empty() {
         return None;

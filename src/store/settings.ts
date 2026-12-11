@@ -2,9 +2,10 @@ import { create } from "zustand";
 
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
-import type { Settings, SettingsView } from "@/types/settings";
+import { resetGameScopedState } from "@/lib/gameScope";
 import { useModsStore } from "@/store/mods";
 import { toast } from "@/store/toasts";
+import type { Settings, SettingsView } from "@/types/settings";
 
 interface SettingsStore {
   view: SettingsView | null;
@@ -64,8 +65,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
           ? switched.modsDir
           : "Link that game's Mods folder to start listing mods.",
       );
-      // The previous game's mods must not linger in the Installed page.
-      useModsStore.getState().setResult(null);
+      // The previous game's library must not linger anywhere: its mods, browse
+      // rows, loadouts, fixer state, hotkey conflicts and open preview all
+      // belong to the game that was just left.
+      resetGameScopedState();
       await useModsStore.getState().scan();
       return true;
     } catch (error) {

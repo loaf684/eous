@@ -17,7 +17,7 @@ import {
 } from "./framing";
 import { Ink } from "./ink";
 import { buildGeometry, buildMaterial, partPositions } from "./part";
-import { releaseAllTextures, releaseUnusedTextures, textureFor } from "./textures";
+import { onTextureUploaded, releaseAllTextures, releaseUnusedTextures, textureFor } from "./textures";
 
 /**
  * A value built once per mod rather than once per rebuild: a toggle flip
@@ -87,6 +87,7 @@ function SoftKey() {
 function StudioEnvironment() {
   const gl = useThree((state) => state.gl);
   const scene = useThree((state) => state.scene);
+  const invalidate = useThree((state) => state.invalidate);
 
   useEffect(() => {
     // PMREM sizes its cube from the source width (width / 4), so this has to be
@@ -125,6 +126,9 @@ function StudioEnvironment() {
     const target = pmrem.fromEquirectangular(equirect);
     scene.environment = target.texture;
     scene.environmentIntensity = 1.8;
+    // The bake lands after the frame that drew the model, and a demand-driven
+    // canvas does not draw again on its own.
+    invalidate();
 
     equirect.dispose();
     pmrem.dispose();
@@ -134,7 +138,7 @@ function StudioEnvironment() {
       scene.environmentIntensity = 1;
       target.dispose();
     };
-  }, [gl, scene]);
+  }, [gl, scene, invalidate]);
 
   return null;
 }
@@ -142,6 +146,7 @@ function StudioEnvironment() {
 /** Puts the camera in front of the character when the mod changes. */
 function CameraRig({ frameKey, radius }: { frameKey: string; radius: number }) {
   const camera = useThree((state) => state.camera);
+  const invalidate = useThree((state) => state.invalidate);
   const controls = useThree((state) => state.controls) as
     | { target: THREE.Vector3; update: () => void }
     | null;
@@ -153,7 +158,26 @@ function CameraRig({ frameKey, radius }: { frameKey: string; radius: number }) {
     camera.updateProjectionMatrix();
     controls?.target.set(0, 0, 0);
     controls?.update();
-  }, [camera, controls, frameKey, radius]);
+    // Same reason as the environment: the move happens outside a render, and
+    // `controls.update()` only announces a change it made itself.
+    invalidate();
+  }, [camera, controls, frameKey, radius, invalidate]);
+
+  return null;
+}
+
+/**
+ * The colour maps arrive from Rust after the frame that drew their placeholders,
+ * so this hands the canvas' own `invalidate` to the texture cache: without it a
+ * demand-driven preview would keep the model untextured until the next orbit.
+ */
+function RedrawOnTextureUpload() {
+  const invalidate = useThree((state) => state.invalidate);
+
+  useEffect(() => {
+    onTextureUploaded(invalidate);
+    return () => onTextureUploaded(null);
+  }, [invalidate]);
 
   return null;
 }
@@ -278,6 +302,10 @@ export function ModelViewer({
     >
       <Canvas
         dpr={[1, 2]}
+        // A still model needs no animation loop: drawing on demand keeps the
+        // preview at zero CPU while it sits there, and orbit damping, part
+        // toggles and texture loads each invalidate the frame they need.
+        frameloop="demand"
         // Transparent so the CSS studio gradient behind the canvas shows through.
         gl={{ antialias: true, alpha: true }}
         camera={{
@@ -299,6 +327,7 @@ export function ModelViewer({
         }}
       >
         <CameraRig frameKey={frameKey} radius={radius} />
+        <RedrawOnTextureUpload />
 
         {/* The environment lights the model from every direction and leaves a
             broad, dim reflection on it; the weak key adds the direction that

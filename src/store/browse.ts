@@ -79,6 +79,12 @@ interface BrowseStore {
   setCharacter: (value: string) => void;
   setNsfw: (value: NsfwFilter) => void;
   setView: (view: BrowseView) => void;
+  /**
+   * Drop everything the previous game's catalogue produced. Called on a profile
+   * switch: a GameBanana category id and a character name mean nothing in
+   * another game's tree, so they go with the rows.
+   */
+  resetForGame: () => void;
   refresh: () => void;
   loadMore: () => void;
   loadCategories: () => Promise<void>;
@@ -193,6 +199,40 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
     details: {},
     detailLoadingId: null,
     detailError: null,
+
+    /**
+     * Reset for a profile switch. Search text, sort, content mode and the view
+     * choice are about the user rather than the game, so they stay; the category
+     * and character filters name the other game's taxonomy and do not.
+     */
+    resetForGame: () => {
+      // Responses already in flight must not repopulate the store for the game
+      // that was just left.
+      requestSeq++;
+      railsSeq++;
+
+      set((state) => ({
+        filters: { ...state.filters, categoryId: null, character: "" },
+        categories: [],
+        categoryError: null,
+        characterMap: null,
+        characterMapLoading: false,
+        rails: [],
+        railsLoading: false,
+        railsError: null,
+        items: [],
+        cursor: null,
+        hasMore: true,
+        total: 0,
+        lastCached: false,
+        isLoading: false,
+        isLoadingMore: false,
+        error: null,
+        details: {},
+        detailLoadingId: null,
+        detailError: null,
+      }));
+    },
 
     setSearch: (value) => {
       if (get().filters.search === value) return;

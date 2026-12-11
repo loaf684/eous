@@ -16,7 +16,10 @@ use crate::mods::model::{ModScanResult, ModStateFailure};
 use crate::mods::scanner::split_disabled;
 use crate::util::iso_utc_now;
 
-pub const LOADOUTS_FILE: &str = "loadouts.json";
+/// Game-agnostic loadout file written before 1.0.7. Only read to hand its
+/// loadouts to the default game the first time that game is opened; every game
+/// otherwise keeps its own `<config dir>/loadouts-<ID>.json`.
+const LEGACY_FILE: &str = "loadouts.json";
 const SCHEMA_VERSION: u32 = 1;
 const MAX_NAME_LENGTH: usize = 80;
 /// Prefix of the timestamped pre-batch state files under `config/backups`.
@@ -101,8 +104,40 @@ impl Default for LoadoutFile {
     }
 }
 
-fn loadouts_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(LOADOUTS_FILE)
+/// `<config dir>/loadouts-<ID>.json`: one file per importer, so switching games
+/// never shows one game's loadouts under another.
+pub fn path_in(config_dir: &Path, game_id: &str) -> PathBuf {
+    config_dir.join(format!("loadouts-{game_id}.json"))
+}
+
+/// Hand the pre-1.0.7 shared `loadouts.json` to the default game, once. Another
+/// game never adopts it: with no file of its own it simply starts empty. The
+/// legacy file is *moved*, so it cannot be adopted a second time.
+fn adopt_legacy(config_dir: &Path, game_id: &str) {
+    if !game_id.eq_ignore_ascii_case(crate::games::DEFAULT_GAME) {
+        return;
+    }
+
+    let path = path_in(config_dir, game_id);
+    if path.exists() {
+        return;
+    }
+
+    let legacy = config_dir.join(LEGACY_FILE);
+    if !legacy.exists() {
+        return;
+    }
+
+    match fs::rename(&legacy, &path) {
+        Ok(()) => log::info!(
+            "Adopted the shared loadouts file {} for {game_id}",
+            legacy.display()
+        ),
+        Err(error) => log::warn!(
+            "Could not adopt the shared loadouts file {} for {game_id}: {error}",
+            legacy.display()
+        ),
+    }
 }
 
 fn unix_millis() -> u128 {
@@ -127,8 +162,10 @@ pub fn validate_name(name: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn read(config_dir: &Path) -> LoadoutFile {
-    let path = loadouts_path(config_dir);
+fn read(config_dir: &Path, game_id: &str) -> LoadoutFile {
+    adopt_legacy(config_dir, game_id);
+
+    let path = path_in(config_dir, game_id);
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -158,10 +195,10 @@ fn read(config_dir: &Path) -> LoadoutFile {
     }
 }
 
-fn write(config_dir: &Path, file: &LoadoutFile) -> AppResult<()> {
+fn write(config_dir: &Path, game_id: &str, file: &LoadoutFile) -> AppResult<()> {
     fs::create_dir_all(config_dir)?;
 
-    let path = loadouts_path(config_dir);
+    let path = path_in(config_dir, game_id);
     let json = serde_json::to_string_pretty(file)?;
     crate::util::write_atomic(&path, json.as_bytes())?;
     Ok(())
@@ -201,8 +238,8 @@ pub fn snapshot(mods_dir: &Path) -> AppResult<Vec<ModStateSnapshot>> {
     Ok(states)
 }
 
-pub fn list(config_dir: &Path) -> Vec<LoadoutSummary> {
-    let mut summaries: Vec<LoadoutSummary> = read(config_dir)
+pub fn list(config_dir: &Path, game_id: &str) -> Vec<LoadoutSummary> {
+    let mut summaries: Vec<LoadoutSummary> = read(config_dir, game_id)
         .loadouts
         .into_iter()
         .map(|loadout| LoadoutSummary {
@@ -218,10 +255,10 @@ pub fn list(config_dir: &Path) -> Vec<LoadoutSummary> {
     summaries
 }
 
-pub fn get(config_dir: &Path, name: &str) -> AppResult<Loadout> {
+pub fn get(config_dir: &Path, game_id: &str, name: &str) -> AppResult<Loadout> {
     let name = validate_name(name)?;
 
-    read(config_dir)
+    read(config_dir, game_id)
         .loadouts
         .into_iter()
         .find(|loadout| loadout.name.eq_ignore_ascii_case(&name))
@@ -230,7 +267,12 @@ pub fn get(config_dir: &Path, name: &str) -> AppResult<Loadout> {
 
 /// Snapshot the current mod states under `name`, replacing an existing loadout
 /// with the same name. The original creation time is preserved.
-pub fn save(config_dir: &Path, mods_dir: &Path, name: &str) -> AppResult<LoadoutSummary> {
+pub fn save(
+    config_dir: &Path,
+    game_id: &str,
+    mods_dir: &Path,
+    name: &str,
+) -> AppResult<LoadoutSummary> {
     let name = validate_name(name)?;
     let states = snapshot(mods_dir)?;
     let entries: Vec<LoadoutEntry> = states
@@ -241,7 +283,7 @@ pub fn save(config_dir: &Path, mods_dir: &Path, name: &str) -> AppResult<Loadout
         })
         .collect();
 
-    let mut file = read(config_dir);
+    let mut file = read(config_dir, game_id);
     let now = iso_utc_now();
 
     if let Some(existing) = file
@@ -261,7 +303,7 @@ pub fn save(config_dir: &Path, mods_dir: &Path, name: &str) -> AppResult<Loadout
         });
     }
 
-    write(config_dir, &file)?;
+    write(config_dir, game_id, &file)?;
 
     let loadout = file
         .loadouts
@@ -278,9 +320,9 @@ pub fn save(config_dir: &Path, mods_dir: &Path, name: &str) -> AppResult<Loadout
     })
 }
 
-pub fn delete(config_dir: &Path, name: &str) -> AppResult<()> {
+pub fn delete(config_dir: &Path, game_id: &str, name: &str) -> AppResult<()> {
     let name = validate_name(name)?;
-    let mut file = read(config_dir);
+    let mut file = read(config_dir, game_id);
     let before = file.loadouts.len();
 
     file.loadouts
@@ -290,7 +332,7 @@ pub fn delete(config_dir: &Path, name: &str) -> AppResult<()> {
         return Err(AppError::LoadoutNotFound(name));
     }
 
-    write(config_dir, &file)
+    write(config_dir, game_id, &file)
 }
 
 /// Write a timestamped copy of the current enabled/disabled state before a
@@ -358,6 +400,9 @@ fn prune_state_backups(backups: &Path) {
 mod tests {
     use super::*;
 
+    /// The default importer, which is the one a legacy file is adopted for.
+    const GAME: &str = crate::games::DEFAULT_GAME;
+
     fn temp_dir(label: &str) -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -382,29 +427,29 @@ mod tests {
         make_mod(&mods, "Alpha");
         make_mod(&mods, "DISABLED_Beta");
 
-        let saved = save(&config, &mods, "  Daily  ").expect("save");
+        let saved = save(&config, GAME, &mods, "  Daily  ").expect("save");
         assert_eq!(saved.name, "Daily");
         assert_eq!(saved.entry_count, 2);
         assert_eq!(saved.enabled_count, 1);
 
         // Saving again with the same name updates in place.
         make_mod(&mods, "Gamma");
-        let updated = save(&config, &mods, "daily").expect("update");
+        let updated = save(&config, GAME, &mods, "daily").expect("update");
         assert_eq!(updated.entry_count, 3);
-        assert_eq!(list(&config).len(), 1);
-        assert_eq!(list(&config)[0].name, "daily");
+        assert_eq!(list(&config, GAME).len(), 1);
+        assert_eq!(list(&config, GAME)[0].name, "daily");
 
-        let loadout = get(&config, "DAILY").expect("get");
+        let loadout = get(&config, GAME, "DAILY").expect("get");
         assert_eq!(loadout.entries.len(), 3);
         assert!(loadout
             .entries
             .iter()
             .any(|entry| entry.base_name == "Beta" && !entry.enabled));
 
-        delete(&config, "Daily").expect("delete");
-        assert!(list(&config).is_empty());
+        delete(&config, GAME, "Daily").expect("delete");
+        assert!(list(&config, GAME).is_empty());
         assert!(matches!(
-            delete(&config, "Daily"),
+            delete(&config, GAME, "Daily"),
             Err(AppError::LoadoutNotFound(_))
         ));
 
@@ -416,12 +461,12 @@ mod tests {
     fn rejects_empty_names_and_backs_up_corrupt_files() {
         let config = temp_dir("corrupt");
         assert!(matches!(
-            save(&config, &config, "   "),
+            save(&config, GAME, &config, "   "),
             Err(AppError::InvalidLoadout(_))
         ));
 
-        fs::write(loadouts_path(&config), "{not json").expect("write corrupt file");
-        assert!(list(&config).is_empty());
+        fs::write(path_in(&config, GAME), "{not json").expect("write corrupt file");
+        assert!(list(&config, GAME).is_empty());
 
         let backups = fs::read_dir(&config)
             .expect("read config")
@@ -430,10 +475,64 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("loadouts.json.corrupt-")
+                    .starts_with(&format!("loadouts-{GAME}.json.corrupt-"))
             })
             .count();
         assert_eq!(backups, 1);
+
+        fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
+    fn games_keep_separate_loadouts() {
+        let config = temp_dir("per-game-config");
+        let mods = temp_dir("per-game-mods");
+        make_mod(&mods, "Alpha");
+
+        save(&config, "ZZMI", &mods, "Daily").expect("zzmi save");
+        make_mod(&mods, "Beta");
+        save(&config, "GIMI", &mods, "Genshin run").expect("gimi save");
+
+        assert_ne!(path_in(&config, "ZZMI"), path_in(&config, "GIMI"));
+        assert_eq!(list(&config, "ZZMI").len(), 1);
+        assert_eq!(list(&config, "ZZMI")[0].name, "Daily");
+        assert_eq!(list(&config, "GIMI").len(), 1);
+        assert_eq!(list(&config, "GIMI")[0].name, "Genshin run");
+        assert!(matches!(
+            get(&config, "GIMI", "Daily"),
+            Err(AppError::LoadoutNotFound(_))
+        ));
+
+        // Deleting one game's loadout leaves the other game's alone.
+        delete(&config, "ZZMI", "Daily").expect("delete");
+        assert!(list(&config, "ZZMI").is_empty());
+        assert_eq!(list(&config, "GIMI")[0].name, "Genshin run");
+
+        fs::remove_dir_all(&config).ok();
+        fs::remove_dir_all(&mods).ok();
+    }
+
+    #[test]
+    fn the_legacy_shared_file_is_adopted_once_by_the_default_game() {
+        let config = temp_dir("legacy-config");
+        fs::write(
+            config.join(LEGACY_FILE),
+            r#"{"schemaVersion":1,"loadouts":[{"name":"Old","createdAt":"x","updatedAt":"x","entries":[]}]}"#,
+        )
+        .expect("write legacy file");
+
+        // A non-default game never adopts it and starts empty.
+        assert!(list(&config, "GIMI").is_empty());
+        assert!(
+            config.join(LEGACY_FILE).exists(),
+            "the legacy file is left for the default game"
+        );
+
+        // The default game adopts it exactly once.
+        assert_eq!(list(&config, GAME)[0].name, "Old");
+        assert!(!config.join(LEGACY_FILE).exists(), "the legacy file is moved");
+        assert!(path_in(&config, GAME).exists());
+        assert_eq!(list(&config, GAME).len(), 1, "adopted once, never twice");
 
         fs::remove_dir_all(&config).ok();
     }

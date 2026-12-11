@@ -141,6 +141,7 @@ pub fn run() {
             api::commands::browse_gamebanana,
             api::commands::get_gamebanana_mod,
             api::commands::get_gamebanana_categories,
+            api::commands::get_game_icons,
             api::commands::browse_gamebanana_rails,
             api::commands::get_character_map,
             api::commands::sync_character_map,

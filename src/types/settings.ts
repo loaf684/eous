@@ -23,8 +23,18 @@ export interface GameSummary {
   importer: string;
   gameBananaId: number;
   active: boolean;
+  /** True when the Mod Fixer has data for this game (Zenless Zone Zero only). */
+  fixer: boolean;
   modsDir: string | null;
   modsDirState: ModsDirState;
+}
+
+/** One game's icon for the switcher at the top of the sidebar. */
+export interface GameIcon {
+  id: string;
+  game: string;
+  /** Absolute URL, or `null` when GameBanana has no icon for that game. */
+  iconUrl: string | null;
 }
 
 export interface ModsDirState {

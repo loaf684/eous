@@ -9,22 +9,28 @@ interface CharacterAvatarProps {
   active?: boolean;
   /** `sm` for navigation rows, `xs` for dense card metadata. */
   size?: "xs" | "sm";
+  /** Icons to draw from. Defaults to the browse store's mapping; a panel that
+   *  holds its own fresher status (Settings) passes that instead. */
+  icons?: ReadonlyArray<{ character: string; url: string; path?: string | null }>;
   className?: string;
 }
 
 /**
- * Circular character portrait. The bundled roster image comes first; a character
- * the roster does not ship yet uses the portrait from the daily wiki sync; with
- * neither, the name's initial.
+ * Circular character portrait. The bundled roster image comes first (Zenless);
+ * a character the roster does not ship uses the icon from the daily GameBanana
+ * sync — the wiki's portrait for Zenless, GameBanana's own category image for
+ * every other game — and with neither, the name's initial.
  */
 export function CharacterAvatar({
   character,
   active = false,
   size = "sm",
+  icons,
   className,
 }: CharacterAvatarProps) {
   const [failed, setFailed] = useState(false);
-  const categoryIcons = useBrowseStore((state) => state.characterMap?.icons);
+  const storedIcons = useBrowseStore((state) => state.characterMap?.icons);
+  const categoryIcons = icons ?? storedIcons;
 
   useEffect(() => {
     setFailed(false);

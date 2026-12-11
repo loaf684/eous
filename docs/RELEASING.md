@@ -136,6 +136,20 @@ Trigger it from the Actions tab (`Fixer database` → Run workflow) with
 when the upstream `gui-version` revision has not moved. A normal run is a no-op
 when the published manifest's `ref` already matches.
 
+A published feed is immutable until the next publish, so a signing change stays
+invisible to clients that are already installed: the feed keeps its old
+signature and every `Check now` fails until it is republished. After changing
+`src-tauri/src/fixer/verify.rs` or the workflow's signing step, republish with
+`force` and confirm the new files verify:
+
+```bash
+gh workflow run fixer-database.yml -f force=true
+```
+
+`the_publishing_workflow_signs_the_envelopes_this_module_verifies` in
+`verify.rs` fails the Rust tests when the workflow's prefix and the verifier's
+drift apart.
+
 Verify a published feed manually:
 
 ```bash

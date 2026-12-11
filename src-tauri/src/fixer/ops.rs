@@ -309,6 +309,7 @@ fn broken(folder: String, ini_path: String, error: String) -> FixerFileReport {
 pub fn apply(
     mods_dir: &Path,
     config_dir: &Path,
+    game_id: &str,
     ini_paths: &[String],
     snapshot: bool,
     ignored: &IgnoreSet,
@@ -408,7 +409,7 @@ pub fn apply(
 
         // `bytes` was read before the rewrite, so it is the exact pre-fix file.
         let snapshot_taken = snapshot
-            && store_original(&mut writers, config_dir, &folder, timestamp, path, &bytes);
+            && store_original(&mut writers, config_dir, game_id, &folder, timestamp, path, &bytes);
         touched.insert(folder.clone());
 
         let character = report.character();
@@ -452,7 +453,7 @@ pub fn apply(
             // Not wanted this run: drop whatever an earlier run kept, so undo
             // cannot jump back past the fix that just happened.
             None => {
-                if let Err(error) = undo::discard(config_dir, &folder) {
+                if let Err(error) = undo::discard(config_dir, game_id, &folder) {
                     log::warn!("Could not drop the stale undo snapshot for {folder}: {error}");
                 }
             }
@@ -468,13 +469,14 @@ pub fn apply(
 fn store_original(
     writers: &mut HashMap<String, Option<undo::Writer>>,
     config_dir: &Path,
+    game_id: &str,
     folder: &str,
     captured_at: u64,
     ini_path: &str,
     bytes: &[u8],
 ) -> bool {
     let slot = writers.entry(folder.to_string()).or_insert_with(|| {
-        match undo::Writer::begin(config_dir, folder, captured_at) {
+        match undo::Writer::begin(config_dir, game_id, folder, captured_at) {
             Ok(writer) => Some(writer),
             Err(error) => {
                 log::warn!("Could not start an undo snapshot for {folder}: {error}");
@@ -508,9 +510,9 @@ fn store_original(
 /// that come back are consumed from the snapshot; a file that could not be
 /// restored keeps its entry, so a retry redoes only the failures instead of a
 /// partly applied undo losing the rest.
-pub fn undo(mods_dir: &Path, config_dir: &Path, folder: &str) -> AppResult<FixerUndoResult> {
+pub fn undo(mods_dir: &Path, config_dir: &Path, game_id: &str, folder: &str) -> AppResult<FixerUndoResult> {
     let root = canonical_dir(mods_dir)?;
-    let Some(snapshot) = undo::load(config_dir, folder) else {
+    let Some(snapshot) = undo::load(config_dir, game_id, folder) else {
         return Err(AppError::UndoNotFound(folder.to_string()));
     };
 
@@ -538,9 +540,9 @@ pub fn undo(mods_dir: &Path, config_dir: &Path, folder: &str) -> AppResult<Fixer
 
     if !result.restored.is_empty() {
         let updated = if remaining.is_empty() {
-            undo::discard(config_dir, folder)
+            undo::discard(config_dir, game_id, folder)
         } else {
-            undo::retain(config_dir, folder, &remaining)
+            undo::retain(config_dir, game_id, folder, &remaining)
         };
         if let Err(error) = updated {
             log::warn!("Could not update the undo snapshot for {folder}: {error}");
@@ -597,6 +599,9 @@ fn ensure_inside(root: &Path, ini: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The importer these fixtures run as. Any id works; consistency matters.
+    const GAME: &str = "ZZMI";
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -676,6 +681,7 @@ mod tests {
         let applied = apply(
             &root,
             &config,
+            GAME,
             &[ini_path],
             true,
             &IgnoreSet::default(),
@@ -814,6 +820,7 @@ mod tests {
         let applied = apply(
             &root,
             &config,
+            GAME,
             &[ini_path.clone()],
             true,
             &IgnoreSet::default(),
@@ -828,7 +835,7 @@ mod tests {
         assert!(after.contains("hash = bfa3b361"), "{after}");
         assert!(after.contains("; untouched"), "untouched text stays: {after}");
 
-        let undone = undo(&root, &config, "1Mod").expect("undo");
+        let undone = undo(&root, &config, GAME, "1Mod").expect("undo");
         assert_eq!(undone.restored, vec![ini_path]);
         assert_eq!(
             fs::read_to_string(&ini).expect("read"),
@@ -847,13 +854,13 @@ mod tests {
         let before = fs::read(&ini).expect("read");
         let ini_path = ini.display().to_string();
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled())
+        let applied = apply(&root, &config, GAME, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled())
             .expect("apply");
 
         assert!(applied.failed.is_empty(), "{:?}", applied.failed);
         assert_eq!(applied.applied.len(), 1);
         assert!(applied.applied[0].snapshot, "the pre-fix bytes are kept");
-        assert!(undo::load(&config, "S11Mod").is_some());
+        assert!(undo::load(&config, GAME, "S11Mod").is_some());
 
         let after = fs::read_to_string(&ini).expect("read");
         assert!(after.contains("hash = 17e75c76"));
@@ -871,19 +878,19 @@ mod tests {
 
         // A second apply finds nothing to do, so the snapshot it would have
         // replaced stays the first fix's pre-fix state.
-        let again = apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled())
+        let again = apply(&root, &config, GAME, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled())
             .expect("apply again");
         assert!(again.applied.is_empty());
         assert_eq!(again.unchanged, vec![ini_path.clone()]);
         assert_eq!(fs::read_to_string(&ini).expect("read"), after);
 
-        let undone = undo(&root, &config, "S11Mod").expect("undo");
+        let undone = undo(&root, &config, GAME, "S11Mod").expect("undo");
         assert!(undone.failed.is_empty(), "{:?}", undone.failed);
         // The IPC shape the Mod Fixer screen reads: the paths it put back.
         assert_eq!(undone.restored, vec![ini_path.clone()]);
         assert_eq!(fs::read(&ini).expect("read"), before);
-        assert!(undo::load(&config, "S11Mod").is_none(), "the snapshot is consumed");
-        assert!(undo(&root, &config, "S11Mod").is_err(), "nothing left to undo");
+        assert!(undo::load(&config, GAME, "S11Mod").is_none(), "the snapshot is consumed");
+        assert!(undo(&root, &config, GAME, "S11Mod").is_err(), "nothing left to undo");
 
         fs::remove_dir_all(&root).ok();
         fs::remove_dir_all(&config).ok();
@@ -899,18 +906,18 @@ mod tests {
         let pristine = fs::read(&ini).expect("read");
         let ini_path = ini.display().to_string();
 
-        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("first apply");
+        apply(&root, &config, GAME, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("first apply");
         // Something re-staled the ini: a fresh download, another tool.
         fs::write(&ini, BROKEN).expect("re-break");
-        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("second apply");
+        apply(&root, &config, GAME, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("second apply");
 
-        let found = fs::read_dir(undo::dir_in(&config))
+        let found = fs::read_dir(undo::dir_in(&config, GAME))
             .expect("snapshot folder")
             .flatten()
             .count();
         assert_eq!(found, 1, "one snapshot per mod, however often it is fixed");
 
-        let snapshot = undo::load(&config, "S11Mod").expect("snapshot");
+        let snapshot = undo::load(&config, GAME, "S11Mod").expect("snapshot");
         assert_eq!(snapshot.manifest.files.len(), 1);
         assert_eq!(snapshot.manifest.files[0].ini_path, ini_path);
         assert_eq!(
@@ -919,7 +926,7 @@ mod tests {
             "the stored copy is the state before the latest fix"
         );
 
-        let undone = undo(&root, &config, "S11Mod").expect("undo");
+        let undone = undo(&root, &config, GAME, "S11Mod").expect("undo");
         assert_eq!(undone.restored, vec![ini_path]);
         assert_eq!(fs::read(&ini).expect("read"), pristine);
 
@@ -936,17 +943,17 @@ mod tests {
         let ini = broken_mod(&root);
         let ini_path = ini.display().to_string();
 
-        apply(&root, &config, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("first apply");
-        assert!(undo::load(&config, "S11Mod").is_some());
+        apply(&root, &config, GAME, &[ini_path.clone()], true, &IgnoreSet::default(), Database::bundled()).expect("first apply");
+        assert!(undo::load(&config, GAME, "S11Mod").is_some());
 
         fs::write(&ini, BROKEN).expect("re-break");
-        let applied = apply(&root, &config, &[ini_path], false, &IgnoreSet::default(), Database::bundled())
+        let applied = apply(&root, &config, GAME, &[ini_path], false, &IgnoreSet::default(), Database::bundled())
             .expect("second apply");
 
         assert_eq!(applied.applied.len(), 1);
         assert!(!applied.applied[0].snapshot);
-        assert!(undo::load(&config, "S11Mod").is_none(), "the stale snapshot is dropped");
-        assert!(undo(&root, &config, "S11Mod").is_err());
+        assert!(undo::load(&config, GAME, "S11Mod").is_none(), "the stale snapshot is dropped");
+        assert!(undo(&root, &config, GAME, "S11Mod").is_err());
 
         fs::remove_dir_all(&root).ok();
         fs::remove_dir_all(&config).ok();
@@ -967,6 +974,7 @@ mod tests {
         let applied = apply(
             &root,
             &config,
+            GAME,
             &[ini_path.clone(), nested_path.clone()],
             true,
             &IgnoreSet::default(),
@@ -975,14 +983,14 @@ mod tests {
         .expect("apply");
         assert_eq!(applied.applied.len(), 2);
         assert_eq!(
-            undo::load(&config, "S11Mod").expect("snapshot").manifest.files.len(),
+            undo::load(&config, GAME, "S11Mod").expect("snapshot").manifest.files.len(),
             2
         );
 
         // The mod lost one ini between the fix and the undo.
         fs::remove_file(&nested).expect("delete");
 
-        let undone = undo(&root, &config, "S11Mod").expect("undo");
+        let undone = undo(&root, &config, GAME, "S11Mod").expect("undo");
         assert_eq!(undone.restored, vec![ini_path]);
         assert_eq!(undone.failed.len(), 1);
         assert_eq!(undone.failed[0].ini_path, nested_path);
@@ -993,12 +1001,12 @@ mod tests {
         );
         assert_eq!(fs::read(&ini).expect("read"), BROKEN.as_bytes());
 
-        let left = undo::load(&config, "S11Mod").expect("only the failure stays");
+        let left = undo::load(&config, GAME, "S11Mod").expect("only the failure stays");
         assert_eq!(left.manifest.files.len(), 1);
         assert_eq!(left.manifest.files[0].ini_path, nested_path);
 
         // Retrying still reports it instead of pretending the undo is complete.
-        let retried = undo(&root, &config, "S11Mod").expect("undo again");
+        let retried = undo(&root, &config, GAME, "S11Mod").expect("undo again");
         assert!(retried.restored.is_empty());
         assert_eq!(retried.failed.len(), 1);
 
@@ -1016,6 +1024,7 @@ mod tests {
         let result = apply(
             &root,
             &scratch("outside-config"),
+            GAME,
             &[outside.display().to_string()],
             true,
             &IgnoreSet::default(),
@@ -1088,7 +1097,7 @@ mod tests {
         assert!(file.additions.iter().all(|addition| addition.ignored));
         assert_eq!(fs::read(&ini).expect("read"), before, "a scan writes nothing");
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &keys, Database::bundled()).expect("apply");
+        let applied = apply(&root, &config, GAME, &[ini_path.clone()], true, &keys, Database::bundled()).expect("apply");
         assert!(applied.applied.is_empty());
         assert_eq!(applied.ignored, vec![ini_path.clone()]);
         assert_eq!(applied.unchanged, Vec::<String>::new());
@@ -1119,11 +1128,11 @@ mod tests {
         assert_eq!(reported.ignored, 1);
         assert_eq!(reported.scanned, 0, "it is not even read");
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &mod_keys, Database::bundled()).expect("apply");
+        let applied = apply(&root, &config, GAME, &[ini_path.clone()], true, &mod_keys, Database::bundled()).expect("apply");
         assert!(applied.applied.is_empty());
         assert_eq!(applied.ignored, vec![ini_path.clone()]);
         assert_eq!(fs::read(&ini).expect("read"), before);
-        assert!(undo::load(&config, "S11Mod").is_none(), "nothing written, nothing to undo");
+        assert!(undo::load(&config, GAME, "S11Mod").is_none(), "nothing written, nothing to undo");
 
         // A file-scoped ignore hides just that ini; the mod's other inis stay
         // listed, so one noisy file never hides its siblings.
@@ -1164,7 +1173,7 @@ mod tests {
         }
         let keys = IgnoreSet::from_state(&add_state);
 
-        let applied = apply(&root, &config, &[ini_path.clone()], true, &keys, Database::bundled()).expect("apply");
+        let applied = apply(&root, &config, GAME, &[ini_path.clone()], true, &keys, Database::bundled()).expect("apply");
         assert_eq!(applied.applied.len(), 1);
         let entry = &applied.applied[0];
         assert_eq!(entry.updated.len(), 1);

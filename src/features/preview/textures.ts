@@ -24,6 +24,18 @@ interface Entry {
 
 const textures = new Map<string, Entry>();
 
+/**
+ * Asked for a frame once a map's pixels are up, because a canvas that draws on
+ * demand is never redrawn for work that happens outside React: the bytes arrive
+ * after the frame that drew the placeholder. The viewer owns the renderer's
+ * store, so it registers the callback here.
+ */
+let uploaded: (() => void) | null = null;
+
+export function onTextureUploaded(listener: (() => void) | null): void {
+  uploaded = listener;
+}
+
 /** One transparent texel, standing in until a colour map's bytes arrive. */
 const TRANSPARENT_TEXEL = new Uint8Array([0, 0, 0, 0]);
 /**
@@ -108,6 +120,7 @@ async function upload(key: string, view: PreviewTexture, entry: Entry): Promise<
 
     entry.texture.image = { data, width: view.width, height: view.height };
     entry.texture.needsUpdate = true;
+    uploaded?.();
 
     // Hand the pixels to the GPU and let the CPU copy go: three uploads once, and
     // a preview that reopens re-reads the bytes from the loader's cache. Keeping

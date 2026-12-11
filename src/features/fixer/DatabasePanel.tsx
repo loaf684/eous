@@ -48,7 +48,8 @@ export function DatabasePanel() {
   const update = useFixerStore((state) => state.updateDatabase);
   const loadDatabase = useFixerStore((state) => state.loadDatabase);
 
-  const settings = useSettingsStore((state) => state.view?.settings ?? null);
+  const view = useSettingsStore((state) => state.view);
+  const settings = view?.settings ?? null;
   const saveSettings = useSettingsStore((state) => state.save);
   const [savingToggle, setSavingToggle] = useState(false);
 
@@ -67,6 +68,8 @@ export function DatabasePanel() {
 
   const status = database.status;
   const busy = loading || updating;
+  const coveredGame =
+    view?.games.find((game) => game.id === database.game)?.game ?? null;
 
   async function toggleAutoUpdate(checked: boolean) {
     if (!settings || savingToggle) return;
@@ -98,8 +101,10 @@ export function DatabasePanel() {
       </>
     ) : status === "error" ? (
       <>
-        The last check did not finish. The active v{database.activeVersion} is
-        unchanged; offline fixing keeps working.
+        The last check failed:{" "}
+        {database.lastError ?? "the published feed could not be read"}. The
+        active v{database.activeVersion} is unchanged; offline fixing keeps
+        working.
       </>
     ) : (
       <>
@@ -113,7 +118,11 @@ export function DatabasePanel() {
       className="mt-6"
       eyebrow="Signed data feed"
       title="Fixer database"
-      description="Fix mappings are versioned JSON data from the ZZZ-Mod-Fixer project. Eous verifies a repository signature before using an update; it never downloads or runs upstream Python."
+      description={
+        coveredGame
+          ? `Fix mappings are versioned JSON data from the ZZZ-Mod-Fixer project, so this database covers ${coveredGame}. Eous verifies a repository signature before using an update; it never downloads or runs upstream Python.`
+          : "Fix mappings are versioned JSON data from the ZZZ-Mod-Fixer project. Eous verifies a repository signature before using an update; it never downloads or runs upstream Python."
+      }
       action={
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Badge

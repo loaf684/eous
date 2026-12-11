@@ -110,6 +110,8 @@ export type FixerDatabaseState =
  */
 export interface FixerDatabaseStatus {
   repo: string;
+  /** Importer whose game this database covers (its hash data is ZZZ's). */
+  game: string;
   activeVersion: number;
   activeSchemaVersion: number;
   activeOrigin: "bundled" | "installed";

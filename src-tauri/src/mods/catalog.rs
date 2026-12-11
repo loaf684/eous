@@ -1,10 +1,10 @@
 //! The one category vocabulary the app offers where a character is chosen.
 //!
-//! A mod's character is always a name out of this catalog: the bundled ZZZ
-//! roster, plus the GameBanana categories the daily sync saw but the roster does
-//! not name yet (a character newer than the build), plus the two non-character
-//! targets and the catch-all bucket. The UI lists exactly these entries, which
-//! is what keeps a manual choice and automatic detection using one spelling.
+//! A mod's character is always a name out of this catalog: the bundled roster
+//! of the active game (Zenless only — another profile's vocabulary is the
+//! GameBanana categories the daily sync saw), plus the two non-character targets
+//! and the catch-all bucket. The UI lists exactly these entries, which is what
+//! keeps a manual choice and automatic detection using one spelling.
 
 use serde::Serialize;
 
@@ -87,11 +87,16 @@ pub fn entries() -> Vec<CategoryEntry> {
         kind: CategoryKind::Category,
         auto: false,
     });
-    entries.push(CategoryEntry {
-        name: characters::BANGBOO_CATEGORY.to_string(),
-        kind: CategoryKind::Category,
-        auto: false,
-    });
+    // `Bangboo Skins` is Zenless's own root row; another game's non-character
+    // rows (Genshin's `Objects`, `Gadget`, ...) arrive as ordinary categories
+    // under GameBanana's names rather than as a target of their own.
+    if characters::roster_applies() {
+        entries.push(CategoryEntry {
+            name: characters::BANGBOO_CATEGORY.to_string(),
+            kind: CategoryKind::Category,
+            auto: false,
+        });
+    }
     entries.push(CategoryEntry {
         name: characters::UNCATEGORIZED.to_string(),
         kind: CategoryKind::System,

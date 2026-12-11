@@ -28,6 +28,12 @@ interface FixerStore {
   databaseError: string | null;
 
   load: () => Promise<void>;
+  /**
+   * Forget the previous game's ignore list and undo snapshots. The signed
+   * database status is left alone: one database exists and the panel says which
+   * game it belongs to.
+   */
+  resetForGame: () => void;
   setIgnored: (
     target: FixerIgnoreTarget,
     ignored: boolean,
@@ -55,6 +61,15 @@ export const useFixerStore = create<FixerStore>((set, get) => ({
   databaseLoading: false,
   databaseUpdating: false,
   databaseError: null,
+
+  resetForGame: () =>
+    set({
+      ignored: [],
+      snapshots: [],
+      isLoading: false,
+      isBusy: false,
+      loadError: null,
+    }),
 
   load: async () => {
     set({ isLoading: true });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { LucideIcon } from "lucide-react";
@@ -24,7 +24,6 @@ import {
   useSearchParams,
 } from "react-router-dom";
 
-import appIcon from "@/assets/app-icon.png";
 import { Button } from "@/components/ui/Button";
 import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
 import { ToastViewport } from "@/components/ui/Toast";
@@ -36,6 +35,8 @@ import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
 import { toast } from "@/store/toasts";
+
+import { GameSwitcher } from "./GameSwitcher";
 
 interface NavItem {
   to: string;
@@ -73,7 +74,7 @@ function isSupportedArchive(path: string): boolean {
 /**
  * Window chrome for the frameless window: a draggable strip carrying the three
  * window controls and nothing else. The native title bar used to sit here with
- * the app icon and name, which the sidebar's brand row already shows.
+ * the app icon and name, which the window title names anyway.
  *
  * The strip is the topmost layer of the app (`z-[100]`), so the controls stay
  * reachable while a drawer, the expanded preview stage or a dialog covers the
@@ -124,6 +125,7 @@ function TitleBar() {
 
 export function AppShell() {
   const view = useSettingsStore((state) => state.view);
+  const activeGame = view?.settings.game;
   const install = useInstallerStore((state) => state.install);
   const cancelInstall = useInstallerStore((state) => state.cancel);
   const isInstalling = useInstallerStore((state) => state.isInstalling);
@@ -136,6 +138,23 @@ export function AppShell() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [dragActive, setDragActive] = useState(false);
+
+  const previousGame = useRef<string | null>(null);
+
+  // A mod page belongs to the game it was opened from, and the backend resolves
+  // a GameBanana id globally, so a profile switch closes it instead of showing
+  // another game's mod under the new profile.
+  useEffect(() => {
+    if (!activeGame) return;
+
+    const changed =
+      previousGame.current !== null && previousGame.current !== activeGame;
+    previousGame.current = activeGame;
+
+    if (changed && location.pathname.startsWith("/browse/")) {
+      navigate("/browse", { replace: true });
+    }
+  }, [activeGame, location.pathname, navigate]);
 
   const configured = Boolean(view?.settings.modsDir);
   const valid = view?.modsDirState.valid ?? false;
@@ -268,17 +287,7 @@ export function AppShell() {
       <TitleBar />
       <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside className="flex w-[260px] shrink-0 flex-col border-r border-ink-700/70 bg-ink-950">
-        {/* The shipped app icon doubles as the sidebar's brand mark. */}
-        <Link
-          to="/installed"
-          className="flex items-center gap-2.5 px-3.5 pt-4"
-          aria-label="Eous — Installed"
-        >
-          <img src={appIcon} alt="" className="h-8 w-8 shrink-0 rounded-md" />
-          <span className="min-w-0 flex-1 truncate font-display text-[13px] font-semibold tracking-tight text-zinc-100">
-            Eous
-          </span>
-        </Link>
+        <GameSwitcher />
         <nav
           className="flex flex-col gap-0.5 px-2 pt-3"
           aria-label="Main navigation"
@@ -501,7 +510,10 @@ export function AppShell() {
 
       <main className="relative flex-1 overflow-y-auto">
         <UpdateBanner />
-        <Outlet />
+        {/* Keyed by the active game: switching profiles remounts the page, so no
+            page-local state — a fixer scan, a filter draft, an open panel —
+            survives into the next game. */}
+        <Outlet key={activeGame ?? "none"} />
       </main>
       </div>
 

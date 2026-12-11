@@ -200,6 +200,7 @@ fn build_view(app: &AppHandle, paths: &AppPaths, settings: &Settings) -> Setting
                 importer: profile.importer.to_string(),
                 game_banana_id: profile.game_banana_id,
                 active: settings.game.eq_ignore_ascii_case(profile.id),
+                fixer: profile.fixer,
                 mods_dir: linked,
                 mods_dir_state: state,
             }

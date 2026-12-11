@@ -13,12 +13,12 @@ use crate::mesh_loader::decode;
 use crate::mesh_loader::model::{
     MeshPart, MeshPreview, PreviewTexture, PreviewToggle, PreviewToggleValue, RecolorSpec,
 };
+use crate::mesh_loader::optimize;
 use crate::mesh_loader::resources::{self, IniResource};
 use crate::mesh_loader::sync::{self, TogglePlan};
 use crate::mesh_loader::toggles;
 use crate::mesh_loader::variants::{self, Harvest, ToggleState};
 use crate::mesh_loader::roles;
-use crate::mesh_loader::{encode_f32, encode_u32};
 use crate::mods::{actions, metadata, scanner};
 use crate::state::AppState;
 use crate::texture;
@@ -721,6 +721,10 @@ fn build_preview(
     // part whose triangles are an order of magnitude larger is a mismatched
     // index/vertex pairing, not geometry.
     let mut part_scales: Vec<(String, Option<f32>)> = Vec::new();
+    // Per part (same order as `parts`): the bytes its streams held before
+    // meshoptimizer's pass and after it, so the preview log can report what the
+    // pass saved on the parts that actually ship.
+    let mut part_stream_bytes: Vec<(usize, usize)> = Vec::new();
     let mut hidden_parts = 0usize;
     let mut orphan_parts = 0usize;
     let mut culled_tris = 0usize;
@@ -1245,31 +1249,21 @@ fn build_preview(
             )
             .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
             .map(|texture| texture.key.clone());
-            let flat_positions = vertices
-                .iter()
-                .flat_map(|vertex| vertex.iter().copied())
-                .collect::<Vec<_>>();
-            let flat_uvs = uvs
-                .as_ref()
-                .map(|uvs| {
-                    uvs.iter()
-                        .flat_map(|uv| uv.iter().copied())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+
+            // meshoptimizer's pass: unused and duplicate vertices go, what
+            // remains is ordered for the GPU, and the streams travel encoded.
+            let packed = optimize::pack_part(&vertices, &normals, uvs.as_deref(), &indices)?;
+            part_stream_bytes.push((packed.raw_bytes, packed.encoded_bytes));
 
             parts.push(MeshPart {
                 name: piece.label,
-                vertex_count: vertex_count as u32,
-                triangle_count: (indices.len() / 3) as u32,
-                positions: encode_f32(&flat_positions),
-                normals: encode_f32(&normals),
-                uvs: if flat_uvs.is_empty() {
-                    String::new()
-                } else {
-                    encode_f32(&flat_uvs)
-                },
-                indices: encode_u32(&indices),
+                vertex_count: packed.vertex_count,
+                triangle_count: packed.triangle_count,
+                positions: packed.positions,
+                normals: packed.normals,
+                uvs: packed.uvs,
+                indices: packed.indices,
+                index_format: packed.index_format,
                 texture: texture_match.key,
                 normal,
                 recolor: piece.recolor,
@@ -1354,6 +1348,13 @@ fn build_preview(
                 }
             }
             parts = retained;
+            // The per-part byte counts are indexed the same way as the parts.
+            part_stream_bytes = part_stream_bytes
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| keep[*index])
+                .map(|(_, bytes)| bytes)
+                .collect();
             part_scales.clear();
             warnings.push(format!(
                 "{dropped} part(s) dropped: their index buffers pair vertices that are far apart, so they are not this mesh."
@@ -1420,26 +1421,38 @@ fn build_preview(
         toggles_applied: hidden_parts > 0 || culled_tris > 0 || saved.from_user_config,
         toggles,
     };
-    let payload: usize = preview
+    // What the geometry costs: the base64 the IPC bridge carries, the encoded
+    // bytes inside it, and the raw buffers those were packed from - the three
+    // numbers that say what meshoptimizer's pass did on this mod.
+    let mesh_bytes: usize = preview
         .parts
         .iter()
         .map(|part| part.positions.len() + part.normals.len() + part.uvs.len() + part.indices.len())
-        .sum::<usize>()
-        + preview
-            .textures
-            .values()
-            .map(|texture| texture.width as usize * texture.height as usize * 4)
-            .sum::<usize>();
+        .sum();
+    let (buffer_bytes, packed_bytes) = part_stream_bytes
+        .iter()
+        .fold((0usize, 0usize), |(raw, packed), (part_raw, part_packed)| {
+            (raw + part_raw, packed + part_packed)
+        });
+    let texture_bytes: usize = preview
+        .textures
+        .values()
+        .map(|texture| texture.width as usize * texture.height as usize * 4)
+        .sum();
     // One line per request: the preview is the slowest thing the app does, and
-    // these four numbers say which stage to look at without a profiler.
+    // these numbers say which stage to look at without a profiler.
     log::info!(
-        "{folder_name}: preview in {}ms (ini {}ms, scan {}ms, decode {}ms, toggles {}ms, payload {:.1} MB, parts {})",
+        "{folder_name}: preview in {}ms (ini {}ms, scan {}ms, decode {}ms, toggles {}ms, mesh {:.2} MB on the wire ({:.2} MB packed from {:.2} MB of buffers), textures {:.1} MB in {} maps, parts {})",
         started.elapsed().as_millis(),
         ini_done.as_millis(),
         scan_done.saturating_sub(ini_done).as_millis(),
         decode_done.saturating_sub(scan_done).as_millis(),
         toggles_done.saturating_sub(decode_done).as_millis(),
-        payload as f64 / (1024.0 * 1024.0),
+        mesh_bytes as f64 / (1024.0 * 1024.0),
+        packed_bytes as f64 / (1024.0 * 1024.0),
+        buffer_bytes as f64 / (1024.0 * 1024.0),
+        texture_bytes as f64 / (1024.0 * 1024.0),
+        preview.textures.len(),
         preview.parts.len(),
     );
 
@@ -3315,6 +3328,7 @@ fn read_limited(path: &Path) -> AppResult<Vec<u8>> {
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
+    use crate::mesh_loader::optimize::IndexFormat;
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
 
@@ -3410,24 +3424,39 @@ mod pipeline_tests {
         bytes
     }
 
-    fn decode<T: Copy>(base64: &str, cast: fn([u8; 4]) -> T) -> Vec<T> {
-        STANDARD
-            .decode(base64)
-            .expect("valid base64")
-            .chunks_exact(4)
-            .map(|chunk| cast([chunk[0], chunk[1], chunk[2], chunk[3]]))
-            .collect()
+    /// Decode one of a part's streams the way the viewer does: base64, then
+    /// meshoptimizer's own decoder.
+    fn vertex_stream<T: Clone + Default>(base64: &str, count: usize) -> Vec<T> {
+        meshopt::decode_vertex_buffer::<T>(&STANDARD.decode(base64).expect("valid base64"), count)
+            .expect("encoded vertex stream")
     }
 
     fn positions(part: &MeshPart) -> Vec<[f32; 3]> {
-        decode(&part.positions, f32::from_le_bytes)
-            .chunks_exact(3)
-            .map(|c| [c[0], c[1], c[2]])
-            .collect()
+        vertex_stream(&part.positions, part.vertex_count as usize)
+    }
+
+    fn normals(part: &MeshPart) -> Vec<[f32; 3]> {
+        vertex_stream(&part.normals, part.vertex_count as usize)
+    }
+
+    fn uvs(part: &MeshPart) -> Vec<[f32; 2]> {
+        vertex_stream(&part.uvs, part.vertex_count as usize)
     }
 
     fn indices(part: &MeshPart) -> Vec<u32> {
-        decode(&part.indices, u32::from_le_bytes)
+        let bytes = STANDARD.decode(&part.indices).expect("valid base64");
+        let count = part.triangle_count as usize * 3;
+
+        match part.index_format {
+            IndexFormat::U16 => meshopt::decode_index_buffer::<u16>(&bytes, count)
+                .expect("encoded index buffer")
+                .into_iter()
+                .map(u32::from)
+                .collect(),
+            IndexFormat::U32 => {
+                meshopt::decode_index_sequence::<u32>(&bytes, count).expect("encoded index buffer")
+            }
+        }
     }
 
     const BASIC_INI: &str = "\
@@ -3500,12 +3529,15 @@ drawindexed = 3, 0, 0
         );
         assert_eq!(indices(part), vec![0, 1, 2]);
         // The UV pair must come from the texcoord buffer, not zeros.
-        let uvs = decode(&part.uvs, f32::from_le_bytes);
-        assert_eq!(uvs, vec![0.0, 0.0, 0.5, 0.25, 1.0, 1.0]);
+        assert_eq!(
+            uvs(part),
+            vec![[0.0, 0.0], [0.5, 0.25], [1.0, 1.0]]
+        );
         // Normals are computed in Rust and normalised.
-        let normals = decode(&part.normals, f32::from_le_bytes);
-        assert_eq!(normals.len(), 9);
-        let length = (normals[0] * normals[0] + normals[1] * normals[1] + normals[2] * normals[2]).sqrt();
+        let computed = normals(part);
+        assert_eq!(computed.len(), 3);
+        let normal = computed[0];
+        let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
         assert!((length - 1.0).abs() < 1e-5);
     }
 
@@ -4247,7 +4279,7 @@ drawindexed = 3, 0, 0
             let overrides = override_value.clone().map(|value| vec![value]);
             match build_preview(&root, &folder, overrides, true) {
                 Ok(preview) => eprintln!(
-                    "OK   {folder} | parts={} | tex={} | warn={} | toggles={} | {}ms | parts={:?} | toggles={:?}",
+                    "OK   {folder} | parts={} | tex={} | warn={} | toggles={} | {}ms | mesh={}B | parts={:?} | toggles={:?}",
                     preview.parts.len(),
                     preview
                         .parts
@@ -4257,6 +4289,16 @@ drawindexed = 3, 0, 0
                     preview.warnings.len(),
                     preview.toggles.len(),
                     started.elapsed().as_millis(),
+                    // What the geometry costs on the wire: base64 of the
+                    // encoded streams, which is what the IPC bridge carries.
+                    preview
+                        .parts
+                        .iter()
+                        .map(|part| part.positions.len()
+                            + part.normals.len()
+                            + part.uvs.len()
+                            + part.indices.len())
+                        .sum::<usize>(),
                     preview
                         .parts
                         .iter()
@@ -4288,27 +4330,30 @@ drawindexed = 3, 0, 0
     /// Decode a part and report the share of triangles that span the whole
     /// mesh — the library sweep's pairing check.
     fn far_edge_percent(part: &crate::mesh_loader::model::MeshPart) -> f32 {
+        use crate::mesh_loader::optimize::IndexFormat;
         use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use meshopt::{decode_index_buffer, decode_index_sequence, decode_vertex_buffer};
 
-        let Ok(position_bytes) = STANDARD.decode(&part.positions) else {
+        let (Ok(position_bytes), Ok(index_bytes)) =
+            (STANDARD.decode(&part.positions), STANDARD.decode(&part.indices))
+        else {
             return 0.0;
         };
-        let Ok(index_bytes) = STANDARD.decode(&part.indices) else {
+
+        let Ok(positions) = decode_vertex_buffer::<[f32; 3]>(&position_bytes, part.vertex_count as usize)
+        else {
             return 0.0;
         };
-        let positions: Vec<[f32; 3]> = position_bytes
-            .chunks_exact(12)
-            .map(|chunk| {
-                let value = |at: usize| {
-                    f32::from_le_bytes([chunk[at], chunk[at + 1], chunk[at + 2], chunk[at + 3]])
-                };
-                [value(0), value(4), value(8)]
-            })
-            .collect();
-        let indices: Vec<u32> = index_bytes
-            .chunks_exact(4)
-            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-            .collect();
+        let indices: Vec<u32> = match part.index_format {
+            IndexFormat::U16 => decode_index_buffer::<u16>(&index_bytes, part.triangle_count as usize * 3)
+                .map(|indices| indices.into_iter().map(u32::from).collect())
+                .unwrap_or_default(),
+            IndexFormat::U32 => {
+                decode_index_sequence::<u32>(&index_bytes, part.triangle_count as usize * 3)
+                    .unwrap_or_default()
+            }
+        };
+
         decode::far_edge_share(&positions, &indices) * 100.0
     }
 
@@ -5025,7 +5070,10 @@ mod texture_tests {
         .expect("override preview");
         assert_eq!(toggled.parts.len(), 1);
         assert_eq!(toggled.parts[0].name, "WeaponOn");
-        assert_eq!(toggled.parts[0].vertex_count, 8);
+        // The buffer holds 8 vertices; the draw's six indices reference six of
+        // them, and meshoptimizer's pass ships only what is drawn.
+        assert_eq!(toggled.parts[0].vertex_count, 6);
+        assert_eq!(toggled.parts[0].triangle_count, 2);
         assert_eq!(toggled.toggles[0].value, "1");
     }
 
@@ -5138,7 +5186,7 @@ mod texture_tests {
             preview
                 .parts
                 .iter()
-                .any(|part| part.triangle_count == 1 && part.vertex_count == 3),
+                .any(|part| part.name == "HornsPos" && part.triangle_count == 1),
             "{:?}",
             preview.parts
         );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/Badge";
@@ -15,6 +15,14 @@ import { ModsFolderSection } from "./ModsFolderSection";
 import { StorageSection } from "./StorageSection";
 import { UpdatesSection } from "./UpdatesSection";
 
+/**
+ * First-run install detection runs at most once per app session. A profile
+ * switch remounts this page (`<Outlet key={activeGame}>`), so a per-mount ref
+ * would run it again and switch straight back to the game whose folder happens
+ * to have mods, silently undoing the switch.
+ */
+let autoDetectAttempted = false;
+
 export function SettingsPage() {
   const view = useSettingsStore((state) => state.view);
   const isLoading = useSettingsStore((state) => state.isLoading);
@@ -28,7 +36,6 @@ export function SettingsPage() {
   const [validating, setValidating] = useState(false);
 
   const [detecting, setDetecting] = useState(false);
-  const autoDetectAttempted = useRef(false);
 
   // The draft is the editable copy; it resets whenever persisted settings change.
   useEffect(() => {
@@ -72,11 +79,15 @@ export function SettingsPage() {
     }
   }, [setActiveGame, view?.settings.game]);
 
-  // First run convenience: look for a likely install automatically.
+  // First run convenience: look for a likely install automatically. It runs
+  // once per app session (a profile switch remounts this page) and only while
+  // *no* game has a folder linked: a game the user just switched to has no
+  // folder of its own yet, and detecting one there would switch the profile back
+  // to whichever game already has mods.
   useEffect(() => {
-    if (!view || autoDetectAttempted.current) return;
-    autoDetectAttempted.current = true;
-    if (!view.settings.modsDir) {
+    if (!view || autoDetectAttempted) return;
+    autoDetectAttempted = true;
+    if (view.games.every((game) => !game.modsDir)) {
       void runDetection();
     }
   }, [view, runDetection]);

@@ -162,4 +162,26 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
         assert!(DATABASE_PREFIX.ends_with(b"\n"));
         assert!(MANIFEST_PREFIX.ends_with(b"\n"));
     }
+
+    /// The feed is signed in CI and verified here, in two languages that cannot
+    /// share a constant: the workflow builds the envelope bytes with the prefix
+    /// it hard-codes, and this module checks them against the one it hard-codes.
+    /// The two drifted once (the pre-rebrand `ZZMM-` prefix stayed in the
+    /// workflow), which made every published database unverifiable: the app
+    /// reported "Check failed" while the feed's `.sig` was perfectly valid.
+    #[test]
+    fn the_publishing_workflow_signs_the_envelopes_this_module_verifies() {
+        let workflow = include_str!("../../../.github/workflows/fixer-database.yml");
+        for prefix in [DATABASE_PREFIX, MANIFEST_PREFIX] {
+            let literal = format!("b{:?}", String::from_utf8_lossy(prefix));
+            assert!(
+                workflow.contains(&literal),
+                "the fixer database workflow does not sign {literal}; published databases would be rejected"
+            );
+        }
+        assert!(
+            !workflow.contains("ZZMM-FIXER-DB"),
+            "the workflow signs a pre-rebrand prefix this module rejects"
+        );
+    }
 }

@@ -115,6 +115,8 @@ pub struct GameSummary {
     pub importer: String,
     pub game_banana_id: u64,
     pub active: bool,
+    /// True when the Mod Fixer has data for this game (`GameProfile::fixer`).
+    pub fixer: bool,
     pub mods_dir: Option<String>,
     pub mods_dir_state: ModsDirState,
 }

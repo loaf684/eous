@@ -29,6 +29,24 @@ pub struct GameProfile {
     pub folder_names: &'static [&'static str],
     /// GameBanana game row: browse, search and category sync are keyed to it.
     pub game_banana_id: u64,
+    /// The category chain from this game's mod roots down to the row that holds
+    /// its characters, as GameBanana names it (`Skins` → `Characters`).
+    /// [`crate::mods::character_map`] walks it against the live tree instead of
+    /// guessing, because every game files characters somewhere else: Genshin,
+    /// Star Rail and HI3 nest them under `Skins/Characters`, Wuthering Waves
+    /// keeps them flat under `Skins`, and Endfield calls them `Operators`.
+    /// Zenless is pinned by id ([`crate::mods::character_map::SKINS_CATEGORY_ID`]),
+    /// so its entry is the one the manual test resolves rather than a lookup
+    /// every refresh pays for.
+    pub character_path: &'static [&'static str],
+    /// True when the Mod Fixer has data for this game.
+    ///
+    /// The fixer's database is a game's own patch data: the hashes mods match on
+    /// and the sections a patch changed. A community project publishes that for
+    /// Zenless Zone Zero only, so every other profile answers "no fixer" instead
+    /// of offering a scan that could only ever come back empty. Adding a game is
+    /// a database feed away, not a code change.
+    pub fixer: bool,
 }
 
 /// Every importer the XXMI Launcher can deploy. `ZZMI` is first because it is
@@ -42,6 +60,8 @@ pub const PROFILES: &[GameProfile] = &[
         exe_names: &["ZenlessZoneZero.exe", "ZenlessZoneZeroBeta.exe"],
         folder_names: &["ZenlessZoneZero Game"],
         game_banana_id: 19567,
+        character_path: &["Character Skins"],
+        fixer: true,
     },
     GameProfile {
         id: "GIMI",
@@ -51,6 +71,8 @@ pub const PROFILES: &[GameProfile] = &[
         exe_names: &["GenshinImpact.exe", "YuanShen.exe"],
         folder_names: &["Genshin Impact Game"],
         game_banana_id: 8552,
+        character_path: &["Skins", "Characters"],
+        fixer: false,
     },
     GameProfile {
         id: "SRMI",
@@ -60,6 +82,8 @@ pub const PROFILES: &[GameProfile] = &[
         exe_names: &["StarRail.exe"],
         folder_names: &["Star Rail Games"],
         game_banana_id: 18366,
+        character_path: &["Skins", "Characters"],
+        fixer: false,
     },
     GameProfile {
         id: "WWMI",
@@ -69,6 +93,8 @@ pub const PROFILES: &[GameProfile] = &[
         exe_names: &["Wuthering Waves.exe"],
         folder_names: &["Wuthering Waves Game"],
         game_banana_id: 20357,
+        character_path: &["Skins"],
+        fixer: false,
     },
     GameProfile {
         id: "EFMI",
@@ -78,6 +104,8 @@ pub const PROFILES: &[GameProfile] = &[
         exe_names: &["Endfield.exe"],
         folder_names: &["EndField Game"],
         game_banana_id: 21842,
+        character_path: &["Skins", "Operators"],
+        fixer: false,
     },
     GameProfile {
         id: "HIMI",
@@ -87,6 +115,8 @@ pub const PROFILES: &[GameProfile] = &[
         exe_names: &["BH3.exe"],
         folder_names: &["Games"],
         game_banana_id: 10349,
+        character_path: &["Skins", "Characters"],
+        fixer: false,
     },
 ];
 
@@ -142,6 +172,11 @@ mod tests {
             assert!(!profile.folder_names.is_empty(), "{} has no game folder", profile.id);
             assert!(profile.game_banana_id > 0, "{} has no GameBanana row", profile.id);
             assert_eq!(profile.id.to_ascii_uppercase(), profile.id, "ids are upper case");
+            assert!(
+                !profile.character_path.is_empty(),
+                "{} has no path to its character categories",
+                profile.id
+            );
         }
     }
 
@@ -150,6 +185,17 @@ mod tests {
         let profile = resolve(DEFAULT_GAME);
         assert_eq!(profile.game, "Zenless Zone Zero");
         assert_eq!(profile.game_banana_id, 19567);
+    }
+
+    #[test]
+    fn the_fixer_covers_exactly_the_games_that_publish_hash_data() {
+        let covered: Vec<&str> = all()
+            .iter()
+            .filter(|profile| profile.fixer)
+            .map(|profile| profile.id)
+            .collect();
+
+        assert_eq!(covered, ["ZZMI"]);
     }
 
     #[test]

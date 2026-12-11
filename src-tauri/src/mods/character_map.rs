@@ -21,11 +21,19 @@
 //! is left unnamed (the post-install dialog asks) instead of being filed under
 //! the group's own name.
 //!
-//! Every category carries GameBanana's own icon URL, and every character its
-//! portrait from the Zenless Zone Zero Wiki, which is what lets the sidebar
-//! draw a character added upstream without a new release of the app. The wiki
-//! files are the same `Agent <Name> Circle Icon.png` set the bundled roster
-//! icons were generated from, so a synced icon looks like a shipped one.
+//! The category that holds the characters is per game, and GameBanana names it
+//! differently in every one: Zenless is pinned to its `Character Skins` row,
+//! while another game resolves the chain in
+//! [`crate::games::GameProfile::character_path`] against the live tree
+//! (`Skins/Characters`, `Skins/Operators`, or a flat `Skins`).
+//!
+//! Every character carries an icon: GameBanana's own category image, overridden
+//! on Zenless by the character's portrait from the Zenless Zone Zero Wiki
+//! (`Agent <Name> Circle Icon.png`, the same files the bundled roster icons were
+//! generated from). GameBanana's images are served to the webview directly; the
+//! wiki's CDN refuses browser requests, so the app downloads those itself. Either
+//! way the sidebar draws a character added upstream without a new release of the
+//! app.
 //!
 //! The bundled baseline (generated from a live fetch, see
 //! `assets/character-map.baseline.json`) is the offline fallback and carries the
@@ -44,6 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::client::get_json;
 use crate::error::{AppError, AppResult};
+use crate::games::GameProfile;
 use crate::mods::characters;
 
 /// `https://gamebanana.com/mods/cats/30305` — the Zenless Zone Zero
@@ -66,7 +75,10 @@ pub const MAP_FILE: &str = "character-map.json";
 /// character the bundled roster has no image for.
 /// 5: that portrait is the only synced icon; GameBanana's category image is no
 /// longer carried.
-pub const MAP_VERSION: u32 = 5;
+/// 6: GameBanana's category image is carried again, as the icon every game has
+/// (the wiki only describes Zenless), alongside the wiki portrait that overrides
+/// it there.
+pub const MAP_VERSION: u32 = 6;
 
 /// How many container categories one refresh will ask for children. Today the
 /// ZZZ tree has two or three; the bound keeps a pathological category tree from
@@ -87,13 +99,16 @@ fn endpoint(category_id: u64) -> String {
 // ---------------------------------------------------------------------------
 
 /// One child of the Character Skins category. The endpoint returns a bare JSON
-/// array; `_sUrl` carries the category id (`.../mods/cats/30309`).
+/// array; `_sUrl` carries the category id (`.../mods/cats/30309`) and
+/// `_sIconUrl` the image GameBanana shows for it.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawSubCategory {
     #[serde(rename = "_sName", default)]
     pub name: String,
     #[serde(rename = "_sUrl", default)]
     pub url: Option<String>,
+    #[serde(rename = "_sIconUrl", default)]
+    pub icon_url: Option<String>,
 }
 
 fn category_id_from_url(url: Option<&str>) -> Option<u64> {
@@ -121,6 +136,10 @@ pub struct CategoryMapping {
     /// GameBanana name.
     #[serde(default)]
     pub auto: bool,
+    /// GameBanana's own image for this category. Every game has one, so it is
+    /// the icon a character is drawn with unless a wiki portrait overrides it.
+    #[serde(default)]
+    pub icon_url: Option<String>,
     /// The Zenless Zone Zero Wiki's portrait for this character
     /// (`Agent <Name> Circle Icon.png`), resolved on every sync so a character
     /// added upstream gets the same round icon the bundled roster ships. It is
@@ -195,18 +214,20 @@ impl ResolvedCharacter {
     }
 }
 
-/// One category's GameBanana portrait, so the sidebar can draw a character the
-/// bundled roster has no image for without an app update.
+/// One category's icon, so the sidebar can draw a character the bundled roster
+/// has no image for without an app update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterIcon {
     /// The category a mod is filed under: a roster name, a GameBanana name, or a
     /// container's own name.
     pub character: String,
-    /// The wiki file the portrait came from.
+    /// Where the image comes from: the Zenless Zone Zero Wiki file for a Zenless
+    /// character it resolved one for, GameBanana's own category image otherwise.
     pub url: String,
     /// Absolute path of the downloaded copy, served over the asset protocol.
-    /// `None` until the sync has cached the file (or when it could not).
+    /// Only the wiki's files are downloaded (its CDN refuses browser requests);
+    /// a GameBanana image is rendered from its URL, so `path` stays `None`.
     pub path: Option<String>,
 }
 
@@ -214,6 +235,9 @@ pub struct CharacterIcon {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterMapStatus {
+    /// Importer id the mapping belongs to, so the UI names the game it describes
+    /// instead of assuming the active one.
+    pub game: String,
     pub version: u32,
     pub category_id: u64,
     pub source: String,
@@ -222,7 +246,8 @@ pub struct CharacterMapStatus {
     pub endpoint: String,
     /// Character categories: every subcategory, minus the containers.
     pub subcategories: u32,
-    /// Subcategories whose category name the roster supplies.
+    /// Subcategories whose category name the bundled roster supplies. Only the
+    /// roster's own game can have any; another game names every category itself.
     pub roster: u32,
     /// Subcategories the roster does not name. They are first-class categories
     /// all the same; this is diagnostic only.
@@ -231,10 +256,14 @@ pub struct CharacterMapStatus {
     /// characters themselves.
     pub containers: u32,
     pub auto_names: Vec<String>,
-    /// GameBanana's portrait for every category, keyed by the name it resolves
-    /// to. Empty until a sync has carried icons.
+    /// Every character category's name, in display order: the list a character
+    /// picker offers for this game.
+    pub characters: Vec<String>,
+    /// The icon of every character category, keyed by the name it resolves to.
+    /// Empty until a sync has carried icons.
     pub icons: Vec<CharacterIcon>,
-    /// How many character categories carry the wiki's own portrait.
+    /// How many character categories carry the Zenless Zone Zero Wiki's own
+    /// portrait (the bundled roster icons come from the same wiki files).
     pub wiki_icons: u32,
     pub error: Option<String>,
     /// True when the last refresh replaced the mapping.
@@ -387,27 +416,51 @@ impl CharacterMap {
             .collect()
     }
 
-    /// The portrait for every *character* category the wiki resolved one for.
-    /// Containers are left out: they are not characters, so their portrait has
-    /// no name to be looked up under.
+    /// The icon of every *character* category, keyed by the name it resolves to.
+    /// A wiki portrait wins where the sync resolved one (Zenless); every other
+    /// game draws GameBanana's own category image. Containers are left out: they
+    /// are not characters, so their image has no name to be looked up under.
     pub fn icons(&self) -> Vec<CharacterIcon> {
         self.entries
             .iter()
             .filter(|entry| !entry.container)
             .filter_map(|entry| {
-                let url = entry.wiki_icon_url.as_ref()?;
-                let path = entry
-                    .wiki_icon_path
-                    .as_ref()
-                    .filter(|path| Path::new(path).is_file())
-                    .cloned();
+                // The cached wiki file is local, so prefer it; the remote wiki
+                // URL is worse than GameBanana's image for a webview, but it is
+                // what a sync that could not download would leave behind.
+                let (url, path) = match entry.wiki_icon_url.as_ref() {
+                    Some(wiki) => (
+                        wiki.clone(),
+                        entry
+                            .wiki_icon_path
+                            .as_ref()
+                            .filter(|path| Path::new(path).is_file())
+                            .cloned(),
+                    ),
+                    None => (entry.icon_url.clone()?, None),
+                };
+
                 Some(CharacterIcon {
                     character: entry.character.clone(),
-                    url: url.clone(),
+                    url,
                     path,
                 })
             })
             .collect()
+    }
+
+    /// Every character category's name, in display order: what a character
+    /// picker offers for the game this mapping belongs to.
+    pub fn character_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.container)
+            .map(|entry| entry.character.clone())
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        names
     }
 
     /// Attach the wiki portraits a sync resolved, keyed by [`category_key`] of
@@ -449,13 +502,16 @@ impl CharacterMap {
         self.error = Some(message);
     }
 
-    pub fn status(&self, updated: bool) -> CharacterMapStatus {
+    /// Snapshot for the diagnostics surface. `game` is the importer the mapping
+    /// belongs to, so a status read after a switch still names its own game.
+    pub fn status(&self, game: &str, updated: bool) -> CharacterMapStatus {
         let auto_names = self.auto_names();
         let auto = auto_names.len() as u32;
         let containers = self.entries.iter().filter(|entry| entry.container).count() as u32;
         let subcategories = (self.entries.len() as u32).saturating_sub(containers);
 
         CharacterMapStatus {
+            game: game.to_string(),
             version: self.version,
             category_id: self.category_id,
             source: self.source.clone(),
@@ -467,6 +523,7 @@ impl CharacterMap {
             auto,
             containers,
             auto_names,
+            characters: self.character_names(),
             icons: self.icons(),
             wiki_icons: self
                 .entries
@@ -501,6 +558,10 @@ fn push_mapping(
         game_banana_name: name.to_string(),
         character: roster.map(str::to_string).unwrap_or_else(|| name.to_string()),
         auto: roster.is_none(),
+        icon_url: item
+            .icon_url
+            .clone()
+            .filter(|url| url.starts_with("https://")),
         wiki_icon_url: None,
         wiki_icon_path: None,
         container,
@@ -555,28 +616,40 @@ static MAPS: LazyLock<RwLock<HashMap<u64, Arc<CharacterMap>>>> =
 /// Serializes refreshes so two triggers cannot race the file or the mapping.
 static SYNC_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-/// The active game's mapping, opening the game's default on first use.
-fn current_map() -> Arc<CharacterMap> {
-    let game = crate::api::game_id();
+/// One game's mapping, opening that game's default on first use.
+fn map_for(game: &'static GameProfile) -> Arc<CharacterMap> {
+    let id = game.game_banana_id;
     if let Some(map) = MAPS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&game)
+        .get(&id)
     {
         return map.clone();
     }
 
     let mut maps = MAPS.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-    maps.entry(game)
-        .or_insert_with(|| Arc::new(baseline_for(game)))
+    maps.entry(id)
+        .or_insert_with(|| Arc::new(baseline_for(id)))
         .clone()
 }
 
-fn publish(map: &CharacterMap) {
+/// The active game's mapping.
+fn current_map() -> Arc<CharacterMap> {
+    map_for(crate::api::active_game())
+}
+
+/// Publish a mapping under the game it was built for. A refresh that finishes
+/// after the user switched games still stores its result — under its own game,
+/// never the one that happens to be active by then — and only the active game's
+/// names reach the scanner, which reads one vocabulary at a time.
+fn publish(game: &'static GameProfile, map: &CharacterMap) {
     {
-        let game = crate::api::game_id();
         let mut maps = MAPS.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-        maps.insert(game, Arc::new(map.clone()));
+        maps.insert(game.game_banana_id, Arc::new(map.clone()));
+    }
+
+    if crate::api::game_id() != game.game_banana_id {
+        return;
     }
 
     // The scanner resolves a mod onto these names, so an auto-registered
@@ -592,11 +665,6 @@ fn publish(map: &CharacterMap) {
     );
 }
 
-/// The current mapping, cloned for callers that need more than one lookup.
-pub fn snapshot() -> CharacterMap {
-    (*current_map()).clone()
-}
-
 /// Resolve one GameBanana subcategory name against the current mapping. Cheap
 /// enough to call per browse result: a read lock, no allocation of the map.
 pub fn resolve_subcategory(name: &str) -> ResolvedCharacter {
@@ -604,13 +672,14 @@ pub fn resolve_subcategory(name: &str) -> ResolvedCharacter {
 }
 
 pub fn status() -> CharacterMapStatus {
-    current_map().status(false)
+    current_map().status(crate::api::active_game().id, false)
 }
 
-/// Load the persisted mapping, falling back to the bundled baseline. Called once
-/// during app setup, before any command runs.
+/// Load the persisted mapping of the active game, falling back to its bundled
+/// baseline. Called once during app setup and on every profile switch.
 pub fn load(config_dir: &Path) -> CharacterMap {
-    let path = path_in(config_dir);
+    let game = crate::api::active_game();
+    let path = path_in(config_dir, game);
     let map = match std::fs::read_to_string(&path) {
         Ok(raw) => match serde_json::from_str::<CharacterMap>(&raw) {
             Ok(map) if map.version == MAP_VERSION && !map.entries.is_empty() => CharacterMap {
@@ -624,51 +693,50 @@ pub fn load(config_dir: &Path) -> CharacterMap {
                     path.display(),
                     map.version
                 );
-                baseline_for(crate::api::game_id())
+                baseline_for(game.game_banana_id)
             }
             Err(error) => {
                 log::warn!("Ignoring invalid character map {}: {error}", path.display());
-                baseline_for(crate::api::game_id())
+                baseline_for(game.game_banana_id)
             }
         },
-        Err(_) => baseline_for(crate::api::game_id()),
+        Err(_) => baseline_for(game.game_banana_id),
     };
 
-    publish(&map);
+    publish(game, &map);
     map
 }
 
 /// The bundled roster only describes Zenless Zone Zero. Other games start
-/// empty and take their categories from their own GameBanana tree, so a Genshin
-/// mod can never be filed under a ZZZ agent.
+/// empty — their characters are the ones their own GameBanana tree lists — so a
+/// Genshin mod can never be filed under a ZZZ agent.
 fn baseline_for(game: u64) -> CharacterMap {
     if game == crate::api::DEFAULT_GAME_ID {
         CharacterMap::baseline()
     } else {
         CharacterMap {
-            source: "categories".to_string(),
+            source: "empty".to_string(),
             category_id: 0,
             ..CharacterMap::default()
         }
     }
 }
 
-/// Per-game map file. The Zenless mapping keeps the pre-profile file name so an
-/// installed copy is adopted instead of rebuilt.
-pub fn path_in(config_dir: &Path) -> PathBuf {
-    let game = crate::api::game_id();
-    if game == crate::api::DEFAULT_GAME_ID {
+/// One game's map file. The Zenless mapping keeps the pre-profile file name so
+/// an installed copy is adopted instead of rebuilt.
+pub fn path_in(config_dir: &Path, game: &GameProfile) -> PathBuf {
+    if game.game_banana_id == crate::api::DEFAULT_GAME_ID {
         let legacy = config_dir.join(MAP_FILE);
         if legacy.exists() {
             return legacy;
         }
     }
 
-    config_dir.join(format!("character-map-{game}.json"))
+    config_dir.join(format!("character-map-{}.json", game.game_banana_id))
 }
 
-fn save(config_dir: &Path, map: &CharacterMap) {
-    let path = path_in(config_dir);
+fn save(config_dir: &Path, game: &GameProfile, map: &CharacterMap) {
+    let path = path_in(config_dir, game);
     let temp = path.with_extension("json.tmp");
 
     let json = match serde_json::to_string_pretty(map) {
@@ -808,10 +876,10 @@ fn wiki_icon_title(character: &str) -> String {
 /// (Eldreda) … Circle Icon.png`, not `Agent Eldreda Sunbringer …` — is looked up
 /// through the file-namespace search. Failures are logged and skipped: an icon
 /// is decoration, so a wiki outage must never fail the mapping refresh.
-async fn fetch_wiki_icons(names: Vec<String>) -> HashMap<String, String> {
-    // The portrait wiki is Zenless-only; another game's characters get their
-    // GameBanana category art or the letter tile instead of a wrong portrait.
-    if crate::api::game_id() != crate::api::DEFAULT_GAME_ID {
+async fn fetch_wiki_icons(game: &GameProfile, names: Vec<String>) -> HashMap<String, String> {
+    // The portrait wiki is Zenless-only; another game's characters keep
+    // GameBanana's own category image instead of a wrong portrait.
+    if game.game_banana_id != crate::api::DEFAULT_GAME_ID {
         return HashMap::new();
     }
 
@@ -1043,7 +1111,17 @@ async fn cache_wiki_icons(config_dir: &Path, map: &mut CharacterMap, previous: &
         .count();
     log::info!("Cached {cached} character portraits in {}", dir.display());
 
-    // Drop the portraits of characters the map no longer has.
+    // Drop the portraits of characters the map no longer has. Only the game
+    // whose portraits live in this folder prunes it: another game's (empty) sync
+    // would otherwise delete the Zenless cache it shares the folder with.
+    let owns_the_folder = map
+        .entries
+        .iter()
+        .any(|entry| entry.wiki_icon_url.is_some());
+    if !owns_the_folder {
+        return;
+    }
+
     if let Ok(read) = std::fs::read_dir(&dir) {
         for entry in read.flatten() {
             let path = entry.path();
@@ -1115,27 +1193,40 @@ async fn fetch_icon(url: &str) -> AppResult<Vec<u8>> {
 pub async fn refresh(config_dir: &Path, force: bool) -> CharacterMapStatus {
     let _guard = SYNC_LOCK.lock().await;
 
-    let current = snapshot();
+    // The game is bound for the whole refresh: the network calls take seconds,
+    // and a switch in the middle must not resolve this game's categories, write
+    // its file or leave its names in the scanner's vocabulary.
+    let game = crate::api::active_game();
+    let current = (*map_for(game)).clone();
     if !force && !is_stale(&current) {
-        return current.status(false);
+        return current.status(game.id, false);
     }
 
-    let category_id = match character_root(config_dir).await {
+    let category_id = match character_root(game, config_dir).await {
         Ok(id) => id,
         Err(message) => {
             let mut failed = current;
             failed.apply_failure(message);
-            publish(&failed);
-            return failed.status(false);
+            publish(game, &failed);
+            return failed.status(game.id, false);
         }
     };
 
+    // The container probe asks each unnamed category for children, which is how
+    // the ZZZ tree's group rows become their members. A game whose characters
+    // were already resolved by name does not need it, and paying it there would
+    // mean a dozen requests for nothing (every category of another game is
+    // unnamed, since the roster describes Zenless).
+    let probe_containers = game.game_banana_id == crate::api::DEFAULT_GAME_ID;
+
     refresh_with(
         config_dir,
+        game,
         category_id,
+        probe_containers,
         || fetch_subcategories(category_id),
         fetch_container_children,
-        fetch_wiki_icons,
+        |names| fetch_wiki_icons(game, names),
     )
     .await
 }
@@ -1143,33 +1234,77 @@ pub async fn refresh(config_dir: &Path, force: bool) -> CharacterMapStatus {
 /// The GameBanana category that holds the active game's characters.
 ///
 /// Zenless is pinned to its Character Skins row, which the roster was built
-/// from. Every other game names that row differently, so it is found by name in
-/// the game's own root categories — the same tree the browse page draws. No
-/// candidate means no guess: filing weapons or UI under characters is worse than
-/// an empty sidebar.
-async fn character_root(config_dir: &Path) -> Result<u64, String> {
-    let game = crate::api::active_game();
+/// from. Every other game names that row differently, so
+/// [`crate::games::GameProfile::character_path`] says how to find it — the row
+/// the browse page lists (`Skins`), then the level under it when a game nests
+/// its characters one deeper (`Characters`, `Operators`). Walking it beats
+/// guessing: filing weapons or UI under characters is worse than an empty
+/// sidebar. No such row means no guess either, and the message says which name
+/// was missing.
+async fn character_root(
+    game: &'static GameProfile,
+    config_dir: &Path,
+) -> Result<u64, String> {
     if game.game_banana_id == crate::api::DEFAULT_GAME_ID {
         return Ok(SKINS_CATEGORY_ID);
     }
 
+    let Some((first, rest)) = game.character_path.split_first() else {
+        return Err(format!("{} has no character category path.", game.id));
+    };
+
+    let mut id = root_category(game, config_dir, first).await?;
+    for name in rest {
+        id = child_category(game, id, name).await?;
+    }
+    Ok(id)
+}
+
+/// The game's root mod category named `name` — the same rows the browse page
+/// shows as category chips.
+async fn root_category(
+    game: &GameProfile,
+    config_dir: &Path,
+    name: &str,
+) -> Result<u64, String> {
     let chips = crate::api::gamebanana::categories(config_dir)
         .await
         .map_err(|error| format!("Could not read the category tree: {error}"))?;
 
     chips
-        .iter()
-        .filter(|chip| chip.name.to_ascii_lowercase().contains("character"))
-        .max_by_key(|chip| chip.count)
+        .into_iter()
+        .find(|chip| category_key(&chip.name) == category_key(name))
         .map(|chip| chip.id)
-        .ok_or_else(|| format!("GameBanana lists no character category for {}.", game.game))
+        .ok_or_else(|| format!("GameBanana lists no `{name}` category for {}.", game.game))
+}
+
+/// The child of `parent` named `name`, one level down the same tree.
+async fn child_category(game: &GameProfile, parent: u64, name: &str) -> Result<u64, String> {
+    let children = fetch_subcategories(parent)
+        .await
+        .map_err(|error| format!("Could not read category {parent}: {error}"))?;
+
+    children
+        .iter()
+        .find(|child| category_key(&child.name) == category_key(name))
+        .and_then(|child| category_id_from_url(child.url.as_deref()))
+        .ok_or_else(|| {
+            format!(
+                "GameBanana lists no `{name}` category under {parent} for {}.",
+                game.game
+            )
+        })
 }
 
 /// [`refresh`] with injectable fetches, so tests can exercise the failure and
-/// container paths without touching the network.
+/// container paths without touching the network. `probe_containers` asks the
+/// unnamed categories for children (see [`refresh`]); `game` is the profile the
+/// whole refresh belongs to.
 async fn refresh_with<F, Fut, C, CFut, W, WFut>(
     config_dir: &Path,
+    game: &'static GameProfile,
     category_id: u64,
+    probe_containers: bool,
     fetch: F,
     fetch_children: C,
     fetch_icons: W,
@@ -1182,11 +1317,16 @@ where
     W: FnOnce(Vec<String>) -> WFut,
     WFut: Future<Output = HashMap<String, String>>,
 {
-    let current = snapshot();
+    let current = (*map_for(game)).clone();
 
     match fetch().await {
         Ok(raw) => {
-            let children = fetch_children(container_candidates(&raw)).await;
+            let candidates = if probe_containers {
+                container_candidates(&raw)
+            } else {
+                Vec::new()
+            };
+            let children = fetch_children(candidates).await;
             match CharacterMap::build(category_id, &raw, &children, now_secs()) {
                 Ok(mut next) => {
                     let names: Vec<String> = next
@@ -1197,20 +1337,26 @@ where
                         .collect();
                     let wiki = fetch_icons(names).await;
                     next.apply_wiki_icons(&wiki);
-                    next.merge_previous(&current);
-                    next.merge_wiki_icons(&current);
+                    // Only a previous mapping of the same category root may
+                    // contribute names: a switch mid-refresh, or a tree that
+                    // moved, leaves another vocabulary behind, and adopting its
+                    // characters would file this game's mods under them.
+                    if current.category_id == next.category_id {
+                        next.merge_previous(&current);
+                        next.merge_wiki_icons(&current);
+                    }
                     cache_wiki_icons(config_dir, &mut next, &current).await;
-                    save(config_dir, &next);
-                    publish(&next);
-                    next.status(true)
+                    save(config_dir, game, &next);
+                    publish(game, &next);
+                    next.status(game.id, true)
                 }
                 Err(message) => {
                     // Unknown shape: keep the last good entries and say why the
                     // refresh was skipped.
                     let mut failed = current;
                     failed.apply_failure(message);
-                    publish(&failed);
-                    failed.status(false)
+                    publish(game, &failed);
+                    failed.status(game.id, false)
                 }
             }
         }
@@ -1218,8 +1364,8 @@ where
             log::warn!("Character map refresh failed, keeping the previous mapping: {error}");
             let mut failed = current;
             failed.apply_failure(error.to_string());
-            publish(&failed);
-            failed.status(false)
+            publish(game, &failed);
+            failed.status(game.id, false)
         }
     }
 }
@@ -1268,7 +1414,7 @@ mod tests {
     fn an_unknown_subcategory_auto_registers_as_its_own_category() {
         let map = fixture_map();
 
-        let status = map.status(false);
+        let status = map.status(crate::games::DEFAULT_GAME, false);
         assert_eq!(status.subcategories, 5);
         assert_eq!(status.roster, 4);
         assert_eq!(status.auto, 1);
@@ -1310,7 +1456,7 @@ mod tests {
 
         let map =
             CharacterMap::build(SKINS_CATEGORY_ID, &raw(root), &nested, 1_700_000_000).expect("map");
-        let status = map.status(false);
+        let status = map.status(crate::games::DEFAULT_GAME, false);
 
         assert_eq!(status.subcategories, 3);
         assert_eq!(status.roster, 0);
@@ -1435,7 +1581,7 @@ mod tests {
             Some("https://static.wikia.nocookie.net/ellen.png")
         );
         assert_eq!(icon("Nova Quill"), None);
-        assert_eq!(map.status(false).wiki_icons, 1);
+        assert_eq!(map.status(crate::games::DEFAULT_GAME, false).wiki_icons, 1);
     }
 
     #[test]
@@ -1547,8 +1693,8 @@ mod tests {
 
         assert_eq!(after.entries, before.entries);
         assert_eq!(after.fetched_at, before.fetched_at);
-        let status = after.status(false);
-        assert_eq!(status.roster, before.status(false).roster);
+        let status = after.status(crate::games::DEFAULT_GAME, false);
+        assert_eq!(status.roster, before.status(crate::games::DEFAULT_GAME, false).roster);
         assert_eq!(status.auto_names, vec!["Nova Quill".to_string()]);
         assert!(status
             .error
@@ -1562,12 +1708,14 @@ mod tests {
         let _guard = characters::registry_test_lock();
         let config = temp_dir("offline");
         let base = fixture_map();
-        save(&config, &base);
-        publish(&base);
+        save(&config, crate::api::active_game(), &base);
+        publish(crate::api::active_game(), &base);
 
         let status = tauri::async_runtime::block_on(refresh_with(
             &config,
+            crate::api::active_game(),
             SKINS_CATEGORY_ID,
+            true,
             || async {
                 Err(AppError::GameBanana(
                     "offline: could not reach gamebanana.com".to_string(),
@@ -1591,7 +1739,7 @@ mod tests {
         )
         .expect("fixture map");
         assert_eq!(base.entries, reloaded.entries);
-        assert!(path_in(&config).exists());
+        assert!(path_in(&config, crate::api::active_game()).exists());
 
         let _ = std::fs::remove_dir_all(&config);
     }
@@ -1615,11 +1763,12 @@ mod tests {
     fn bundled_baseline_covers_every_live_roster_category() {
         // Generated from https://gamebanana.com/apiv11/ModCategory/30305/SubCategories
         // and the children of every category the roster does not name, on
-        // 2026-12-03: 70 categories, 64 named by the roster, 5 auto-registered
+        // 2026-12-03 and re-fetched with GameBanana's own category image on
+        // 2026-12-11: 70 categories, 64 named by the roster, 5 auto-registered
         // under their GameBanana names, and `Sunbringer` kept as the container
         // of Eldreda, Lindverne and Dracaene.
         let baseline = CharacterMap::baseline();
-        let status = baseline.status(false);
+        let status = baseline.status(crate::games::DEFAULT_GAME, false);
 
         assert_eq!(status.category_id, SKINS_CATEGORY_ID);
         assert_eq!(status.subcategories, 69);
@@ -1644,9 +1793,9 @@ mod tests {
         let kafka = baseline.resolve("Kafka");
         assert_eq!(kafka.character.as_deref(), Some("Kafka"));
         assert!(kafka.auto);
-        // The brand-new Sunbringer characters come from the live tree with their
-        // own GameBanana portraits, so a machine that has never synced draws them
-        // without waiting for a release.
+        // The brand-new Sunbringer characters come from the live tree; the
+        // baseline carries GameBanana's own image for every one of them, so a
+        // machine that has never synced lists them with an icon.
         for character in [
             "Eldreda Sunbringer",
             "Lindverne Sunbringer",
@@ -1656,15 +1805,22 @@ mod tests {
                 baseline.resolve(character).character.as_deref(),
                 Some(character)
             );
-            // Icons come from the wiki at sync time, so the offline baseline
-            // carries none; the bundled roster images still cover the shipped
-            // characters.
-            assert!(
-                status.icons.is_empty(),
-                "{:?}",
-                status.icons
-            );
         }
+        // Every character is listed and offers an icon; the container is not one.
+        assert_eq!(status.characters.len(), 69);
+        assert!(status.characters.iter().any(|name| name == "Ellen Joe"));
+        assert_eq!(status.icons.len(), 69);
+        assert!(status
+            .icons
+            .iter()
+            .any(|icon| icon.character == "Eldreda Sunbringer"));
+        assert!(!status
+            .icons
+            .iter()
+            .any(|icon| icon.character == "Sunbringer"));
+        assert!(status.icons.iter().all(|icon| icon.path.is_none()));
+        // The Zenless wiki portraits are what a sync adds on top of GameBanana's.
+        assert_eq!(status.wiki_icons, 0);
         // The container is not a character of its own.
         assert!(!status.auto_names.iter().any(|name| name == "Sunbringer"));
     }
@@ -1676,6 +1832,126 @@ mod tests {
         assert_eq!(resolved.character.as_deref(), Some("Future Character"));
         assert!(resolved.auto);
         assert_eq!(map.resolve("   ").character, None);
+    }
+
+    /// GameBanana's own category image is the icon every game has; a wiki
+    /// portrait resolved for the same character overrides it.
+    #[test]
+    fn every_character_carries_an_icon_and_the_wiki_portrait_wins() {
+        let listed = r#"[
+            {"_sName": "Ellen Joe", "_sUrl": "https://gamebanana.com/mods/cats/30341",
+             "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/ellen.png"},
+            {"_sName": "Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/46553",
+             "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/group.png"},
+            {"_sName": "Rover", "_sUrl": "https://gamebanana.com/mods/cats/60001",
+             "_sIconUrl": "http://images.gamebanana.com/img/ico/ModCategory/insecure.png"}
+        ]"#;
+        let nested = r#"[
+            {"_sName": "Eldreda Sunbringer", "_sUrl": "https://gamebanana.com/mods/cats/46554",
+             "_sIconUrl": "https://images.gamebanana.com/img/ico/ModCategory/eldreda.png"}
+        ]"#;
+        let mut children = HashMap::new();
+        children.insert(46553, raw(nested));
+
+        let mut map =
+            CharacterMap::build(SKINS_CATEGORY_ID, &raw(listed), &children, 1).expect("map");
+
+        // Only characters with an image are offered: GameBanana's own category
+        // image for the rows that have a usable one, never a container's (a
+        // group is not a character) and never a non-https URL.
+        assert_eq!(
+            map.icons()
+                .into_iter()
+                .map(|icon| icon.character)
+                .collect::<Vec<_>>(),
+            vec!["Eldreda Sunbringer".to_string(), "Ellen Joe".to_string()]
+        );
+        assert!(map.icons().iter().all(|icon| icon.path.is_none()));
+        assert!(map
+            .icons()
+            .iter()
+            .all(|icon| icon.url.starts_with("https://")));
+
+        let mut wiki = HashMap::new();
+        wiki.insert(
+            category_key("Ellen Joe"),
+            "https://static.wikia.nocookie.net/zenless/ellen.webp".to_string(),
+        );
+        map.apply_wiki_icons(&wiki);
+
+        let ellen = map
+            .icons()
+            .into_iter()
+            .find(|icon| icon.character == "Ellen Joe")
+            .expect("ellen icon");
+        assert_eq!(ellen.url, "https://static.wikia.nocookie.net/zenless/ellen.webp");
+
+        // The list a picker offers, containers excluded.
+        assert_eq!(
+            map.character_names(),
+            vec![
+                "Eldreda Sunbringer".to_string(),
+                "Ellen Joe".to_string(),
+                "Rover".to_string()
+            ]
+        );
+    }
+
+    /// Manual: the row that holds a game's characters is a fact about
+    /// GameBanana's live tree, and the paths are resolved against it rather than
+    /// guessed — this walks every profile's path and runs one non-Zenless sync
+    /// end to end. Ids verified 2026-12-11.
+    #[test]
+    #[ignore = "manual: hits the live GameBanana API"]
+    fn game_character_rows_resolve_against_the_live_tree() {
+        let _guard = characters::registry_test_lock();
+        let config = temp_dir("live-games");
+
+        for (id, expected) in [
+            ("ZZMI", SKINS_CATEGORY_ID),
+            ("GIMI", 18140),
+            ("SRMI", 22832),
+            ("WWMI", 29524),
+            ("EFMI", 42770),
+            ("HIMI", 23620),
+        ] {
+            crate::api::set_active_game(id);
+            let resolved = tauri::async_runtime::block_on(character_root(crate::api::active_game(), &config))
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+            assert_eq!(resolved, expected, "{id} character row");
+        }
+
+        // Genshin's characters come from `Skins/Characters` — a name walk, not a
+        // guess — and every one of them carries GameBanana's own icon.
+        crate::api::set_active_game("GIMI");
+        let status = tauri::async_runtime::block_on(refresh(&config, true));
+
+        assert_eq!(status.game, "GIMI");
+        assert!(status.error.is_none(), "{:?}", status.error);
+        // The ZZZ roster names nothing in another game's profile.
+        assert_eq!(status.roster, 0);
+        assert!(characters::category_character("Ellen Joe").is_none());
+        assert!(status.characters.len() > 100, "{}", status.characters.len());
+        assert!(status.characters.iter().any(|name| name == "Mona"));
+        assert!(status.characters.iter().any(|name| name == "Razor"));
+        assert_eq!(status.icons.len(), status.characters.len());
+        assert!(
+            status
+                .icons
+                .iter()
+                .all(|icon| icon.url.contains("gamebanana.com")),
+            "{:?}",
+            status.icons.first()
+        );
+        // Containers and non-character rows came through as categories, so the
+        // picker can offer them too.
+        assert!(!status.characters.iter().any(|name| name == "Characters"));
+        // Saved under the game's own file, next to Zenless's.
+        assert!(config.join("character-map-8552.json").exists());
+
+        crate::api::set_active_game("ZZMI");
+        load(&config);
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     fn temp_dir(tag: &str) -> PathBuf {

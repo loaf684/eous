@@ -1,6 +1,7 @@
 import { call } from "@/lib/api/client";
 import type {
   DetectedModsDir,
+  GameIcon,
   ModsDirState,
   Settings,
   SettingsView,
@@ -32,5 +33,14 @@ export const settingsApi = {
   /** Switch the managed game; the active Mods folder follows that game's link. */
   setActiveGame(game: string): Promise<SettingsView> {
     return call<SettingsView>("set_active_game", { game });
+  },
+
+  /**
+   * Icons for the game switcher, one entry per game. The command only ever
+   * resolves: a game whose icon GameBanana does not have comes back with
+   * `iconUrl: null`.
+   */
+  gameIcons(): Promise<GameIcon[]> {
+    return call<GameIcon[]>("get_game_icons");
   },
 };

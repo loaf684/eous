@@ -1,17 +1,28 @@
 /** Types mirroring `src-tauri/src/mesh_loader/model.rs`. */
 
+/**
+ * The index codec the backend encoded a part's `indices` with: the triangle
+ * codec packs 16-bit indices, the sequence codec carries 32-bit ones.
+ */
+export type IndexFormat = "u16" | "u32";
+
 export interface MeshPart {
   name: string;
   vertexCount: number;
   triangleCount: number;
-  /** base64 of little-endian f32 triples (x, y, z). */
+  /**
+   * base64 of a meshoptimizer-encoded stream of f32 xyz vertices, decoded with
+   * `@/features/preview/meshopt`.
+   */
   positions: string;
-  /** base64 of little-endian f32 triples (nx, ny, nz). */
+  /** The same, for the computed, area-weighted normals. */
   normals: string;
-  /** base64 of little-endian f32 pairs (u, v); zeros when the part has no UVs. */
+  /** The same, for f32 uv pairs; empty when the part has no UVs. */
   uvs: string;
-  /** base64 of little-endian u32 indices. */
+  /** base64 of a meshoptimizer-encoded index stream, read with `indexFormat`. */
   indices: string;
+  /** Which index codec encoded `indices`. */
+  indexFormat: IndexFormat;
   /**
    * Key into `MeshPreview.textures` for the colour map this part is painted
    * with, when the mod ships one. Parts that bind one file share its entry.

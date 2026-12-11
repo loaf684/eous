@@ -20,6 +20,7 @@ import { useBrowseStore } from "@/store/browse";
 import { useDownloadStore } from "@/store/download";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
+import { useSettingsStore } from "@/store/settings";
 import { useUpdatesStore } from "@/store/updates";
 import type { BrowseSort, NsfwFilter } from "@/types/gamebanana";
 import { BrowseCard, BrowseCardSkeleton } from "./BrowseCard";
@@ -64,10 +65,13 @@ const NSFW_OPTIONS: { value: NsfwFilter; label: string }[] = [
 /** One segment's width; the thumb and buttons share `w-[60px]`. */
 const NSFW_SEGMENT_PX = 60;
 
-/** Suggestions for the character field: the canonical display names the
- *  scanner maps every mod onto. GameBanana's subcategory names are matched by
- *  substring, so partial names like "Ellen" work too. */
-const CHARACTER_SUGGESTIONS = [
+/** Offline suggestions for the Zenless character field: the canonical display
+ *  names the scanner maps every mod onto, which is what the bundled roster
+ *  ships. Another game's list comes from that game's own GameBanana mapping,
+ *  and the ZZZ roster has no business being offered there — the scanner does not
+ *  match ZZZ names in another profile either. GameBanana's subcategory names are
+ *  matched by substring, so partial names like "Ellen" work too. */
+const ZZZ_CHARACTER_SUGGESTIONS = [
   "Alexandrina Sebastiane",
   "Alice Thymefield",
   "Anby Demara",
@@ -158,6 +162,8 @@ export function BrowsePage() {
   const loadCategories = useBrowseStore((state) => state.loadCategories);
   const characterMap = useBrowseStore((state) => state.characterMap);
   const loadCharacterMap = useBrowseStore((state) => state.loadCharacterMap);
+  /** Importer the app manages right now: the suggestions follow it. */
+  const activeGame = useSettingsStore((state) => state.view?.settings.game ?? null);
   const rails = useBrowseStore((state) => state.rails);
   const railsLoading = useBrowseStore((state) => state.railsLoading);
   const railsError = useBrowseStore((state) => state.railsError);
@@ -226,16 +232,26 @@ export function BrowsePage() {
   const nsfwIndex = NSFW_OPTIONS.findIndex((option) => option.value === filters.nsfw);
 
   // Auto-registered GameBanana categories are ordinary filter values: the owner
-  // can search a brand-new character by the name GameBanana shows.
+  // can search a brand-new character by the name GameBanana shows. The list is
+  // the active game's own: the mapping the sync built for it (every character
+  // category GameBanana lists) plus, on Zenless only, the bundled roster, which
+  // is the offline fallback and names agents GameBanana may have no row for.
   const characterSuggestions = useMemo(() => {
-    const names = [...CHARACTER_SUGGESTIONS];
-    for (const name of characterMap?.autoNames ?? []) {
-      if (!names.some((entry) => entry.toLowerCase() === name.toLowerCase())) {
-        names.push(name);
+    const names = [...(characterMap?.characters ?? [])];
+    const seen = new Set(names.map((name) => name.toLowerCase()));
+
+    if (activeGame === null || activeGame === "ZZMI") {
+      for (const name of ZZZ_CHARACTER_SUGGESTIONS) {
+        const key = name.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          names.push(name);
+        }
       }
     }
-    return names;
-  }, [characterMap]);
+
+    return names.sort((a, b) => a.localeCompare(b));
+  }, [characterMap, activeGame]);
 
   // The unfiltered page opens as a storefront: a trending spotlight, the
   // character trending shelf, then the catalog. The shelf comes from its own
