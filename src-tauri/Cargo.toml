@@ -1,8 +1,8 @@
 [package]
 name = "zzmm"
-version = "1.0.5"
-description = "ZZMM - a mod manager for Zenless Zone Zero (ZZMI / XXMI)"
-authors = ["ZZMM contributors"]
+version = "1.0.6"
+description = "Eous - a mod manager for every game the XXMI Launcher supports"
+authors = ["Eous contributors"]
 edition = "2021"
 rust-version = "1.93"
 
