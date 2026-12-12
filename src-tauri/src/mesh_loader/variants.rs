@@ -811,17 +811,41 @@ pub fn apply_present_assignments(lines: &[IniLine], state: &mut ToggleState) {
 /// literal or a copy of another variable. Returns `None` for values that need a
 /// numeric expression parser (`$initFrame + 1`, `time - $ts`, …): guessing them
 /// would make the preview less accurate, not more.
+fn lookup_var<'a>(
+    name: &str,
+    state: &'a ToggleState,
+    locals: Option<&'a HashMap<String, String>>,
+) -> Option<&'a str> {
+    locals
+        .and_then(|map| map.get(name).map(String::as_str))
+        .or_else(|| state.value(name))
+}
+
+fn normalize_var_name(raw: &str) -> String {
+    raw.rsplit('$')
+        .next()
+        .unwrap_or(raw)
+        .rsplit('\\')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
 fn simple_assignment_value(value: &str, state: &ToggleState) -> Option<String> {
+    simple_assignment_value_with(value, state, None)
+}
+
+fn simple_assignment_value_with(
+    value: &str,
+    state: &ToggleState,
+    locals: Option<&HashMap<String, String>>,
+) -> Option<String> {
     let value = value.trim();
 
     if let Some(rest) = value.strip_prefix('$') {
-        let name = rest
-            .rsplit('\\')
-            .next()
-            .unwrap_or(rest)
-            .trim()
-            .to_ascii_lowercase();
-        return state.value(&name).map(str::to_string);
+        let name = normalize_var_name(rest);
+        return lookup_var(&name, state, locals).map(str::to_string);
     }
 
     if value.parse::<f64>().is_ok() {
@@ -898,9 +922,11 @@ pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
             ..SectionRun::default()
         };
         let mut visited = HashSet::new();
+        let mut locals = HashMap::new();
         walk(
             settings,
             state,
+            &mut locals,
             sections,
             true,
             &mut visited,
@@ -1210,6 +1236,7 @@ struct Draw {
 fn walk(
     settings: &[String],
     state: &ToggleState,
+    locals: &mut HashMap<String, String>,
     sections: &BTreeMap<String, Vec<String>>,
     gate: bool,
     visited: &mut HashSet<String>,
@@ -1225,7 +1252,7 @@ fn walk(
 
         match word.to_ascii_lowercase().as_str() {
             "if" => {
-                let evaluation = evaluate(rest, state).ok();
+                let evaluation = evaluate_with(rest, state, Some(locals)).ok();
                 let taken = evaluation.unwrap_or(false);
                 frames.push(Frame {
                     any_taken: taken,
@@ -1236,7 +1263,7 @@ fn walk(
             }
             "elif" => {
                 if let Some(frame) = frames.last_mut() {
-                    let evaluation = evaluate(rest, state).ok();
+                    let evaluation = evaluate_with(rest, state, Some(locals)).ok();
                     let taken = !frame.any_taken && evaluation.unwrap_or(false);
                     frame.active = taken;
                     frame.any_taken |= taken;
@@ -1260,7 +1287,9 @@ fn walk(
                 if let Some(frame) = frames.last_mut() {
                     let taken = !frame.any_taken
                         && match condition {
-                            Some(condition) => evaluate(condition, state).unwrap_or(false),
+                            Some(condition) => {
+                                evaluate_with(condition, state, Some(locals)).unwrap_or(false)
+                            }
                             None => true,
                         };
                     frame.active = taken;
@@ -1293,7 +1322,17 @@ fn walk(
                     continue;
                 }
                 if let Some(callee) = sections.get(&target) {
-                    walk(callee, state, sections, true, visited, depth + 1, run, out);
+                    walk(
+                        callee,
+                        state,
+                        locals,
+                        sections,
+                        true,
+                        visited,
+                        depth + 1,
+                        run,
+                        out,
+                    );
                 }
                 continue;
             }
@@ -1320,7 +1359,7 @@ fn walk(
                     // skipped hash group that carries one must keep its part.
                     if rest.eq_ignore_ascii_case("auto") {
                         run.auto_draw = true;
-                    } else if let Some((count, start)) = parse_drawindexed(rest) {
+                    } else if let Some((count, start)) = parse_drawindexed(rest, state, locals) {
                         run.draws.push(Draw {
                             ib: run.current_ib.clone(),
                             position: run.current_position.clone(),
@@ -1350,6 +1389,35 @@ fn walk(
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
+
+        // Section-local variable writes (`$ms_opacity_count = 10785`,
+        // `local $count = 30`) feed subsequent `if` conditions and
+        // `drawindexed = $ms_opacity_count, $ms_opacity_first, ...` calls in
+        // the same section run; `post $...` is deferred until after the draw.
+        let var_lhs = if key.starts_with('$') {
+            Some(key.as_str())
+        } else if let Some(after_local) = key.strip_prefix("local") {
+            let trimmed = after_local.trim_start();
+            (after_local.len() > trimmed.len() && trimmed.starts_with('$')).then_some(trimmed)
+        } else {
+            None
+        };
+        if let Some(lhs) = var_lhs {
+            if active(&frames) {
+                let name = normalize_var_name(lhs);
+                if !name.is_empty() {
+                    match simple_assignment_value_with(value, state, Some(locals)) {
+                        Some(resolved) => {
+                            locals.insert(name, resolved);
+                        }
+                        None => {
+                            locals.remove(&name);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
 
         // `hash =` names the draw call this override replaces; `handling =
         // skip` suppresses that draw. 3DMigoto merges every override sharing a
@@ -1833,17 +1901,43 @@ pub(crate) fn is_data_texture_name(name: &str) -> bool {
     )
 }
 
-/// `drawindexed = 7173, 0, 0` → `Some((7173, 0))` as (count, start). Lines
-/// like `drawindexed = auto` do not parse and are ignored.
-fn parse_drawindexed(rest: &str) -> Option<(u32, u32)> {
+fn parse_drawindexed_arg(
+    token: &str,
+    state: &ToggleState,
+    locals: &HashMap<String, String>,
+) -> Option<u32> {
+    let trimmed = token.trim();
+    if let Some(rest) = trimmed.strip_prefix('$') {
+        let name = normalize_var_name(rest);
+        let raw = lookup_var(&name, state, Some(locals))?;
+        return raw.trim().parse::<u32>().ok().or_else(|| {
+            let number = raw.trim().parse::<f64>().ok()?;
+            (number.is_finite()
+                && number >= 0.0
+                && number.fract() == 0.0
+                && number <= u32::MAX as f64)
+                .then_some(number as u32)
+        });
+    }
+    trimmed.parse::<u32>().ok()
+}
+
+/// `drawindexed = 7173, 0, 0` or `drawindexed = $ms_opacity_count, $ms_opacity_first, 0`
+/// → `Some((7173, 0))` as (count, start). Lines like `drawindexed = auto` do
+/// not parse and are ignored.
+fn parse_drawindexed(
+    rest: &str,
+    state: &ToggleState,
+    locals: &HashMap<String, String>,
+) -> Option<(u32, u32)> {
     let mut parts = rest.split(',');
-    let count = parts.next()?.trim().parse::<u32>().ok()?;
+    let count = parse_drawindexed_arg(parts.next()?, state, locals)?;
     if count == 0 {
         return None;
     }
     let start = parts
         .next()
-        .and_then(|value| value.trim().parse::<u32>().ok())
+        .and_then(|value| parse_drawindexed_arg(value, state, locals))
         .unwrap_or(0);
 
     Some((count, start))
@@ -2150,6 +2244,14 @@ pub enum ConditionError {
 /// as taken) so a preview never loses parts because of an expression this
 /// parser does not understand.
 pub fn evaluate(expr: &str, state: &ToggleState) -> Result<bool, ConditionError> {
+    evaluate_with(expr, state, None)
+}
+
+fn evaluate_with(
+    expr: &str,
+    state: &ToggleState,
+    locals: Option<&HashMap<String, String>>,
+) -> Result<bool, ConditionError> {
     let tokens = tokenize(expr);
     if tokens.is_empty() {
         return Err(ConditionError::Undecided);
@@ -2159,6 +2261,7 @@ pub fn evaluate(expr: &str, state: &ToggleState) -> Result<bool, ConditionError>
         tokens,
         index: 0,
         state,
+        locals,
     };
     parser.parse_or(0)?.ok_or(ConditionError::Undecided)
 }
@@ -2167,6 +2270,7 @@ struct ExprParser<'a> {
     tokens: Vec<Token>,
     index: usize,
     state: &'a ToggleState,
+    locals: Option<&'a HashMap<String, String>>,
 }
 
 impl ExprParser<'_> {
@@ -2290,7 +2394,7 @@ impl ExprParser<'_> {
                 // is treated as off (0), so `if $var == 1` branches are not
                 // taken by default and the preview does not render every
                 // variant just because a setting is missing from the INI.
-                let raw = self.state.value(&name).unwrap_or("0");
+                let raw = lookup_var(&name, self.state, self.locals).unwrap_or("0");
                 match raw.parse::<f64>() {
                     Ok(number) => Ok(Some(Value::Number(number))),
                     Err(_) => Ok(Some(Value::Text(raw.to_string()))),
@@ -2302,7 +2406,7 @@ impl ExprParser<'_> {
                 // preview seeds the ones it knows (`draw_type`, `active`). A
                 // name nothing defines stays undecided, so the caller fails
                 // open rather than inventing a value.
-                match self.state.value(&name.to_ascii_lowercase()) {
+                match lookup_var(&name.to_ascii_lowercase(), self.state, self.locals) {
                     Some(raw) => match raw.parse::<f64>() {
                         Ok(number) => Ok(Some(Value::Number(number))),
                         Err(_) => Ok(Some(Value::Text(raw.to_string()))),
@@ -3821,5 +3925,48 @@ mod tests {
         let unparseable: HashSet<String> =
             ["resourceposition981".to_string()].into_iter().collect();
         assert!(binds_like(&unparseable, "Resource981"));
+    }
+
+    #[test]
+    fn resolves_section_variable_arguments_in_drawindexed() {
+        // Modding Studio opacity rewrites `drawindexed = N, S, 0` into
+        // `$ms_opacity_count = N` / `$ms_opacity_first = S` / `drawindexed = $ms_opacity_count, $ms_opacity_first, 0`.
+        // Inactive branches must not overwrite the variables, and `post $...`
+        // must not mutate state while the section runs.
+        let ini = lines(
+            "[Constants]\r\n\
+             global $ms_opacity_count = 0\r\n\
+             global $ms_opacity_first = 0\r\n\
+             global $toggle = 0\r\n\
+             \r\n\
+             [CommandListSetSecond]\r\n\
+             local $next_count = 60\r\n\
+             $ms_opacity_count = $next_count\r\n\
+             $ms_opacity_first = 30\r\n\
+             \r\n\
+             [TextureOverrideBodyA]\r\n\
+             ib = ResourceBodyAIB\r\n\
+             $ms_opacity_count = 30\r\n\
+             $ms_opacity_first = 0\r\n\
+             drawindexed = $ms_opacity_count, $ms_opacity_first, 0\r\n\
+             if $toggle == 1\r\n\
+             $ms_opacity_count = 999\r\n\
+             drawindexed = $ms_opacity_count, $ms_opacity_first, 0\r\n\
+             endif\r\n\
+             run = CommandListSetSecond\r\n\
+             post $ms_opacity_count = 0\r\n\
+             if $ms_opacity_count == 60\r\n\
+             drawindexed = $ms_opacity_count, $ms_opacity_first, 0\r\n\
+             endif\r\n",
+        );
+        let mut defaults = ToggleState::default();
+        collect_defaults(&ini, &mut defaults);
+        let harvested = harvest(&ini, &defaults);
+        let ranges = harvested
+            .draws_for("ResourceBodyAIB")
+            .expect("variable drawindexed ranges");
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges[0].count, ranges[0].start), (30, 0));
+        assert_eq!((ranges[1].count, ranges[1].start), (60, 30));
     }
 }
