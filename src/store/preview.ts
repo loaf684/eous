@@ -174,8 +174,6 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // A toggle change can add or drop parts: prune hidden names that the new
       // mesh no longer contains so a stale entry never hides a future part.
       const visible = new Set(preview.parts.map((part) => part.name));
-      // A toggle change can add or drop parts: prune hidden names that the new
-      // mesh no longer contains so a stale entry never hides a future part.
       const hiddenParts = get().hiddenParts.filter((name) => visible.has(name));
       set({
         preview,

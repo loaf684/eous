@@ -874,6 +874,77 @@ fn simple_assignment_value_with(
 /// the repeat cost from tens of seconds into milliseconds.
 pub struct HarvestSource {
     sections: BTreeMap<String, Vec<String>>,
+    /// Top-level sections that transitively contain at least one harvest-relevant
+    /// binding, draw, hash, or handling rule. Pure slider/HUD/math command
+    /// lists stay in `sections` for `run = …` calls without being walked at top
+    /// level on every toggle probe.
+    render_sections: Vec<String>,
+    /// Precomputed compute-shader resource lineage (independent of toggle state).
+    compute_sources: BTreeMap<String, Vec<String>>,
+}
+
+fn line_has_render_effect(text: &str) -> bool {
+    let (word, _) = split_word(text);
+    let lower = word.to_ascii_lowercase();
+    if lower == DISABLED_DRAW_MARKER.to_ascii_lowercase() || lower == "drawindexed" {
+        return true;
+    }
+
+    let Some((key, _)) = split_assignment(text) else {
+        return false;
+    };
+    let key = key.trim().to_ascii_lowercase();
+    matches!(
+        key.as_str(),
+        "hash" | "handling" | r"resource\zzmi\diffuse" | r"resource\zzmi\d" | "this"
+    ) || slot_kind(&key).is_some()
+}
+
+fn find_render_sections(sections: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut direct: HashSet<&str> = HashSet::new();
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+
+    for (name, settings) in sections {
+        for text in settings {
+            if line_has_render_effect(text) {
+                direct.insert(name.as_str());
+            }
+            let (word, rest) = split_word(text);
+            if word.eq_ignore_ascii_case("run") {
+                let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+                if let Some(target) = command_list_name(rest) {
+                    if let Some((callee, _)) = sections.get_key_value(&target) {
+                        callers.entry(callee.as_str()).or_default().push(name.as_str());
+                    }
+                }
+            }
+        }
+    }
+
+    // Propagate backwards along `run = …` edges so any section that can reach a
+    // render line is kept, while pure math/HUD command lists are skipped.
+    let mut reaches_render: HashSet<&str> = direct.iter().copied().collect();
+    let mut stack: Vec<&str> = direct.into_iter().collect();
+    while let Some(node) = stack.pop() {
+        if let Some(parents) = callers.get(node) {
+            for &parent in parents {
+                if reaches_render.insert(parent) {
+                    stack.push(parent);
+                }
+            }
+        }
+    }
+
+    sections
+        .keys()
+        .filter(|lower| {
+            !lower.starts_with("resource")
+                && !lower.starts_with("key")
+                && *lower != "constants"
+                && reaches_render.contains(lower.as_str())
+        })
+        .cloned()
+        .collect()
 }
 
 /// Split a file into the sections a harvest walks, once.
@@ -902,7 +973,14 @@ pub fn prepare(lines: &[IniLine]) -> HarvestSource {
         sections.entry(lower).or_default().extend(settings);
     }
 
-    HarvestSource { sections }
+    let render_sections = find_render_sections(&sections);
+    let compute_sources = compute_written_sources(&sections);
+
+    HarvestSource {
+        sections,
+        render_sections,
+        compute_sources,
+    }
 }
 
 /// Harvest one prepared file under a toggle state.
@@ -910,12 +988,12 @@ pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
     let sections = &source.sections;
     let mut out = Harvest::default();
 
-    // The sections that drive mesh draws. Resource declarations, hotkeys and
-    // constants never bind meshes or textures.
-    for (lower, settings) in sections {
-        if lower.starts_with("resource") || lower.starts_with("key") || lower == "constants" {
+    // The sections that drive mesh draws. Resource declarations, hotkeys,
+    // constants and pure math/HUD command lists never bind meshes or textures.
+    for lower in &source.render_sections {
+        let Some(settings) = sections.get(lower) else {
             continue;
-        }
+        };
 
         let mut run = SectionRun {
             section: lower.clone(),
@@ -949,7 +1027,7 @@ pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
     // draw its mesh without binding one themselves.
     out.share_hash_colours();
 
-    out.compute_sources = compute_written_sources(sections);
+    out.compute_sources = source.compute_sources.clone();
     for (name, sources) in &out.compute_sources {
         if out.bound_positions.contains(name) {
             out.bound_positions.extend(sources.iter().cloned());

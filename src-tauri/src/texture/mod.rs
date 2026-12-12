@@ -371,9 +371,9 @@ fn extract_channel(value: u32, mask: u32) -> u8 {
 }
 
 /// Box-filter downscale; texture previews do not need full resolution.
-fn downscale(width: usize, height: usize, rgba: &[u8], max_side: usize) -> (usize, usize, Vec<u8>) {
+fn downscale(width: usize, height: usize, rgba: Vec<u8>, max_side: usize) -> (usize, usize, Vec<u8>) {
     if width <= max_side && height <= max_side {
-        return (width, height, rgba.to_vec());
+        return (width, height, rgba);
     }
 
     let scale = max_side as f32 / width.max(height) as f32;
@@ -382,6 +382,7 @@ fn downscale(width: usize, height: usize, rgba: &[u8], max_side: usize) -> (usiz
     let x_ratio = width as f32 / target_width as f32;
     let y_ratio = height as f32 / target_height as f32;
 
+    let src = rgba.as_slice();
     let mut out = vec![0u8; target_width * target_height * 4];
 
     // One band of target rows per core: the filter reads the whole source but
@@ -420,9 +421,9 @@ fn downscale(width: usize, height: usize, rgba: &[u8], max_side: usize) -> (usiz
                         for y in y_start..y_end.max(y_start + 1) {
                             for x in x_start..x_end.max(x_start + 1) {
                                 let offset = (y.min(height - 1) * width + x.min(width - 1)) * 4;
-                                let alpha = u64::from(rgba[offset + 3]);
+                                let alpha = u64::from(src[offset + 3]);
                                 for (channel, sum) in sums.iter_mut().enumerate() {
-                                    *sum += u64::from(rgba[offset + channel]) * alpha;
+                                    *sum += u64::from(src[offset + channel]) * alpha;
                                 }
                                 sum_alpha += alpha;
                                 samples += 1;
@@ -934,18 +935,16 @@ pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTe
     let (width, height, mut rgba) = downscale(
         decoded.texture.width,
         decoded.texture.height,
-        &decoded.texture.rgba,
+        decoded.texture.rgba,
         PREVIEW_MAX_SIDE,
     );
     let scale_done = started.elapsed();
 
     // Classify the mask as the file ships, before hardening turns the ramp into
     // coverage: a texture whose alpha is only an anti-aliased border still needs
-    // the viewer's cutout test to run.
-    let has_alpha = uses_alpha(&rgba);
-    // The mask repair only has anything to do on a cutout map, and a normal map
-    // is data: it is never tested for coverage.
-    if srgb && has_alpha {
+    // the viewer's cutout test to run. A normal/data map is never alpha-tested.
+    let has_alpha = srgb && uses_alpha(&rgba);
+    if has_alpha {
         harden_alpha(width, height, &mut rgba, BLEED_TEXELS);
     }
 
@@ -1191,7 +1190,7 @@ mod tests {
     fn downscales_by_averaging() {
         // 2x2: one white pixel, one transparent black, then two more black.
         let rgba = vec![255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
-        let (width, height, scaled) = downscale(2, 2, &rgba, 1);
+        let (width, height, scaled) = downscale(2, 2, rgba, 1);
 
         assert_eq!((width, height), (1, 1));
         // 255 / 4 samples, truncated.
@@ -1204,7 +1203,7 @@ mod tests {
         // cutout island edge. The colour must stay red instead of being dragged
         // to a dark fringe by the invisible texels.
         let rgba = vec![255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let (width, height, scaled) = downscale(2, 2, &rgba, 1);
+        let (width, height, scaled) = downscale(2, 2, rgba, 1);
 
         assert_eq!((width, height), (1, 1));
         // Coverage is a quarter, so alpha is 63, but the colour is unweighted.
@@ -1214,7 +1213,7 @@ mod tests {
     #[test]
     fn a_fully_transparent_block_stays_black() {
         let rgba = vec![255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0];
-        let (_, _, scaled) = downscale(2, 2, &rgba, 1);
+        let (_, _, scaled) = downscale(2, 2, rgba, 1);
 
         // No division by zero, and no colour invented where nothing covers.
         assert_eq!(scaled, vec![0, 0, 0, 0]);

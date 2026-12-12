@@ -736,9 +736,10 @@ fn build_preview(
     let declared_positions = position_buffers.len();
 
     // Colour maps shipped by other installed mods, used only as a last resort
-    // for parts this mod leaves to the game's original texture. Never touches
-    // this mod's own files.
-    let library = TextureLibrary::build(mods, &root);
+    // for parts this mod leaves to the game's original texture. Built lazily on
+    // the first untextured part so mods that ship their own textures never walk
+    // the rest of the library.
+    let mut library: Option<TextureLibrary> = None;
     let scan_done = started.elapsed();
     // One decode per colour map for the whole preview, however many parts bind it.
     let mut texture_cache = TextureCache::default();
@@ -1205,18 +1206,21 @@ fn build_preview(
                         }
                     }
                 }
-                for character in characters {
-                    if let Some(path) = library.find(&key, &character, &root) {
-                        let source = path
-                            .file_name()
-                            .map(|name| name.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        warnings.push(format!(
-                            "{}: no diffuse is shipped in this mod; using {source} from the mod library for this character.",
-                            piece.label
-                        ));
-                        texture_match = finish_texture_path(&path, &mut warnings, &mut texture_cache);
-                        break;
+                if !characters.is_empty() {
+                    let lib = library.get_or_insert_with(|| TextureLibrary::build(mods, &root));
+                    for character in characters {
+                        if let Some(path) = lib.find(&key, &character, &root) {
+                            let source = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            warnings.push(format!(
+                                "{}: no diffuse is shipped in this mod; using {source} from the mod library for this character.",
+                                piece.label
+                            ));
+                            texture_match = finish_texture_path(&path, &mut warnings, &mut texture_cache);
+                            break;
+                        }
                     }
                 }
             }
@@ -1697,6 +1701,7 @@ fn supported_toggles(
         }
     });
 
+    let ms_labels = ms_toggle_labels(parsed);
     let mut results: Vec<Option<PreviewToggle>> = Vec::new();
     results.resize_with(candidates.len(), || None);
     for ((candidate, _), hit) in jobs.iter().zip(hits) {
@@ -1704,8 +1709,12 @@ fn supported_toggles(
             continue;
         }
         let (name, current, options) = &candidates[*candidate];
+        let label = ms_labels
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| toggle_label(name));
         results[*candidate] = Some(PreviewToggle {
-            label: toggle_label(name),
+            label,
             name: name.clone(),
             value: current.clone(),
             options: options.clone(),
@@ -1713,6 +1722,54 @@ fn supported_toggles(
     }
 
     results.into_iter().flatten().collect()
+}
+
+/// Human-readable names embedded by Modding Studio (`; Modding Studio toggle data: <base64>`),
+/// keyed by `ms_toggle_<id>`. Unparseable or oversized comments are ignored so
+/// an edited INI still shows the fallback `toggle_label`.
+fn ms_toggle_labels(parsed: &[ParsedIni]) -> HashMap<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    const PREFIX: &str = "; Modding Studio toggle data:";
+    const MAX_ENCODED_BYTES: usize = 256 * 1024;
+
+    let mut labels = HashMap::new();
+    for (_, _, lines) in parsed {
+        for line in lines {
+            let trimmed = line.text.trim();
+            let Some(rest) = trimmed.strip_prefix(PREFIX) else {
+                continue;
+            };
+            let encoded = rest.trim();
+            if encoded.is_empty() || encoded.len() > MAX_ENCODED_BYTES {
+                continue;
+            }
+            let Ok(bytes) = STANDARD.decode(encoded) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                continue;
+            };
+            let Some(toggles) = value.get("toggles").and_then(|entry| entry.as_object()) else {
+                continue;
+            };
+            for (id, meta) in toggles {
+                let Some(name) = meta
+                    .get("name")
+                    .and_then(|entry| entry.as_str())
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                else {
+                    continue;
+                };
+                labels.insert(
+                    format!("ms_toggle_{}", id.trim().to_ascii_lowercase()),
+                    name.to_string(),
+                );
+            }
+        }
+    }
+    labels
 }
 
 /// Numeric values in value order (`2` before `10`), falling back to text order
@@ -2462,6 +2519,7 @@ fn resolve_indices(
 struct TextureMatch {
     key: Option<String>,
     error: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     material: Option<String>,
 }
 
@@ -6188,5 +6246,26 @@ mod resource_path_tests {
 
         let _ = std::fs::remove_dir(&root.join("linked"));
         let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    #[test]
+    fn decodes_modding_studio_toggle_labels_from_comment_metadata() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let payload = STANDARD.encode(
+            r#"{"version":4,"toggles":{"a82f705d99614a4dbbb4730b24879f9c":{"name":"Short"}}}"#,
+        );
+        let parsed = vec![(
+            "test.ini".to_string(),
+            PathBuf::from("test.ini"),
+            parser::split_lines(&format!("; Modding Studio toggle data: {payload}\n")),
+        )];
+        let labels = ms_toggle_labels(&parsed);
+        assert_eq!(
+            labels
+                .get("ms_toggle_a82f705d99614a4dbbb4730b24879f9c")
+                .map(String::as_str),
+            Some("Short")
+        );
     }
 }
