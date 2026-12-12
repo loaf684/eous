@@ -2,8 +2,8 @@ import { useEffect, useMemo } from "react";
 import { useThree } from "@react-three/fiber";
 import * as THREE from "three";
 
-/** The game's ink: a navy hairline rather than black, lifted off the surface. */
-const COLOR = "#2a3346";
+/** The game's ink: a black hairline, lifted off the surface by the depth bias. */
+const COLOR = "#000000";
 const OPACITY = 0.85;
 /** CSS pixels. */
 const THICKNESS = 1.6;
