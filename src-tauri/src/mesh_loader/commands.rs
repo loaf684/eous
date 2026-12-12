@@ -887,9 +887,12 @@ fn build_preview(
             }
         };
 
-        let Some((stride, vertex_count)) =
-            decode::position_layout(&bytes, position.stride, &mut warnings)
-        else {
+        let Some((stride, vertex_count, position_format)) = decode::position_layout_for(
+            &bytes,
+            position.stride,
+            position.format.as_deref(),
+            &mut warnings,
+        ) else {
             warnings.push(format!(
                 "{label}: no vertex stride fits {} bytes; skipped.",
                 bytes.len()
@@ -897,7 +900,7 @@ fn build_preview(
             continue;
         };
 
-        let vertices = decode::read_positions(&bytes, stride, vertex_count);
+        let vertices = decode::read_positions_as(&bytes, stride, vertex_count, position_format);
 
         // UVs are only accepted when they line up with the position count.
         let mut uvs: Option<Vec<[f32; 2]>> = None;

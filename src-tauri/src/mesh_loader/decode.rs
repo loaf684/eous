@@ -48,6 +48,90 @@ fn read_hf32(bytes: &[u8], offset: usize) -> f32 {
     f32::from_bits(sign | ((biased as u32) << 23) | (mantissa << 13))
 }
 
+fn read_snorm16(bytes: &[u8], offset: usize) -> f32 {
+    let Some(&lo) = bytes.get(offset) else {
+        return 0.0;
+    };
+    let Some(&hi) = bytes.get(offset + 1) else {
+        return 0.0;
+    };
+    let raw = i16::from_le_bytes([lo, hi]);
+    (f32::from(raw) / 32767.0).clamp(-1.0, 1.0)
+}
+
+fn read_unorm16(bytes: &[u8], offset: usize) -> f32 {
+    let Some(&lo) = bytes.get(offset) else {
+        return 0.0;
+    };
+    let Some(&hi) = bytes.get(offset + 1) else {
+        return 0.0;
+    };
+    let raw = u16::from_le_bytes([lo, hi]);
+    f32::from(raw) / 65535.0
+}
+
+/// Vertex position component encoding.
+///
+/// Most importers emit 32-bit float XYZ (`F32`, stride >= 12), while WWMI and
+/// Endfield routinely export quantized `R16G16B16A16_SNORM` or half-float
+/// `R16G16B16A16_FLOAT` buffers at stride 8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionFormat {
+    F32,
+    F16,
+    Snorm16,
+    Unorm16,
+}
+
+impl PositionFormat {
+    pub fn from_dxgi(format: Option<&str>) -> Option<Self> {
+        let upper = format?.trim().to_ascii_uppercase();
+        if upper.contains("R16G16B16A16_SNORM") || upper.contains("R16G16B16_SNORM") {
+            Some(Self::Snorm16)
+        } else if upper.contains("R16G16B16A16_UNORM") || upper.contains("R16G16B16_UNORM") {
+            Some(Self::Unorm16)
+        } else if upper.contains("R16G16B16A16_FLOAT") || upper.contains("R16G16B16_FLOAT") {
+            Some(Self::F16)
+        } else if upper.contains("R32G32B32_FLOAT") || upper.contains("R32G32B32A32_FLOAT") {
+            Some(Self::F32)
+        } else {
+            None
+        }
+    }
+
+    fn min_stride(self) -> usize {
+        match self {
+            Self::F32 => 12,
+            Self::F16 | Self::Snorm16 | Self::Unorm16 => 6,
+        }
+    }
+
+    fn read_xyz(self, bytes: &[u8], offset: usize) -> [f32; 3] {
+        match self {
+            Self::F32 => [
+                read_f32(bytes, offset),
+                read_f32(bytes, offset + 4),
+                read_f32(bytes, offset + 8),
+            ],
+            Self::F16 => [
+                read_hf32(bytes, offset),
+                read_hf32(bytes, offset + 2),
+                read_hf32(bytes, offset + 4),
+            ],
+            Self::Snorm16 => [
+                read_snorm16(bytes, offset),
+                read_snorm16(bytes, offset + 2),
+                read_snorm16(bytes, offset + 4),
+            ],
+            Self::Unorm16 => [
+                read_unorm16(bytes, offset),
+                read_unorm16(bytes, offset + 2),
+                read_unorm16(bytes, offset + 4),
+            ],
+        }
+    }
+}
+
 /// How a texcoord buffer stores the UV pair: full `f32` pairs are standard,
 /// but standalone ZZZ exports pack them as half floats.
 #[derive(Debug, Clone, Copy)]
@@ -77,20 +161,30 @@ pub(crate) const UV_DECODES: &[UvDecode] = &[UvDecode::F32, UvDecode::F16];
 /// wrong stride interleaves UV/weight/normal fields and collapses the middle
 /// half towards zero, which is what used to show up as a cloud of stray
 /// triangles around the model.
-fn robust_spans(bytes: &[u8], stride: usize, count: usize) -> Option<[f32; 3]> {
+fn robust_spans(
+    bytes: &[u8],
+    stride: usize,
+    count: usize,
+    format: PositionFormat,
+) -> Option<[f32; 3]> {
     const SAMPLES: usize = 2048;
 
     let step = (count / SAMPLES).max(1);
     let mut axes: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut sampled = 0usize;
+    let width = format.min_stride();
 
     for index in (0..count).step_by(step) {
         let base = index * stride;
-        if base + 12 > bytes.len() {
+        if base + width > bytes.len() {
             break;
         }
+        let xyz = format.read_xyz(bytes, base);
+        if !xyz.iter().all(|value| value.is_finite()) {
+            return None;
+        }
         for (axis, values) in axes.iter_mut().enumerate() {
-            values.push(read_f32(bytes, base + axis * 4));
+            values.push(xyz[axis]);
         }
         sampled += 1;
     }
@@ -179,29 +273,29 @@ fn plausible_positions(spans: &[f32; 3]) -> bool {
     dominant > 0.05 && dominant < 1000.0 && moving >= 2
 }
 
-/// Pick the position stride from the INI hint or the ZZZ defaults, preferring
-/// the densest plausible decoding when the hint is missing or wrong.
-pub fn position_layout(
+fn select_for_format(
     bytes: &[u8],
     hint: Option<usize>,
+    format: PositionFormat,
+    extra_strides: &[usize],
     warnings: &mut Vec<String>,
-) -> Option<(usize, usize)> {
+) -> Option<(usize, usize, PositionFormat)> {
     let mut candidates: Vec<(usize, bool)> = Vec::new();
-
     if let Some(stride) = hint {
         candidates.push((stride, true));
     }
-    for stride in POSITION_STRIDES {
-        if Some(*stride) != hint {
-            candidates.push((*stride, false));
+    for &stride in extra_strides {
+        if Some(stride) != hint {
+            candidates.push((stride, false));
         }
     }
 
+    let min_stride = format.min_stride();
     let mut first_divisor: Option<(usize, usize)> = None;
     let mut best: Option<(usize, usize, f32)> = None;
 
     for (stride, from_ini) in candidates {
-        if stride < 12 || bytes.len() % stride != 0 {
+        if stride < min_stride || bytes.len() % stride != 0 {
             continue;
         }
 
@@ -215,12 +309,12 @@ pub fn position_layout(
         // centimetres, and a plausibility threshold would wrongly reject them
         // and decode the padding as a giant point cloud.
         if from_ini {
-            return Some((stride, count));
+            return Some((stride, count, format));
         }
 
         first_divisor.get_or_insert((stride, count));
 
-        let Some(spans) = robust_spans(bytes, stride, count) else {
+        let Some(spans) = robust_spans(bytes, stride, count, format) else {
             continue;
         };
         if !plausible_positions(&spans) {
@@ -239,10 +333,10 @@ pub fn position_layout(
                 "Position stride {hint} does not look like vertex data; assumed {stride}."
             )),
             None => warnings.push(format!(
-                "No position stride in the INI; assumed ZZZ default {stride}."
+                "No position stride in the INI; assumed default {stride}."
             )),
         }
-        return Some((stride, count));
+        return Some((stride, count, format));
     }
 
     if let Some((stride, count)) = first_divisor {
@@ -251,26 +345,106 @@ pub fn position_layout(
                 "Position stride {hint} does not fit the buffer; assumed {stride}."
             )),
             None => warnings.push(format!(
-                "No position stride in the INI; assumed ZZZ default {stride}."
+                "No position stride in the INI; assumed default {stride}."
             )),
         }
-        return Some((stride, count));
+        return Some((stride, count, format));
     }
 
     None
 }
 
-pub fn read_positions(bytes: &[u8], stride: usize, count: usize) -> Vec<[f32; 3]> {
+/// Pick the position stride and encoding from the INI `stride`/`format` hints
+/// or the standard defaults. Supports `F32` (ZZZ/GIMI/SRMI) as well as
+/// quantized `R16G16B16A16_SNORM` / `UNORM` / `FLOAT` buffers (WWMI/EFMI).
+pub fn position_layout_for(
+    bytes: &[u8],
+    hint: Option<usize>,
+    format: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Option<(usize, usize, PositionFormat)> {
+    const COMPACT_STRIDES: &[usize] = &[8, 6, 40, 36, 32, 24, 20, 16, 12];
+
+    if let Some(explicit) = PositionFormat::from_dxgi(format) {
+        let strides = if explicit == PositionFormat::F32 {
+            POSITION_STRIDES
+        } else {
+            COMPACT_STRIDES
+        };
+        return select_for_format(bytes, hint, explicit, strides, warnings);
+    }
+
+    // Without an explicit `format`, an INI `stride` of 6 or 8 bytes cannot hold
+    // three `f32`s; infer whether it holds half-floats or SNORM16.
+    if let Some(compact_hint @ (6 | 8)) = hint {
+        if bytes.len() % compact_hint == 0 {
+            let count = bytes.len() / compact_hint;
+            if (3..=MAX_VERTICES).contains(&count) {
+                let f16_ok = robust_spans(bytes, compact_hint, count, PositionFormat::F16)
+                    .is_some_and(|spans| plausible_positions(&spans));
+                let snorm_ok = robust_spans(bytes, compact_hint, count, PositionFormat::Snorm16)
+                    .is_some_and(|spans| plausible_positions(&spans));
+                let picked = match (f16_ok, snorm_ok) {
+                    (true, false) => PositionFormat::F16,
+                    _ => PositionFormat::Snorm16,
+                };
+                return Some((compact_hint, count, picked));
+            }
+        }
+    }
+
+    if let Some(found) = select_for_format(bytes, hint, PositionFormat::F32, POSITION_STRIDES, warnings)
+    {
+        return Some(found);
+    }
+
+    // Fall back to 8-byte quantized/f16 positions only when no `f32` layout fits.
+    for stride in [8usize, 6] {
+        if bytes.len() % stride != 0 {
+            continue;
+        }
+        let count = bytes.len() / stride;
+        if !(3..=MAX_VERTICES).contains(&count) {
+            continue;
+        }
+        for fmt in [PositionFormat::F16, PositionFormat::Snorm16] {
+            if robust_spans(bytes, stride, count, fmt)
+                .is_some_and(|spans| plausible_positions(&spans))
+            {
+                warnings.push(format!(
+                    "No position format/stride in the INI; assumed {stride}-byte {fmt:?} positions."
+                ));
+                return Some((stride, count, fmt));
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+pub fn position_layout(
+    bytes: &[u8],
+    hint: Option<usize>,
+    warnings: &mut Vec<String>,
+) -> Option<(usize, usize)> {
+    position_layout_for(bytes, hint, None, warnings).map(|(stride, count, _)| (stride, count))
+}
+
+pub fn read_positions_as(
+    bytes: &[u8],
+    stride: usize,
+    count: usize,
+    format: PositionFormat,
+) -> Vec<[f32; 3]> {
     (0..count)
-        .map(|index| {
-            let offset = index * stride;
-            [
-                read_f32(bytes, offset),
-                read_f32(bytes, offset + 4),
-                read_f32(bytes, offset + 8),
-            ]
-        })
+        .map(|index| format.read_xyz(bytes, index * stride))
         .collect()
+}
+
+#[cfg(test)]
+pub fn read_positions(bytes: &[u8], stride: usize, count: usize) -> Vec<[f32; 3]> {
+    read_positions_as(bytes, stride, count, PositionFormat::F32)
 }
 
 /// UVs are accepted only when the stride yields exactly the vertex count of the
@@ -663,6 +837,57 @@ mod tests {
         let positions = read_positions(&data, 40, 2);
         assert_eq!(positions[0], [1.0, 2.0, 3.0]);
         assert_eq!(positions[1], [4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn decodes_snorm16_and_f16_quantized_positions() {
+        // WWMI-style R16G16B16A16_SNORM at stride 8: 4 vertices spanning [-1, 1].
+        let snorm_verts: [[i16; 4]; 4] = [
+            [-16384, -8192, 0, 0],
+            [16384, -8192, 8192, 0],
+            [0, 24576, 16384, 0],
+            [-8192, 16384, -16384, 0],
+        ];
+        let snorm_bytes: Vec<u8> = snorm_verts
+            .iter()
+            .flat_map(|v| v.iter().flat_map(|c| c.to_le_bytes()))
+            .collect();
+
+        let mut warnings = Vec::new();
+        let (stride, count, fmt) = position_layout_for(
+            &snorm_bytes,
+            Some(8),
+            Some("DXGI_FORMAT_R16G16B16A16_SNORM"),
+            &mut warnings,
+        )
+        .expect("snorm16 layout");
+        assert_eq!((stride, count, fmt), (8, 4, PositionFormat::Snorm16));
+        assert!(warnings.is_empty());
+        let decoded = read_positions_as(&snorm_bytes, stride, count, fmt);
+        assert!((decoded[0][0] - (-16384.0 / 32767.0)).abs() < 1e-4);
+        assert!((decoded[2][1] - (24576.0 / 32767.0)).abs() < 1e-4);
+
+        // Half-float R16G16B16A16_FLOAT at stride 8 (IEEE 754 binary16 values: 0.0, 1.0, -0.5, 2.0).
+        let f16_verts: [[u16; 4]; 3] = [
+            [0x0000, 0x3C00, 0xB800, 0x3C00],
+            [0x4000, 0xBC00, 0x3C00, 0x3C00],
+            [0xB800, 0x4000, 0x0000, 0x3C00],
+        ];
+        let f16_bytes: Vec<u8> = f16_verts
+            .iter()
+            .flat_map(|v| v.iter().flat_map(|c| c.to_le_bytes()))
+            .collect();
+        let (stride, count, fmt) = position_layout_for(
+            &f16_bytes,
+            Some(8),
+            Some("DXGI_FORMAT_R16G16B16A16_FLOAT"),
+            &mut warnings,
+        )
+        .expect("f16 layout");
+        assert_eq!((stride, count, fmt), (8, 3, PositionFormat::F16));
+        let decoded = read_positions_as(&f16_bytes, stride, count, fmt);
+        assert_eq!(decoded[0], [0.0, 1.0, -0.5]);
+        assert_eq!(decoded[1], [2.0, -1.0, 1.0]);
     }
 
     #[test]
