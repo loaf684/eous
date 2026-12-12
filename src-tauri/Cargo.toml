@@ -1,6 +1,6 @@
 [package]
 name = "zzmm"
-version = "1.0.8"
+version = "1.0.9"
 description = "Eous - a mod manager for every game the XXMI Launcher supports"
 authors = ["Eous contributors"]
 edition = "2021"
