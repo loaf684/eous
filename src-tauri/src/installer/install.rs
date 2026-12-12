@@ -235,7 +235,9 @@ fn install_inner(
         };
         let base = sanitize_folder_name(&preferred);
         let character = scanner::staged_character(&base, &roots, character_hint);
-        let disabled = character.map_or(false, |character| installed.contains(character));
+        let disabled = character
+            .as_deref()
+            .map_or(false, |character| installed.contains(character));
         let destination = unique_destination(mods_dir, &base, disabled);
         let installed_name = destination
             .file_name()
@@ -296,7 +298,9 @@ fn install_inner(
 
         let base = sanitize_folder_name(&preferred);
         let character = scanner::staged_character(&base, std::slice::from_ref(source), None);
-        let disabled = character.map_or(false, |character| installed.contains(character));
+        let disabled = character
+            .as_deref()
+            .map_or(false, |character| installed.contains(character));
         let destination = unique_destination(mods_dir, &base, disabled);
         let installed_name = destination
             .file_name()
@@ -315,7 +319,7 @@ fn install_inner(
         match move_folder(source, &destination, cancel) {
             Ok(()) => {
                 if let Some(character) = character {
-                    installed.insert(character.to_string());
+                    installed.insert(character);
                 }
                 log::info!("Installed {} as {}", archive_name, installed_name);
                 outcome.installed.push(installed_name);

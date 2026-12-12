@@ -145,7 +145,7 @@
       "id": 52087,
       "gameBananaName": "Dracaene Sunbringer",
       "character": "Dracaene Sunbringer",
-      "auto": true,
+      "auto": false,
       "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c84f1becf8.png",
       "container": false
     },
@@ -153,7 +153,7 @@
       "id": 52085,
       "gameBananaName": "Eldreda Sunbringer",
       "character": "Eldreda Sunbringer",
-      "auto": true,
+      "auto": false,
       "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c8458e5825.png",
       "container": false
     },
@@ -249,7 +249,7 @@
       "id": 52086,
       "gameBananaName": "Lindverne Sunbringer",
       "character": "Lindverne Sunbringer",
-      "auto": true,
+      "auto": false,
       "iconUrl": "https://images.gamebanana.com/img/ico/ModCategory/6b0c84bad5bc5.png",
       "container": false
     },

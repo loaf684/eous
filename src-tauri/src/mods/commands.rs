@@ -26,8 +26,8 @@ fn mods_dir(state: &AppState) -> AppResult<PathBuf> {
 
 /// Scan synchronously and forward progress to the webview. Called inside
 /// `spawn_blocking` by every command below.
-fn scan_with_progress(app: &AppHandle, dir: &Path) -> AppResult<ModScanResult> {
-    scanner::scan(dir, |progress| {
+fn scan_with_progress(app: &AppHandle, dir: &Path, config_dir: &Path) -> AppResult<ModScanResult> {
+    scanner::scan_in(dir, Some(config_dir), |progress| {
         if let Err(error) = app.emit(SCAN_PROGRESS_EVENT, progress) {
             log::warn!("Could not emit mod scan progress: {error}");
         }
@@ -37,6 +37,7 @@ fn scan_with_progress(app: &AppHandle, dir: &Path) -> AppResult<ModScanResult> {
 #[tauri::command]
 pub async fn scan_mods(app: AppHandle, state: State<'_, AppState>) -> AppResult<ModScanResult> {
     let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     // Thumbnails are served through the asset protocol; make sure this folder is
     // in scope even when it was restored from disk at startup.
@@ -47,7 +48,7 @@ pub async fn scan_mods(app: AppHandle, state: State<'_, AppState>) -> AppResult<
         );
     }
 
-    tauri::async_runtime::spawn_blocking(move || scan_with_progress(&app, &dir))
+    tauri::async_runtime::spawn_blocking(move || scan_with_progress(&app, &dir, &config_dir))
         .await
         .map_err(|error| AppError::Task(error.to_string()))?
 }
@@ -60,10 +61,11 @@ pub async fn set_mod_enabled(
     enabled: bool,
 ) -> AppResult<ModScanResult> {
     let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         actions::set_enabled(&dir, &folder_name, enabled)?;
-        scan_with_progress(&app, &dir)
+        scan_with_progress(&app, &dir, &config_dir)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -98,7 +100,7 @@ pub async fn apply_mod_states(
         };
 
         let (changed, failed) = actions::apply_states(&dir, &updates);
-        let scan = scan_with_progress(&app, &dir)?;
+        let scan = scan_with_progress(&app, &dir, &config_dir)?;
 
         Ok(ApplyModStatesResult {
             scan,
@@ -119,10 +121,11 @@ pub async fn set_mod_character(
     character: Option<String>,
 ) -> AppResult<ModScanResult> {
     let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         actions::set_character(&dir, &folder_name, character.as_deref())?;
-        scan_with_progress(&app, &dir)
+        scan_with_progress(&app, &dir, &config_dir)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -144,10 +147,11 @@ pub async fn delete_mod(
     folder_name: String,
 ) -> AppResult<ModScanResult> {
     let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         actions::delete(&dir, &folder_name)?;
-        scan_with_progress(&app, &dir)
+        scan_with_progress(&app, &dir, &config_dir)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -195,10 +199,11 @@ pub async fn set_mod_notes(
     notes: String,
 ) -> AppResult<ModScanResult> {
     let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         actions::set_notes(&dir, &folder_name, &notes)?;
-        scan_with_progress(&app, &dir)
+        scan_with_progress(&app, &dir, &config_dir)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -212,10 +217,11 @@ pub async fn rename_mod(
     new_name: String,
 ) -> AppResult<ModScanResult> {
     let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         actions::rename(&dir, &folder_name, &new_name)?;
-        scan_with_progress(&app, &dir)
+        scan_with_progress(&app, &dir, &config_dir)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -232,6 +238,7 @@ pub async fn change_mod_preview(
     use tauri_plugin_dialog::DialogExt;
 
     let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
     let dialog_app = app.clone();
 
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -255,7 +262,7 @@ pub async fn change_mod_preview(
 
     tauri::async_runtime::spawn_blocking(move || {
         actions::set_preview(&dir, &folder_name, &source.to_string_lossy())?;
-        scan_with_progress(&app, &dir).map(Some)
+        scan_with_progress(&app, &dir, &config_dir).map(Some)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -342,7 +349,7 @@ pub async fn apply_loadout(
         };
 
         let (changed, failed) = actions::apply_states(&dir, &updates);
-        let scan = scan_with_progress(&app, &dir)?;
+        let scan = scan_with_progress(&app, &dir, &config_dir)?;
 
         Ok(LoadoutApplyResult {
             scan,

@@ -71,7 +71,7 @@ function readCardSize(): number {
       ? snapCardSize(value)
       : 240;
   } catch {
-    return 230;
+    return 240;
   }
 }
 

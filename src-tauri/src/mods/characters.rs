@@ -31,6 +31,14 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("Claret Flint", &["claret flint", "claret"]),
     ("Corin Wickes", &["corin wickes", "corin"]),
     ("Dialyn", &["dialyn"]),
+    (
+        "Dracaene Sunbringer",
+        &["dracaene sunbringer", "dracaene"],
+    ),
+    (
+        "Eldreda Sunbringer",
+        &["eldreda sunbringer", "eldreda"],
+    ),
     ("Ellen Joe", &["ellen joe", "ellen"]),
     ("Evelyn Chevalier", &["evelyn chevalier", "evelyn"]),
     ("Grace Howard", &["grace howard", "grace"]),
@@ -41,6 +49,10 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("Koleda Belobog", &["koleda belobog", "koleda"]),
     ("Komano Manato", &["komano manato", "komano", "manato"]),
     ("Lighter", &["lighter"]),
+    (
+        "Lindverne Sunbringer",
+        &["lindverne sunbringer", "lindverne"],
+    ),
     ("Lucia Elowen", &["lucia elowen", "lucia"]),
     (
         "Luciana de Montefio",
@@ -604,7 +616,7 @@ pub fn confident_character(
     base_name: &str,
     display_name: &str,
     hints: &[String],
-) -> Option<&'static str> {
+) -> Option<String> {
     if let Some(name) = metadata.and_then(|meta| meta.character.as_deref()) {
         let name = name.trim();
         if is_non_character_category(name) {
@@ -612,6 +624,9 @@ pub fn confident_character(
         }
         if !name.is_empty() && !is_generic(name) {
             if let Some((character, _)) = roster_match(name) {
+                return Some(character.to_string());
+            }
+            if let Some(character) = auto_category(name) {
                 return Some(character);
             }
         }
@@ -625,7 +640,23 @@ pub fn confident_character(
         return None;
     }
 
-    roster.map(|(character, _)| character)
+    if let Some((character, _)) = roster {
+        return Some(character.to_string());
+    }
+
+    // For games without a bundled roster (Genshin, HSR, WuWa, ...) or
+    // auto-registered GameBanana categories, match whole-token category names
+    // so duplicate-character collision prevention works there too.
+    let prepared: Vec<PreparedLabel> = std::iter::once(base_name)
+        .chain(std::iter::once(display_name))
+        .chain(hints.iter().map(String::as_str))
+        .filter_map(prepare)
+        .collect();
+    if let Some(Candidate::Name(name)) = best_from(&prepared, &auto_token_index()) {
+        return Some(name);
+    }
+
+    None
 }
 
 /// The two automatic category labels are targets, not roster characters, so
@@ -1414,11 +1445,11 @@ mod tests {
     fn confident_character_requires_a_known_roster_name() {
         assert_eq!(
             confident_character(None, "EllenMod_merge", "EllenMod_merge", &[]),
-            Some("Ellen Joe")
+            Some("Ellen Joe".to_string())
         );
         assert_eq!(
             confident_character(None, "Outfit 01", "Outfit 01", &["Dialyn.ini".to_string()]),
-            Some("Dialyn")
+            Some("Dialyn".to_string())
         );
         // A UI mod titles a character but is not that character's skin.
         assert_eq!(
@@ -1458,7 +1489,7 @@ mod tests {
     fn confident_character_maps_short_metadata_names() {
         assert_eq!(
             confident_character(Some(&metadata_character("Ellen")), "Outfit 01", "Outfit 01", &[]),
-            Some("Ellen Joe")
+            Some("Ellen Joe".to_string())
         );
         assert_eq!(
             confident_character(
@@ -1467,8 +1498,14 @@ mod tests {
                 "Some Folder",
                 &[]
             ),
-            Some("Velina Airgid")
+            Some("Velina Airgid".to_string())
         );
+        assert_eq!(
+            guess(None, "SunbringerMod(Eldreda)_Unfinished"),
+            "Eldreda Sunbringer"
+        );
+        assert_eq!(guess(None, "Casual Lindverne"), "Lindverne Sunbringer");
+        assert_eq!(guess(None, "Dracaene Racing Girl"), "Dracaene Sunbringer");
 
         // A custom user label is not a ZZZ character, so two mods carrying it
         // must not disable each other.

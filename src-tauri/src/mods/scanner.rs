@@ -99,6 +99,9 @@ struct ScannedHash {
     file: String,
     section: String,
     line: u32,
+    /// False for `DISABLED*.ini` / `desktop.ini` files that ZZMI skips; those
+    /// still inform character guesses but never cause runtime hash conflicts.
+    active: bool,
 }
 
 struct ScannedMod {
@@ -117,15 +120,34 @@ pub fn split_disabled(folder_name: &str) -> (bool, String) {
     }
 }
 
-/// Scan the Mods folder. `on_progress` is called with coarse progress so the
-/// command layer can forward it to the UI without blocking the webview.
-pub fn scan<F>(mods_dir: &Path, mut on_progress: F) -> AppResult<ModScanResult>
+/// Scan the Mods folder using the bundled fixer database (test helper).
+#[cfg(test)]
+pub fn scan<F>(mods_dir: &Path, on_progress: F) -> AppResult<ModScanResult>
+where
+    F: FnMut(ScanProgress),
+{
+    scan_in(mods_dir, None, on_progress)
+}
+
+/// Scan the Mods folder, consulting any installed fixer database under
+/// `config_dir` for hash-based character identification. `on_progress` is
+/// called with coarse progress so the command layer can forward it to the UI
+/// without blocking the webview.
+pub fn scan_in<F>(
+    mods_dir: &Path,
+    config_dir: Option<&Path>,
+    mut on_progress: F,
+) -> AppResult<ModScanResult>
 where
     F: FnMut(ScanProgress),
 {
     if !mods_dir.is_dir() {
         return Err(AppError::ModsDirMissing(mods_dir.display().to_string()));
     }
+
+    let database = config_dir
+        .map(Database::load_active)
+        .unwrap_or_else(|| Database::bundled().clone());
 
     let mut folders = read_mod_folders(mods_dir)?;
     folders.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
@@ -145,7 +167,7 @@ where
         // A folder with no INI is not a mod: 3DMigoto/ZZMI loads mods from INI
         // files, so a stray directory or a leftover dump would only add a
         // phantom entry to the library (and a wrong character to a group).
-        match inspect_mod(&path, &folder_name, &base_name, enabled) {
+        match inspect_mod(&path, &folder_name, &base_name, enabled, &database) {
             Some(scanned_mod) => scanned.push(scanned_mod),
             None => log::debug!("Skipping {folder_name}: no mod INI found"),
         }
@@ -222,6 +244,7 @@ fn inspect_mod(
     folder_name: &str,
     base_name: &str,
     enabled: bool,
+    database: &Database,
 ) -> Option<ScannedMod> {
     let metadata = metadata::read(path);
     let display_name = display_name(&metadata, base_name);
@@ -243,7 +266,7 @@ fn inspect_mod(
     // The hashes inside the INIs are the mod's actual target; names are only
     // hints. A folder called `1Mod` or `mod_0042` carries no character, and a
     // generic INI name does not either.
-    let content_character = hash_character(&info.hashes);
+    let content_character = hash_character(&info.hashes, database);
 
     // Every source is offered, strongest first: sidecar, UI/Bangboo target,
     // hashes, the folder/INI names, resource file names, then free text.
@@ -309,8 +332,7 @@ fn display_name(metadata: &Option<metadata::ModMetadata>, base_name: &str) -> St
 /// section repeated in several INIs cannot outvote the real one. A tie means
 /// the content names two characters (a shared or mixed mod), which is not a
 /// confident answer; names are then used instead.
-fn hash_character(hashes: &[ScannedHash]) -> Option<String> {
-    let database = Database::bundled();
+fn hash_character(hashes: &[ScannedHash], database: &Database) -> Option<String> {
     let mut votes: HashMap<String, usize> = HashMap::new();
     let mut seen: HashSet<&str> = HashSet::new();
 
@@ -364,7 +386,7 @@ fn hash_character(hashes: &[ScannedHash]) -> Option<String> {
 /// a second mod for the same character lands disabled. Only INI *names* are
 /// read here, never their bodies, so classifying an existing library stays
 /// cheap.
-pub fn installed_character(mod_dir: &Path, base_name: &str) -> Option<&'static str> {
+pub fn installed_character(mod_dir: &Path, base_name: &str) -> Option<String> {
     let metadata = metadata::read(mod_dir);
     let display_name = display_name(&metadata, base_name);
     let hints = collect_name_hints(mod_dir, mod_dir, 0);
@@ -380,7 +402,7 @@ pub fn staged_character(
     base_name: &str,
     roots: &[PathBuf],
     hint: Option<&str>,
-) -> Option<&'static str> {
+) -> Option<String> {
     let metadata = roots.iter().find_map(|root| metadata::read(root));
     let display_name = display_name(&metadata, base_name);
 
@@ -511,7 +533,7 @@ fn collect_ini(path: &Path, root: &Path, info: &mut IniInfo) {
     // folder itself and fell back to "Uncategorized".
     info.name_hints.extend(ini_name_hints(path, root));
 
-    parse_ini_hashes(&text, &relative, &mut info.hashes);
+    parse_ini_hashes(&text, &relative, hotkeys_active, &mut info.hashes);
 
     if hotkeys_active && parser::has_key_sections(&text) {
         let lines = parser::split_lines(&text);
@@ -662,19 +684,10 @@ fn collect_name_hints(dir: &Path, root: &Path, depth: usize) -> Vec<String> {
 }
 
 fn decode_ini(bytes: &[u8]) -> String {
-    // 3DMigoto INIs are usually UTF-8/ANSI, but UTF-16LE files do show up.
-    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-            .collect();
-        return String::from_utf16_lossy(&units);
-    }
-
-    String::from_utf8_lossy(bytes).into_owned()
+    crate::ini_parser::text::decode(bytes).0
 }
 
-fn parse_ini_hashes(text: &str, file: &str, out: &mut Vec<ScannedHash>) {
+fn parse_ini_hashes(text: &str, file: &str, active: bool, out: &mut Vec<ScannedHash>) {
     let mut section = String::new();
 
     for (index, raw_line) in text.lines().enumerate() {
@@ -721,6 +734,7 @@ fn parse_ini_hashes(text: &str, file: &str, out: &mut Vec<ScannedHash>) {
             file: file.to_string(),
             section: section.clone(),
             line: (index + 1) as u32,
+            active,
         });
     }
 }
@@ -728,9 +742,9 @@ fn parse_ini_hashes(text: &str, file: &str, out: &mut Vec<ScannedHash>) {
 fn build_conflicts(scanned: &[ScannedMod]) -> Vec<HashConflict> {
     let mut by_hash: HashMap<&str, Vec<(&ScannedMod, &ScannedHash)>> = HashMap::new();
 
-    // Only enabled mods affect load order.
+    // Only enabled mods and INIs that ZZMI actually loads affect load order.
     for scanned_mod in scanned.iter().filter(|item| item.installed.enabled) {
-        for hash_ref in &scanned_mod.hash_refs {
+        for hash_ref in scanned_mod.hash_refs.iter().filter(|hash_ref| hash_ref.active) {
             by_hash
                 .entry(hash_ref.hash.as_str())
                 .or_default()
@@ -1209,4 +1223,45 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
+    #[test]
+    fn disabled_inis_inside_enabled_mods_do_not_conflict() {
+        let root = temp_mods_dir();
+
+        write_file(
+            &root.join("ModA/mod.ini"),
+            "[TextureOverrideBody]\nhash = deadbeef\n",
+        );
+        write_file(
+            &root.join("ModB/mod.ini"),
+            "[TextureOverrideOther]\nhash = 12345678\n",
+        );
+        write_file(
+            &root.join("ModB/DISABLED_BACKUP_mod.ini"),
+            "[TextureOverrideBody]\nhash = deadbeef\n",
+        );
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert!(
+            result.conflicts.is_empty(),
+            "DISABLED*.ini backups are ignored by ZZMI and must not conflict: {:?}",
+            result.conflicts
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn utf8_bom_ini_parses_first_section_hashes() {
+        let root = temp_mods_dir();
+        let path = root.join("BomMod/mod.ini");
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(b"[TextureOverrideBody]\nhash = cafe1234\n");
+        fs::write(&path, bytes).expect("write bom");
+
+        let result = scan(&root, |_| {}).expect("scan");
+        assert_eq!(result.mods[0].hashes, vec!["cafe1234".to_string()]);
+
+        fs::remove_dir_all(&root).ok();
+    }
 }

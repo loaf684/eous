@@ -1459,17 +1459,10 @@ mod tests {
         let status = map.status(crate::games::DEFAULT_GAME, false);
 
         assert_eq!(status.subcategories, 3);
-        assert_eq!(status.roster, 0);
-        assert_eq!(status.auto, 3);
+        assert_eq!(status.roster, 3);
+        assert_eq!(status.auto, 0);
         assert_eq!(status.containers, 1);
-        assert_eq!(
-            status.auto_names,
-            vec![
-                "Dracaene Sunbringer".to_string(),
-                "Eldreda Sunbringer".to_string(),
-                "Lindverne Sunbringer".to_string(),
-            ]
-        );
+        assert!(status.auto_names.is_empty());
 
         // The children are the categories, with the ids their mods carry.
         assert_eq!(
@@ -1772,18 +1765,12 @@ mod tests {
 
         assert_eq!(status.category_id, SKINS_CATEGORY_ID);
         assert_eq!(status.subcategories, 69);
-        assert_eq!(status.roster, 64);
-        assert_eq!(status.auto, 5);
+        assert_eq!(status.roster, 67);
+        assert_eq!(status.auto, 2);
         assert_eq!(status.containers, 1);
         assert_eq!(
             status.auto_names,
-            vec![
-                "Dracaene Sunbringer".to_string(),
-                "Eldreda Sunbringer".to_string(),
-                "Kafka".to_string(),
-                "Lindverne Sunbringer".to_string(),
-                "Robin".to_string(),
-            ]
+            vec!["Kafka".to_string(), "Robin".to_string()]
         );
         assert_eq!(
             baseline.resolve("Ellen Joe").character.as_deref(),

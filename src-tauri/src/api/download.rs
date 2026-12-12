@@ -142,7 +142,13 @@ fn category_character(super_category: Option<&str>, leaf: Option<&str>) -> Optio
         return Some("Bangboo Skins".to_string());
     }
 
-    if root.eq_ignore_ascii_case("character skins") {
+    let is_character_parent = root.eq_ignore_ascii_case("character skins")
+        || crate::api::active_game()
+            .character_path
+            .iter()
+            .any(|segment| root.eq_ignore_ascii_case(segment));
+
+    if is_character_parent {
         let leaf = leaf?.trim();
         if leaf.is_empty() {
             return None;
