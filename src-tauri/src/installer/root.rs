@@ -25,14 +25,40 @@ pub fn find_mod_roots(content: &Path) -> Vec<PathBuf> {
     collapse_parts(roots)
 }
 
-/// A folder that holds one part of a multi-folder outfit: its INI is named after
-/// the folder itself (`body/body.ini`, `Glow/glow.ini`). A standalone mod names
-/// its INI something else (`ModA/mod.ini`), so packs still split per mod.
+/// Folder names that describe one part of a model rather than a mod. Archives
+/// name these folders after the body part, and Chinese ones glue the Chinese
+/// word onto the English one (`面部face`), so only the trailing ASCII word is
+/// compared. The match is the whole word, never a substring: `FaceSwap` is a
+/// mod, `face` is a part.
+const PART_WORDS: &[&str] = &[
+    "body", "face", "hair", "head", "eyes", "mouth", "teeth", "tongue", "ears", "horns", "wings",
+    "tail",
+];
+
+fn describes_a_part(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 && bytes[start - 1].is_ascii_alphabetic() {
+        start -= 1;
+    }
+    let word = &name[start..];
+    !word.is_empty() && PART_WORDS.iter().any(|part| word.eq_ignore_ascii_case(part))
+}
+
+/// A folder that holds one part of a multi-folder outfit. Either the folder
+/// itself names the part (`body/1.ini`, `面部face/Face.ini`, `hair/`), or its INI
+/// is named after the folder (`body/body.ini`, `Glow/glow.ini`). A standalone
+/// mod is named after itself and its INI follows (`ModA/mod.ini`), so packs
+/// still split per mod.
 fn is_part_folder(dir: &Path) -> bool {
     let Some(folder_name) = dir.file_name() else {
         return false;
     };
     let folder_name = folder_name.to_string_lossy();
+
+    if describes_a_part(&folder_name) {
+        return true;
+    }
 
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
@@ -234,6 +260,42 @@ mod tests {
         write_file(&wrapper.join("hair/hair.ini"), "");
 
         assert_eq!(find_mod_roots(&root), vec![wrapper]);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// Chinese archives name the part folder after the part while the INI inside
+    /// keeps its own name (`body/1.ini`, `面部face/Face.ini`), so matching the INI
+    /// against the folder would split one outfit into a `body` mod and a
+    /// `面部face` mod. The archive this comes from installs as one folder.
+    #[test]
+    fn part_folders_whose_inis_are_named_differently_still_collapse() {
+        let root = temp_dir();
+        let wrapper = root.join("SunbringerMod(Eldreda)_Unfinished");
+        write_file(&wrapper.join("body/1.ini"), "");
+        write_file(&wrapper.join("body/body1A.ib"), "");
+        write_file(&wrapper.join("面部face/Face.ini"), "");
+        write_file(&wrapper.join("面部face/face.dds"), "");
+
+        assert_eq!(find_mod_roots(&root), vec![wrapper]);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// The part vocabulary is matched as a whole word, so a pack whose folders
+    /// are named after their mods still installs as several mods.
+    #[test]
+    fn a_pack_of_named_mods_does_not_collapse() {
+        let root = temp_dir();
+        let wrapper = root.join("Pack");
+        write_file(&wrapper.join("Faceless Outfit/mod.ini"), "");
+        write_file(&wrapper.join("FaceSwap/mod.ini"), "");
+        write_file(&wrapper.join("body_2/mod.ini"), "");
+
+        let roots = find_mod_roots(&root);
+        assert_eq!(roots.len(), 3, "{roots:?}");
+        assert!(roots.iter().any(|path| path.ends_with("FaceSwap")));
+        assert!(roots.iter().any(|path| path.ends_with("body_2")));
 
         fs::remove_dir_all(&root).ok();
     }
