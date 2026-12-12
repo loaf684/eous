@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -40,8 +42,13 @@ import { Notice } from "@/components/ui/Notice";
 import { SuggestionInput } from "@/components/ui/SuggestionInput";
 import { Switch } from "@/components/ui/Switch";
 import { KeyCapture } from "@/features/hotkeys/KeyCapture";
-import { ModelViewer } from "@/features/preview/ModelViewer";
 import { cn } from "@/lib/cn";
+
+const ModelViewer = lazy(() =>
+  import("@/features/preview/ModelViewer").then((module) => ({
+    default: module.ModelViewer,
+  })),
+);
 import { useCharacterCatalog } from "@/lib/characterCatalog";
 import { compareModCategories } from "@/lib/modCategoryOrder";
 import { formatBytes, formatIsoDate } from "@/lib/format";
@@ -574,9 +581,10 @@ export function ModDetailPanel({
     setViewerMode(images.length > 0 ? "image" : "3d");
   }, [mod.folderName, images.length]);
 
-  // Build the mesh only when the 3D tab is actually visible.
+  // Build the mesh and warm the 3D chunk only when the 3D tab is visible.
   useEffect(() => {
     if (viewerMode !== "3d") return;
+    void import("@/features/preview/ModelViewer");
     if (previewFolder === mod.folderName) return;
     void loadPreview(mod.folderName);
   }, [viewerMode, mod.folderName, previewFolder, loadPreview]);
@@ -883,15 +891,29 @@ export function ModDetailPanel({
               {viewerMode === "3d" ? (
                 <div className="absolute inset-0">
                   {previewForMod && previewForMod.parts.length > 0 ? (
-                    <ModelViewer
-                      parts={previewForMod.parts}
-                      textures={previewForMod.textures}
-                      hiddenParts={hiddenParts}
-                      wireframe={wireframe}
-                      outline={outline}
-                      frameKey={mod.folderName}
-                      className="h-full w-full border-0"
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+                          <Loader2
+                            className="h-5 w-5 animate-spin text-acid-400"
+                            aria-hidden
+                          />
+                          <p className="text-[11px] text-zinc-500">
+                            Loading 3D viewer…
+                          </p>
+                        </div>
+                      }
+                    >
+                      <ModelViewer
+                        parts={previewForMod.parts}
+                        textures={previewForMod.textures}
+                        hiddenParts={hiddenParts}
+                        wireframe={wireframe}
+                        outline={outline}
+                        frameKey={mod.folderName}
+                        className="h-full w-full border-0"
+                      />
+                    </Suspense>
                   ) : previewBusy ? (
                     <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
                       <Loader2
