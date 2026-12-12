@@ -73,6 +73,7 @@ interface InkProps {
 /** The outline: the same mesh, back faces only, pushed out from the silhouette. */
 export function Ink({ geometry, visible, map, cutout }: InkProps) {
   const size = useThree((state) => state.size);
+  const invalidate = useThree((state) => state.invalidate);
 
   const material = useMemo(
     () =>
@@ -102,7 +103,20 @@ export function Ink({ geometry, visible, map, cutout }: InkProps) {
     (uniforms.resolution.value as THREE.Vector2).set(size.width, size.height);
     uniforms.map.value = cutout ? map : null;
     uniforms.hasMap.value = cutout && map ? 1 : 0;
-  }, [material, size.width, size.height, map, cutout]);
+    invalidate();
+  }, [material, size.width, size.height, map, cutout, invalidate]);
 
-  return <mesh geometry={geometry} material={material} visible={visible} />;
+  return (
+    <mesh
+      geometry={geometry}
+      material={material}
+      visible={visible}
+      onBeforeRender={(renderer) => {
+        // R3F's resize handler renders synchronously before React commits the new `size`,
+        // so read the live renderer size here to avoid drawing an expanded view with the
+        // collapsed panel's resolution.
+        renderer.getSize(material.uniforms.resolution.value as THREE.Vector2);
+      }}
+    />
+  );
 }
