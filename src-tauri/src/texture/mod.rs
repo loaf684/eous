@@ -1,8 +1,9 @@
 //! Texture decoding for the 3D preview.
 //!
 //! 3DMigoto mods ship DDS textures, almost always BC7 (ZZZ) or BC1/BC3. The
-//! decoder is pure Rust, and previews are downscaled and PNG-encoded so the
-//! webview never has to deal with block-compressed data.
+//! decoder is pure Rust, and previews are capped at [`PREVIEW_MAX_SIDE`] and
+//! sent to the webview as raw RGBA so it never has to deal with
+//! block-compressed data.
 
 pub mod dds;
 
@@ -16,14 +17,18 @@ use crate::error::{AppError, AppResult};
 use crate::texture::dds::{DdsFormat, DdsHeader};
 
 const MAX_TEXTURE_BYTES: u64 = 96 * 1024 * 1024;
-/// Preview textures are capped so a 4K BC7 texture does not cost several MB of
-/// base64 over the IPC bridge.
-const PREVIEW_MAX_SIDE: usize = 2048;
-/// Sources above this are decoded from a sampled block grid instead of the whole
-/// base mip. The pure-Rust block decoders cost roughly a millisecond per
-/// thousand blocks, so decoding a 4K atlas outright costs four times what the
-/// 2048 px preview can show: sampling every second block keeps the preview at
-/// the size the viewer displays and the decode under a second.
+/// Preview textures are capped at 4096 px per side. Most mods ship 4096-wide
+/// atlases; capping at 2048 halved them, and the viewer then magnified those
+/// texels across the expanded full-window canvas, which read as pixelation.
+/// At 4096 the common atlases ship at native resolution, and 8192 sources are
+/// still sampled down to 4096 instead of decoded outright.
+const PREVIEW_MAX_SIDE: usize = 4096;
+/// Sources above this are decoded from a sampled block grid instead of the
+/// whole base mip. The pure-Rust block decoders cost roughly a millisecond per
+/// thousand blocks, so decoding an 8192 atlas outright costs far more than the
+/// 4096 px preview can show: sampling every second block keeps the preview at
+/// the size the viewer displays. Decoded results are disk-cached, so the full
+/// 4K decode is paid once per file, not once per launch.
 const MAX_DECODE_SIDE: usize = PREVIEW_MAX_SIDE;
 
 #[derive(Debug, Clone)]
@@ -497,8 +502,12 @@ fn disk_path(key: &str, srgb: bool) -> Option<PathBuf> {
     let dir = CACHE_DIR.get()?;
     // The colour space is part of the identity: a normal map's blue channel is
     // rebuilt on the way through, so its pixels differ from the same file read
-    // as colour.
-    Some(dir.join(format!("{key}-{}.bin", if srgb { "c" } else { "n" })))
+    // as colour. The preview cap is part of it too: raising
+    // `PREVIEW_MAX_SIDE` must not keep serving prepares made at the old cap.
+    Some(dir.join(format!(
+        "{key}-{}-{PREVIEW_MAX_SIDE}.bin",
+        if srgb { "c" } else { "n" }
+    )))
 }
 
 /// Read a prepared texture back from disk, if it is there and whole.
@@ -571,7 +580,10 @@ fn trim_disk_cache(dir: &Path) {
     }
 }
 
-const CACHE_MAX_BYTES: usize = 96 * 1024 * 1024;
+/// RAM budget for prepared pixels. A 4096x4096 RGBA map is 64 MiB, so the
+/// budget has to hold several of them: at the old 96 MiB a single 4K atlas
+/// evicted every other map of the mod being previewed.
+const CACHE_MAX_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Default)]
 struct DecodeCache {
@@ -809,11 +821,11 @@ fn harden_alpha(width: usize, height: usize, rgba: &mut [u8], passes: usize) {
 /// A prepared texture by its key, for the viewer's byte request. The key is the
 /// one the preview payload carried, so the viewer never names a file path.
 ///
-/// The in-memory budget is smaller than the biggest mods: one of these mods
-/// binds seven 2048x2048 atlases, so the first upload evicts the atlas the last
-/// parts still need and those parts would render untextured. The disk entry is
-/// bit-identical to the decode, so a lookup that misses in memory falls back to
-/// it and puts the result back in the cache.
+/// The in-memory budget is smaller than the whole library a session may open:
+/// one of these mods binds seven 4096-wide atlases, so a long session evicts
+/// atlases an earlier mod still listed. The disk entry is bit-identical to the
+/// decode, so a lookup that misses in memory falls back to it and puts the
+/// result back in the cache.
 pub fn prepared_texture(key: &str) -> Option<Arc<PreparedTexture>> {
     {
         let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1217,6 +1229,21 @@ mod tests {
 
         // No division by zero, and no colour invented where nothing covers.
         assert_eq!(scaled, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn preview_cap_keeps_4k_sources_at_native_resolution() {
+        // The common mod atlases are 4096 wide; halving them to 2048 made the
+        // expanded viewer magnify visible texel blocks. Sources above the cap
+        // still come down to it.
+        let rgba = vec![7u8; 4096 * 2048 * 4];
+        let (width, height, scaled) = downscale(4096, 2048, rgba, PREVIEW_MAX_SIDE);
+        assert_eq!((width, height), (4096, 2048));
+        assert_eq!(scaled.len(), 4096 * 2048 * 4);
+
+        let rgba = vec![7u8; 8192 * 4096 * 4];
+        let (width, height, _) = downscale(8192, 4096, rgba, PREVIEW_MAX_SIDE);
+        assert_eq!((width, height), (4096, 2048));
     }
 
     #[test]
