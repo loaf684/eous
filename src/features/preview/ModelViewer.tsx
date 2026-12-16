@@ -29,7 +29,7 @@ import {
   onTextureUploaded,
   releaseAllTextures,
   releaseUnusedTextures,
-  textureFor,
+  usePreviewTexture,
 } from "./textures";
 
 function usePerMod<T>(key: string, build: () => T): T {
@@ -428,40 +428,73 @@ function Part({
 }: PartProps) {
   const maxAnisotropy = useThree((state) => state.gl.capabilities.getMaxAnisotropy());
   const invalidate = useThree((state) => state.invalidate);
-  const hasUvs = part.uvs.length > 0;
+  const hasUvs = part.uvs.byteLength > 0;
 
   const geometry = useMemo(() => buildGeometry(part), [part]);
   useEffect(() => () => geometry.dispose(), [geometry]);
 
-  const map = useMemo(
-    () => (texture && hasUvs ? textureFor(part.texture ?? "", texture, maxAnisotropy) : null),
-    [part.texture, texture, hasUvs, maxAnisotropy],
+  const map = usePreviewTexture(
+    texture && hasUvs ? part.texture : null,
+    texture && hasUvs ? texture : null,
+    maxAnisotropy,
   );
-  const normalMap = useMemo(
-    () => (normal && hasUvs && part.normal ? textureFor(part.normal, normal, maxAnisotropy) : null),
-    [part.normal, normal, hasUvs, maxAnisotropy],
+  const normalMap = usePreviewTexture(
+    normal && hasUvs ? part.normal : null,
+    normal && hasUvs ? normal : null,
+    maxAnisotropy,
   );
 
-  const cutout = map !== null && (texture?.hasAlpha ?? false);
+  const hasMap = texture !== null && hasUvs && part.texture !== null;
+  const hasNormal = normal !== null && hasUvs && part.normal !== null;
+  const cutout = hasMap && (texture?.hasAlpha ?? false);
+  const compressedAlpha = cutout && texture !== null && texture.encoding !== "rgba";
+  const texelSize: [number, number] | undefined =
+    texture && texture.width > 0 && texture.height > 0
+      ? [1 / texture.width, 1 / texture.height]
+      : undefined;
+  const rebuildNormalZ = hasNormal && (normal?.rebuildNormalZ ?? false);
 
-  // Build material once per (part, map, normalMap, cutout, importer); mutate
-  // `wireframe` and `shadingMode` uniforms in-place with zero disposal/recompile.
+  // Build material once per (part, hasMap, hasNormal, cutout, compressedAlpha, rebuildNormalZ, importer);
+  // swapping placeholder -> uploaded CompressedTexture/DataTexture mutates the
+  // sampler bindings in-place with zero disposal or shader recompilation.
   const material = useMemo(
-    () => buildMaterial(part, { map, normalMap, cutout, wireframe, shadingMode, importer }),
+    () =>
+      buildMaterial(part, {
+        map,
+        normalMap,
+        cutout,
+        wireframe,
+        shadingMode,
+        importer,
+        rebuildNormalZ,
+        compressedAlpha,
+        texelSize,
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [part, map, normalMap, cutout, importer],
+    [part, hasMap, hasNormal, cutout, compressedAlpha, rebuildNormalZ, importer, texture?.width, texture?.height],
   );
   useEffect(() => () => material.dispose(), [material]);
 
   useEffect(() => {
+    material.map = map;
+    material.normalMap = normalMap;
     material.wireframe = wireframe;
     updateMaterialShadingMode(material, shadingMode);
     invalidate();
-  }, [material, wireframe, shadingMode, invalidate]);
+  }, [material, map, normalMap, wireframe, shadingMode, invalidate]);
 
   return (
     <mesh geometry={geometry} material={material} visible={visible}>
-      {ink ? <Ink geometry={geometry} visible={visible} map={map} cutout={cutout} /> : null}
+      {ink ? (
+        <Ink
+          geometry={geometry}
+          visible={visible}
+          map={map}
+          cutout={cutout}
+          compressedAlpha={compressedAlpha}
+          texelSize={texelSize}
+        />
+      ) : null}
     </mesh>
   );
 }

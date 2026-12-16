@@ -1,4 +1,6 @@
 import { call, callBytes } from "@/lib/api/client";
+import { probeGpuTextureSupport } from "@/lib/api/gpuSupport";
+import { parsePreviewBinary } from "@/lib/api/previewBinary";
 import type {
   MeshPreview,
   PreviewToggle,
@@ -10,8 +12,12 @@ export const previewApi = {
   /**
    * Build the preview for one mod. `toggles` are the viewer's explicit
    * `$variable` choices; the backend ignores names the mod does not gate on.
+   *
+   * Returns zero-copy `Uint8Array` mesh streams unpacked from the backend's
+   * binary `ZZMP` response envelope, and advertises WebGL2 compressed texture
+   * capabilities so eligible DDS textures bypass CPU decompression.
    */
-  load(
+  async load(
     folderName: string,
     toggles?: Record<string, string>,
   ): Promise<MeshPreview> {
@@ -20,17 +26,17 @@ export const previewApi = {
         ? Object.entries(toggles).map(([name, value]) => ({ name, value }))
         : null;
 
-    return call<MeshPreview>("load_mod_preview", {
+    const buffer = await callBytes("load_mod_preview", {
       folderName,
       toggles: overrides,
+      gpuFormats: probeGpuTextureSupport(),
     });
+    return parsePreviewBinary(buffer);
   },
 
   /**
-   * The prepared RGBA for one colour map of the current preview, as bytes.
-   *
-   * The key comes from the preview payload. Nothing is encoded for transport:
-   * the loader hands over the pixels it decoded.
+   * Prepared bytes for one texture of the current preview — either raw RGBA or
+   * concatenated GPU block-compressed mip levels matching `PreviewTexture.encoding`.
    */
   bytes(key: string): Promise<ArrayBuffer> {
     return callBytes("load_preview_texture_bytes", { key });

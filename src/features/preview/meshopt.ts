@@ -1,12 +1,12 @@
 /**
  * The viewer's half of the preview's mesh codec.
  *
- * Rust packs every part's streams with meshoptimizer and ships base64 of the
- * encoded bytes; this module runs the same library's WebAssembly decoder over
- * them (three bundles it, and it is the decoder glTF's `EXT_meshopt_compression`
- * uses). The Wasm is loaded on demand - it is never needed until a preview is
- * opened - and instantiated once per session, after which a decode is
- * synchronous.
+ * Rust packs every part's streams with meshoptimizer and ships raw binary bytes
+ * inside the `ZZMP` preview envelope; this module runs the same library's
+ * WebAssembly decoder directly over zero-copy `Uint8Array` views (three bundles
+ * it, and it is the decoder glTF's `EXT_meshopt_compression` uses). The Wasm is
+ * loaded on demand - it is never needed until a preview is opened - and
+ * instantiated once per session, after which a decode is synchronous.
  *
  * The backend pins the vertex codec to format version 0 for exactly this
  * reason: the decoder three ships predates the version 1 codec.
@@ -63,32 +63,22 @@ function instance(): MeshoptDecoder {
   return decoder;
 }
 
-/** base64 of little-endian bytes, as the Rust preview commands send them. */
-function toBytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
 /**
  * Decode one vertex stream into its own array.
  *
  * `stride` is the stream's element size in bytes (12 for a position or normal,
  * 8 for a UV pair), and the decoder writes exactly `count * stride` bytes.
  */
-function decodeVertex(base64: string, count: number, stride: number): Uint8Array {
+function decodeVertex(source: Uint8Array, count: number, stride: number): Uint8Array {
   const bytes = new Uint8Array(count * stride);
-  if (count > 0) {
-    instance().decodeVertexBuffer(bytes, count, stride, toBytes(base64));
+  if (count > 0 && source.byteLength > 0) {
+    instance().decodeVertexBuffer(bytes, count, stride, source);
   }
   return bytes;
 }
 
 export function decodePositions(part: {
-  positions: string;
+  positions: Uint8Array;
   vertexCount: number;
 }): Float32Array {
   return new Float32Array(
@@ -97,17 +87,21 @@ export function decodePositions(part: {
 }
 
 export function decodeNormals(part: {
-  normals: string;
+  normals: Uint8Array;
   vertexCount: number;
 }): Float32Array {
-  return new Float32Array(decodeVertex(part.normals, part.vertexCount, 12).buffer);
+  return new Float32Array(
+    decodeVertex(part.normals, part.vertexCount, 12).buffer,
+  );
 }
 
 export function decodeUvs(part: {
-  uvs: string;
+  uvs: Uint8Array;
   vertexCount: number;
 }): Float32Array {
-  return new Float32Array(decodeVertex(part.uvs, part.vertexCount, 8).buffer);
+  return new Float32Array(
+    decodeVertex(part.uvs, part.vertexCount, 8).buffer,
+  );
 }
 
 /**
@@ -116,20 +110,19 @@ export function decodeUvs(part: {
  * one halves what the geometry holds.
  */
 export function decodeIndices(part: {
-  indices: string;
+  indices: Uint8Array;
   indexFormat: IndexFormat;
   triangleCount: number;
 }): Uint16Array | Uint32Array {
   const count = part.triangleCount * 3;
   const width = part.indexFormat === "u16" ? 2 : 4;
   const bytes = new Uint8Array(count * width);
-  if (count > 0) {
-    const source = toBytes(part.indices);
+  if (count > 0 && part.indices.byteLength > 0) {
     const target = instance();
     if (part.indexFormat === "u16") {
-      target.decodeIndexBuffer(bytes, count, width, source);
+      target.decodeIndexBuffer(bytes, count, width, part.indices);
     } else {
-      target.decodeIndexSequence(bytes, count, width, source);
+      target.decodeIndexSequence(bytes, count, width, part.indices);
     }
   }
   return part.indexFormat === "u16"

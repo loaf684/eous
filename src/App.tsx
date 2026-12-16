@@ -1,12 +1,21 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "@/components/layout/AppShell";
-import { BrowsePage } from "@/features/browse/BrowsePage";
-import { FixerPage } from "@/features/fixer/FixerPage";
-import { ModDetailPage } from "@/features/browse/ModDetailPage";
 import { InstalledPage } from "@/features/installed/InstalledPage";
-import { SettingsPage } from "@/features/settings/SettingsPage";
+
+const BrowsePage = lazy(() =>
+  import("@/features/browse/BrowsePage").then((m) => ({ default: m.BrowsePage })),
+);
+const ModDetailPage = lazy(() =>
+  import("@/features/browse/ModDetailPage").then((m) => ({ default: m.ModDetailPage })),
+);
+const FixerPage = lazy(() =>
+  import("@/features/fixer/FixerPage").then((m) => ({ default: m.FixerPage })),
+);
+const SettingsPage = lazy(() =>
+  import("@/features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
 import {
   onDownloadProgress,
   onInstallProgress,
@@ -182,20 +191,22 @@ export default function App() {
 
   return (
     <HashRouter>
-      <Routes>
-        <Route element={<AppShell />}>
-          <Route index element={<Navigate to="/installed" replace />} />
-          <Route path="/installed" element={<InstalledPage />} />
-          <Route path="/browse" element={<BrowsePage />} />
-          <Route path="/browse/:modId" element={<ModDetailPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="/fixer" element={<FixerPage />} />
-          {/* Old dedicated pages now live inside the mod detail panel. */}
-          <Route path="/hotkeys" element={<Navigate to="/installed" replace />} />
-          <Route path="/preview" element={<Navigate to="/installed" replace />} />
-          <Route path="*" element={<Navigate to="/installed" replace />} />
-        </Route>
-      </Routes>
+      <Suspense fallback={null}>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route index element={<Navigate to="/installed" replace />} />
+            <Route path="/installed" element={<InstalledPage />} />
+            <Route path="/browse" element={<BrowsePage />} />
+            <Route path="/browse/:modId" element={<ModDetailPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/fixer" element={<FixerPage />} />
+            {/* Old dedicated pages now live inside the mod detail panel. */}
+            <Route path="/hotkeys" element={<Navigate to="/installed" replace />} />
+            <Route path="/preview" element={<Navigate to="/installed" replace />} />
+            <Route path="*" element={<Navigate to="/installed" replace />} />
+          </Route>
+        </Routes>
+      </Suspense>
     </HashRouter>
   );
 }

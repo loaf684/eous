@@ -18,13 +18,25 @@ interface Decoded {
 const MAX_DECODED_CACHE = 96;
 const decodedBySignature = new Map<string, Decoded>();
 
-function partSignature(part: MeshPart): string {
-  const posHead = part.positions.slice(0, 24);
-  const posTail = part.positions.slice(-16);
-  const idxHead = part.indices.slice(0, 24);
-  const idxTail = part.indices.slice(-16);
-  const uvHead = part.uvs.slice(0, 16);
-  return `${part.vertexCount}:${part.triangleCount}:${part.indexFormat}:${part.positions.length}:${posHead}:${posTail}:${part.indices.length}:${idxHead}:${idxTail}:${part.uvs.length}:${uvHead}`;
+function byteSample(bytes: Uint8Array): string {
+  const len = bytes.byteLength;
+  if (len === 0) return "0";
+  let h1 = 2166136261;
+  const head = Math.min(len, 24);
+  for (let i = 0; i < head; i += 1) {
+    h1 ^= bytes[i];
+    h1 = Math.imul(h1, 16777619);
+  }
+  const tailStart = Math.max(head, len - 16);
+  for (let i = tailStart; i < len; i += 1) {
+    h1 ^= bytes[i];
+    h1 = Math.imul(h1, 16777619);
+  }
+  return `${len}:${(h1 >>> 0).toString(16)}`;
+}
+
+export function partSignature(part: MeshPart): string {
+  return `${part.vertexCount}:${part.triangleCount}:${part.indexFormat}:${byteSample(part.positions)}:${byteSample(part.indices)}:${byteSample(part.uvs)}`;
 }
 
 export function partPositions(part: MeshPart): Float32Array {
@@ -43,7 +55,7 @@ function decode(part: MeshPart): Decoded {
 
   const positions = decodePositions(part);
   const normals = decodeNormals(part);
-  const uvs = part.uvs.length > 0 ? decodeUvs(part) : null;
+  const uvs = part.uvs.byteLength > 0 ? decodeUvs(part) : null;
   const vertexCount = Math.floor(positions.length / 3);
   const indices = sanitize(decodeIndices(part), vertexCount);
 
@@ -112,6 +124,12 @@ export interface MaterialOptions {
   shadingMode: ShadingMode;
   /** Active XXMI importer (`WWMI` uses Unreal DirectX normal-Y polarity). */
   importer?: string;
+  /** True when a GPU-compressed normal map needs shader-side Z reconstruction. */
+  rebuildNormalZ?: boolean;
+  /** True when a GPU-compressed diffuse map needs shader-side alpha halo bleed. */
+  compressedAlpha?: boolean;
+  /** Base texel size `(1/width, 1/height)` of the diffuse map for halo bleed. */
+  texelSize?: [number, number];
 }
 
 /**
@@ -128,7 +146,17 @@ function normalScaleForImporter(importer?: string): THREE.Vector2 {
 
 export function buildMaterial(
   part: MeshPart,
-  { map, normalMap, cutout, wireframe, shadingMode, importer }: MaterialOptions,
+  {
+    map,
+    normalMap,
+    cutout,
+    wireframe,
+    shadingMode,
+    importer,
+    rebuildNormalZ,
+    compressedAlpha,
+    texelSize,
+  }: MaterialOptions,
 ): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({
     color: new THREE.Color(map ? "#ffffff" : "#c9b19a"),
@@ -148,6 +176,10 @@ export function buildMaterial(
       : {}),
   });
 
-  applyPreviewShader(material, part.recolor, shadingMode);
+  applyPreviewShader(material, part.recolor, shadingMode, {
+    rebuildNormalZ: rebuildNormalZ ?? false,
+    compressedAlpha: compressedAlpha ?? false,
+    texelSize,
+  });
   return material;
 }

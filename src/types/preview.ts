@@ -1,4 +1,4 @@
-/** Types mirroring `src-tauri/src/mesh_loader/model.rs`. */
+/** Types mirroring `src-tauri/src/mesh_loader/model.rs` and `src-tauri/src/texture/mod.rs`. */
 
 /**
  * The index codec the backend encoded a part's `indices` with: the triangle
@@ -6,21 +6,75 @@
  */
 export type IndexFormat = "u16" | "u32";
 
+/** Pixel format of bytes returned by `load_preview_texture_bytes`. */
+export type TextureEncoding = "rgba" | "bc1" | "bc3" | "bc5" | "bc7";
+
+/** One mip level inside a GPU-compressed texture byte payload. */
+export interface TextureMipLevel {
+  width: number;
+  height: number;
+  byteLength: number;
+}
+
+/** WebGL2 compressed texture capabilities probed once per session. */
+export interface GpuTextureSupport {
+  bc1: boolean;
+  bc1Srgb: boolean;
+  bc3: boolean;
+  bc3Srgb: boolean;
+  bc5: boolean;
+  bc7: boolean;
+  bc7Srgb: boolean;
+  maxTextureSize: number;
+}
+
+/** Byte span inside the binary tail of a `ZZMP` preview payload. */
+export interface ByteSpan {
+  offset: number;
+  length: number;
+}
+
+/** Wire JSON metadata for one mesh part inside a `ZZMP` binary preview envelope. */
+export interface MeshPartHeader {
+  name: string;
+  vertexCount: number;
+  triangleCount: number;
+  positions: ByteSpan;
+  normals: ByteSpan;
+  uvs: ByteSpan;
+  indices: ByteSpan;
+  indexFormat: IndexFormat;
+  texture: string | null;
+  normal: string | null;
+  recolor: RecolorSpec | null;
+}
+
+/** Wire JSON header carried at the front of a `ZZMP` binary preview envelope. */
+export interface MeshPreviewHeader {
+  modFolder: string;
+  importer: string;
+  parts: MeshPartHeader[];
+  textures: Record<string, PreviewTexture>;
+  warnings: string[];
+  togglesApplied: boolean;
+  toggles: PreviewToggle[];
+}
+
 export interface MeshPart {
   name: string;
   vertexCount: number;
   triangleCount: number;
   /**
-   * base64 of a meshoptimizer-encoded stream of f32 xyz vertices, decoded with
-   * `@/features/preview/meshopt`.
+   * Zero-copy view of a meshoptimizer-encoded stream of f32 xyz vertices,
+   * decoded with `@/features/preview/meshopt`.
    */
-  positions: string;
-  /** The same, for the computed, area-weighted normals. */
-  normals: string;
-  /** The same, for f32 uv pairs; empty when the part has no UVs. */
-  uvs: string;
-  /** base64 of a meshoptimizer-encoded index stream, read with `indexFormat`. */
-  indices: string;
+  positions: Uint8Array;
+  /** The same, for vertex normals. */
+  normals: Uint8Array;
+  /** The same, for f32 uv pairs; zero-length when the part has no UVs. */
+  uvs: Uint8Array;
+  /** Zero-copy view of a meshoptimizer-encoded index stream, read with `indexFormat`. */
+  indices: Uint8Array;
   /** Which index codec encoded `indices`. */
   indexFormat: IndexFormat;
   /**
@@ -56,9 +110,9 @@ export interface RecolorSpec {
   highlight: [number, number, number];
 }
 
-/** One prepared colour map, shared by every part that binds it. */
+/** One prepared colour or data map, shared by every part that binds it. */
 export interface PreviewTexture {
-  /** Size of the prepared pixels, which the viewer uploads as one GPU texture. */
+  /** Size of the base mip, which the viewer uploads as one GPU texture. */
   width: number;
   height: number;
   /**
@@ -68,6 +122,15 @@ export interface PreviewTexture {
   srgb: boolean;
   /** True when the map has a non-opaque alpha channel (cutout hair/cloth). */
   hasAlpha: boolean;
+  /** Encoding of bytes returned by `load_preview_texture_bytes`. */
+  encoding: TextureEncoding;
+  /** Per-mip layout when `encoding !== "rgba"`; empty for raw RGBA. */
+  mipLevels: TextureMipLevel[];
+  /**
+   * True when a compressed normal map lacks a blue channel (BC5 or flat-B)
+   * and the preview fragment shader reconstructs `Z` on the GPU.
+   */
+  rebuildNormalZ: boolean;
 }
 
 export type ShadingMode = "studio" | "anime" | "flat";
@@ -79,7 +142,7 @@ export interface MeshPreview {
   /** Importer id of the active game profile (`ZZMI`, `GIMI`, `SRMI`, `WWMI`, `EFMI`, `HIMI`). */
   importer?: string;
   parts: MeshPart[];
-  /** Every colour map the parts point at, keyed by `MeshPart.texture`. */
+  /** Every colour/normal map the parts point at, keyed by `MeshPart.texture` / `normal`. */
   textures: Record<string, PreviewTexture>;
   warnings: string[];
   /** True when alternative variants were hidden from the saved toggle state. */
@@ -151,4 +214,3 @@ export interface PreviewToggleState {
   /** The store file the values live in. */
   file: string;
 }
-

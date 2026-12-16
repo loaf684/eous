@@ -1,0 +1,351 @@
+use super::*;
+
+#[derive(Debug, Clone)]
+pub(super) enum Token {
+    Var(String),
+    Number(f64),
+    Text(String),
+    /// A bare name: `DRAW_TYPE`, `active`, `vs`, `cursor_showing`. 3DMigoto
+    /// reads these from the same store as `$variables`, so the parser looks the
+    /// name up there and only stays undecided when nothing defines it.
+    Word(String),
+    Op(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Value {
+    Number(f64),
+    Text(String),
+}
+
+impl Value {
+    fn truthy(&self) -> bool {
+        match self {
+            Value::Number(number) => *number != 0.0,
+            Value::Text(text) => !text.is_empty() && text != "0",
+        }
+    }
+
+    fn as_text(&self) -> String {
+        match self {
+            Value::Number(number) => number.to_string(),
+            Value::Text(text) => text.clone(),
+        }
+    }
+}
+
+pub(super) fn tokenize(expr: &str) -> Vec<Token> {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+
+    while index < chars.len() {
+        let current = chars[index];
+
+        if current.is_whitespace() || current == ',' {
+            index += 1;
+            continue;
+        }
+
+        if current == '$' {
+            index += 1;
+            let start = index;
+            while index < chars.len()
+                && !chars[index].is_whitespace()
+                && !"()!<>=&|,".contains(chars[index])
+            {
+                index += 1;
+            }
+            let raw: String = chars[start..index].iter().collect();
+            let name = raw
+                .rsplit('\\')
+                .next()
+                .unwrap_or(&raw)
+                .trim()
+                .to_ascii_lowercase();
+            tokens.push(Token::Var(name));
+            continue;
+        }
+
+        if current == '"' || current == '\'' {
+            index += 1;
+            let start = index;
+            while index < chars.len() && chars[index] != current {
+                index += 1;
+            }
+            tokens.push(Token::Text(chars[start..index].iter().collect()));
+            index += 1;
+            continue;
+        }
+
+        if current == '(' || current == ')' {
+            tokens.push(Token::Op(current.to_string()));
+            index += 1;
+            continue;
+        }
+
+        if "!<>=&|".contains(current) {
+            let pair: String = chars[index..(index + 2).min(chars.len())].iter().collect();
+            let two = ["==", "!=", ">=", "<=", "&&", "||"];
+            if two.contains(&pair.as_str()) {
+                tokens.push(Token::Op(pair));
+                index += 2;
+                continue;
+            }
+            if current == '&' || current == '|' {
+                tokens.push(Token::Op(
+                    if current == '&' { "&&" } else { "||" }.to_string(),
+                ));
+            } else {
+                tokens.push(Token::Op(current.to_string()));
+            }
+            index += 1;
+            continue;
+        }
+
+        let start = index;
+        while index < chars.len()
+            && !chars[index].is_whitespace()
+            && !"()!<>=&|,".contains(chars[index])
+        {
+            index += 1;
+        }
+        let raw: String = chars[start..index].iter().collect();
+
+        match raw.parse::<f64>() {
+            Ok(number) => tokens.push(Token::Number(number)),
+            Err(_) => tokens.push(Token::Word(raw)),
+        }
+    }
+
+    tokens
+}
+
+/// Deepest `!` / `(` nesting the condition parser accepts. Real mod conditions
+/// nest a handful of levels; without a bound a single INI line of `!` or `(`
+/// recurses until the stack overflows, and the release profile aborts on that.
+pub(super) const MAX_CONDITION_DEPTH: usize = 64;
+
+/// Why a condition could not be evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionError {
+    /// The expression nests deeper than [`MAX_CONDITION_DEPTH`].
+    TooDeep,
+    /// The expression uses syntax this parser cannot decide, such as an unknown
+    /// system value (`DRAW_TYPE`) where a value was expected.
+    Undecided,
+}
+
+/// Evaluate one `if` expression. `Ok` is a decided branch; `Err` means the
+/// expression could not be evaluated, and callers fail open (treat the branch
+/// as taken) so a preview never loses parts because of an expression this
+/// parser does not understand.
+pub fn evaluate(expr: &str, state: &ToggleState) -> Result<bool, ConditionError> {
+    evaluate_with(expr, state, None)
+}
+
+pub(super) fn evaluate_with(
+    expr: &str,
+    state: &ToggleState,
+    locals: Option<&HashMap<String, String>>,
+) -> Result<bool, ConditionError> {
+    let tokens = tokenize(expr);
+    if tokens.is_empty() {
+        return Err(ConditionError::Undecided);
+    }
+
+    let mut parser = ExprParser {
+        tokens,
+        index: 0,
+        state,
+        locals,
+        pass_counts_match: false,
+    };
+    parser.parse_or(0)?.ok_or(ConditionError::Undecided)
+}
+
+pub(super) struct ExprParser<'a> {
+    pub(super) tokens: Vec<Token>,
+    pub(super) index: usize,
+    pub(super) state: &'a ToggleState,
+    pub(super) locals: Option<&'a HashMap<String, String>>,
+    /// True during section walks in preview mode: engine draw-call counters
+    /// (`VERTEX_COUNT`, `INDEX_COUNT`, `FIRST_INDEX`, `FIRST_VERTEX`,
+    /// `INSTANCE_COUNT`) match their numeric guards instead of failing closed.
+    pub(super) pass_counts_match: bool,
+}
+
+impl ExprParser<'_> {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.index)
+    }
+
+    fn take(&mut self) -> Option<Token> {
+        let token = self.tokens.get(self.index).cloned();
+        if token.is_some() {
+            self.index += 1;
+        }
+        token
+    }
+
+    fn take_op(&mut self, wanted: &str) -> bool {
+        match self.peek() {
+            Some(Token::Op(op)) if op == wanted => {
+                self.index += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn parse_or(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+        let mut value = self.parse_and(depth)?;
+
+        while self.take_op("||") {
+            let right = self.parse_and(depth)?;
+            value = match (value, right) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            };
+        }
+
+        Ok(value)
+    }
+
+    fn parse_and(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+        let mut value = self.parse_unary(depth)?;
+
+        while self.take_op("&&") {
+            let right = self.parse_unary(depth)?;
+            value = match (value, right) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            };
+        }
+
+        Ok(value)
+    }
+
+    fn parse_unary(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+        if depth >= MAX_CONDITION_DEPTH {
+            return Err(ConditionError::TooDeep);
+        }
+
+        if self.take_op("!") {
+            return Ok(self.parse_unary(depth + 1)?.map(|value| !value));
+        }
+
+        if self.take_op("(") {
+            let value = self.parse_or(depth + 1)?;
+            self.take_op(")");
+            return Ok(value);
+        }
+
+        self.parse_comparison()
+    }
+
+    fn parse_comparison(&mut self) -> Result<Option<bool>, ConditionError> {
+        let is_count_word = |token: Option<&Token>| {
+            matches!(
+                token,
+                Some(Token::Word(w))
+                    if w.eq_ignore_ascii_case("vertex_count")
+                        || w.eq_ignore_ascii_case("index_count")
+                        || w.eq_ignore_ascii_case("first_index")
+                        || w.eq_ignore_ascii_case("first_vertex")
+                        || w.eq_ignore_ascii_case("instance_count")
+            )
+        };
+        if self.pass_counts_match && is_count_word(self.peek()) {
+            self.index += 1;
+            if let Some(Token::Op(op)) = self.peek().cloned() {
+                if ["==", "!=", ">=", "<=", ">", "<"].contains(&op.as_str()) {
+                    self.index += 1;
+                    let _ = self.parse_operand()?;
+                    return Ok(Some(true));
+                }
+            }
+            return Ok(Some(true));
+        }
+
+        let Some(left) = self.parse_operand()? else {
+            return Ok(None);
+        };
+        let Some(Token::Op(op)) = self.peek().cloned() else {
+            return Ok(Some(left.truthy()));
+        };
+
+        if !["==", "!=", ">=", "<=", ">", "<"].contains(&op.as_str()) {
+            return Ok(Some(left.truthy()));
+        }
+
+        self.index += 1;
+        if self.pass_counts_match && is_count_word(self.peek()) {
+            self.index += 1;
+            return Ok(Some(true));
+        }
+        let Some(right) = self.parse_operand()? else {
+            return Ok(None);
+        };
+
+        Ok(Some(match (left, right) {
+            (Value::Number(a), Value::Number(b)) => match op.as_str() {
+                "==" => a == b,
+                "!=" => a != b,
+                ">" => a > b,
+                "<" => a < b,
+                ">=" => a >= b,
+                _ => a <= b,
+            },
+            (left, right) => {
+                let a = left.as_text().to_ascii_lowercase();
+                let b = right.as_text().to_ascii_lowercase();
+                match op.as_str() {
+                    "==" => a == b,
+                    "!=" => a != b,
+                    ">" => a > b,
+                    "<" => a < b,
+                    ">=" => a >= b,
+                    _ => a <= b,
+                }
+            }
+        }))
+    }
+
+    fn parse_operand(&mut self) -> Result<Option<Value>, ConditionError> {
+        match self.take() {
+            Some(Token::Number(number)) => Ok(Some(Value::Number(number))),
+            Some(Token::Text(text)) => Ok(Some(Value::Text(text))),
+            Some(Token::Var(name)) => {
+                // A variable with no saved value and no `[Constants]` default
+                // is treated as off (0), so `if $var == 1` branches are not
+                // taken by default and the preview does not render every
+                // variant just because a setting is missing from the INI.
+                let raw = lookup_var(&name, self.state, self.locals).unwrap_or("0");
+                match raw.parse::<f64>() {
+                    Ok(number) => Ok(Some(Value::Number(number))),
+                    Err(_) => Ok(Some(Value::Text(raw.to_string()))),
+                }
+            }
+            Some(Token::Word(name)) => {
+                // `DRAW_TYPE == 1` / `active == 1`: 3DMigoto exposes the system
+                // values in the same store the `$` variables live in, and the
+                // preview seeds the ones it knows (`draw_type`, `active`). A
+                // name nothing defines stays undecided, so the caller fails
+                // open rather than inventing a value.
+                match lookup_var(&name.to_ascii_lowercase(), self.state, self.locals) {
+                    Some(raw) => match raw.parse::<f64>() {
+                        Ok(number) => Ok(Some(Value::Number(number))),
+                        Err(_) => Ok(Some(Value::Text(raw.to_string()))),
+                    },
+                    None => Ok(None),
+                }
+            }
+            // Operators and a missing operand are undecided.
+            Some(Token::Op(_)) | None => Ok(None),
+        }
+    }
+}
+

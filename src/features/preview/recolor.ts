@@ -28,6 +28,13 @@ const PREVIEW_SHADER_COMMON = /* glsl */ `
   uniform vec4 previewRecolorC;
   // 0 = studio PBR, 1 = anime cel, 2 = flat unlit
   uniform float previewShadingMode;
+  // 1 when a GPU-compressed normal map lacks a blue channel (BC5 / flat-B BC7)
+  // and tangent-space Z must be reconstructed from X and Y on the GPU.
+  uniform float previewRebuildNormalZ;
+  // 1 when a GPU-compressed diffuse map carries alpha cutouts / alpha-0 UV
+  // gutters and needs shader-side border halo bleed (equivalent to CPU harden_alpha).
+  uniform float previewCompressedAlpha;
+  uniform vec2 previewTexelSize;
 
   vec3 previewLinearToSrgb(vec3 c) {
     vec3 clamped = max(c, vec3(0.0));
@@ -97,6 +104,64 @@ const PREVIEW_SHADER_COMMON = /* glsl */ `
   }
 `;
 
+const MAP_FRAGMENT_EXT = /* glsl */ `
+  #include <map_fragment>
+  #ifdef USE_MAP
+    if (previewCompressedAlpha > 0.5 && diffuseColor.a < 0.95) {
+      // GPU-side border hardening + 1.5-texel island colour bleed for native
+      // compressed DDS cutouts, eliminating dotted UV seams and dark fringes
+      // without decompressing 4K/8K BC7 atlases on the CPU.
+      vec2 stepUv = clamp(max(previewTexelSize, fwidth(vMapUv) * 0.75), previewTexelSize, previewTexelSize * 8.0);
+      vec3 sumRgb = vec3(0.0);
+      float hits = 0.0;
+      vec4 s;
+      s = texture2D(map, vMapUv + vec2( stepUv.x, 0.0)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      s = texture2D(map, vMapUv + vec2(-stepUv.x, 0.0)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      s = texture2D(map, vMapUv + vec2(0.0,  stepUv.y)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      s = texture2D(map, vMapUv + vec2(0.0, -stepUv.y)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      vec2 diag = stepUv * 1.45;
+      s = texture2D(map, vMapUv + vec2( diag.x,  diag.y)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      s = texture2D(map, vMapUv + vec2(-diag.x,  diag.y)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      s = texture2D(map, vMapUv + vec2( diag.x, -diag.y)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      s = texture2D(map, vMapUv + vec2(-diag.x, -diag.y)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
+      if (hits > 0.0) {
+        vec3 bleed = sumRgb / hits;
+        if (diffuseColor.a < 0.5) {
+          diffuseColor.rgb = bleed;
+        } else {
+          diffuseColor.rgb = mix(bleed, diffuseColor.rgb, smoothstep(0.5, 0.95, diffuseColor.a));
+        }
+        diffuseColor.a = 1.0;
+      } else {
+        diffuseColor.a = diffuseColor.a >= 0.5 ? 1.0 : 0.0;
+      }
+    }
+  #endif
+  if (previewUseRecolor > 0.5) diffuseColor.rgb = previewRecoloredLinear(diffuseColor.rgb);
+`;
+
+const NORMAL_MAP_FRAGMENT = /* glsl */ `
+  #ifdef USE_NORMALMAP_OBJECTSPACE
+    normal = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+    #ifdef FLIP_SIDED
+      normal = - normal;
+    #endif
+    #ifdef DOUBLE_SIDED
+      normal = normal * faceDirection;
+    #endif
+    normal = normalize( normalMatrix * normal );
+  #elif defined( USE_NORMALMAP_TANGENTSPACE )
+    vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+    if (previewRebuildNormalZ > 0.5) {
+      mapN.z = sqrt(max(0.0, 1.0 - dot(mapN.xy, mapN.xy)));
+    }
+    mapN.xy *= normalScale;
+    normal = normalize( tbn * mapN );
+  #elif defined( USE_BUMPMAP )
+    normal = perturbNormalArb( - vViewPosition, normal, dHdxy_fwd(), faceDirection );
+  #endif
+`;
+
 const SHADING_POST_FRAGMENT = /* glsl */ `
   #include <opaque_fragment>
   {
@@ -135,6 +200,7 @@ const SHADING_POST_FRAGMENT = /* glsl */ `
 
 export interface PreviewShaderUniforms {
   previewShadingMode: { value: number };
+  previewRebuildNormalZ: { value: number };
 }
 
 export function shadingModeIndex(mode: ShadingMode): number {
@@ -148,14 +214,32 @@ export function shadingModeIndex(mode: ShadingMode): number {
   }
 }
 
-/** Attach the unified preview shader (recolour + studio/anime/flat shading) to a material. */
+export interface PreviewShaderOptions {
+  rebuildNormalZ?: boolean;
+  compressedAlpha?: boolean;
+  texelSize?: [number, number];
+}
+
+/** Attach the unified preview shader (recolour + GPU normal-Z + compressed alpha halo + studio/anime/flat shading) to a material. */
 export function applyPreviewShader(
   material: THREE.MeshStandardMaterial,
   spec: RecolorSpec | null,
   shadingMode: ShadingMode,
+  options: PreviewShaderOptions = {},
 ): void {
   const modeUniform = { value: shadingModeIndex(shadingMode) };
-  material.userData.previewUniforms = { previewShadingMode: modeUniform } satisfies PreviewShaderUniforms;
+  const rebuildZUniform = { value: options.rebuildNormalZ ? 1 : 0 };
+  const compressedAlphaUniform = { value: options.compressedAlpha ? 1 : 0 };
+  const texelSizeUniform = {
+    value: new THREE.Vector2(
+      options.texelSize?.[0] ?? 1 / 2048,
+      options.texelSize?.[1] ?? 1 / 2048,
+    ),
+  };
+  material.userData.previewUniforms = {
+    previewShadingMode: modeUniform,
+    previewRebuildNormalZ: rebuildZUniform,
+  } satisfies PreviewShaderUniforms;
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.previewUseRecolor = { value: spec ? 1 : 0 };
@@ -184,18 +268,19 @@ export function applyPreviewShader(
       ),
     };
     shader.uniforms.previewShadingMode = modeUniform;
+    shader.uniforms.previewRebuildNormalZ = rebuildZUniform;
+    shader.uniforms.previewCompressedAlpha = compressedAlphaUniform;
+    shader.uniforms.previewTexelSize = texelSizeUniform;
 
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\n${PREVIEW_SHADER_COMMON}`)
-      .replace(
-        "#include <map_fragment>",
-        `#include <map_fragment>\n  if (previewUseRecolor > 0.5) diffuseColor.rgb = previewRecoloredLinear(diffuseColor.rgb);`,
-      )
+      .replace("#include <map_fragment>", MAP_FRAGMENT_EXT)
+      .replace("#include <normal_fragment_maps>", NORMAL_MAP_FRAGMENT)
       .replace("#include <opaque_fragment>", SHADING_POST_FRAGMENT);
   };
 
   // One shared compiled program across all parts and shading modes.
-  material.customProgramCacheKey = () => "preview-material-v2";
+  material.customProgramCacheKey = () => "preview-material-v4";
 }
 
 /** Update the shading mode uniform in place without recompiling or rebuilding materials. */

@@ -9,9 +9,9 @@
 //!    triangle still names the same three vertices with the same attributes, so
 //!    the frame is unchanged: only the buffer the draw reads shrinks.
 //! 2. **Encoding.** The survivors are encoded with meshoptimizer's vertex and
-//!    index codecs and shipped as base64 of the encoded bytes. Byte-exact (the
-//!    vertex codec is lossless) and much smaller than base64 of raw floats; the
-//!    viewer decodes with the same library's WebAssembly decoder
+//!    index codecs and shipped as raw binary streams inside the preview
+//!    envelope. Byte-exact (the vertex codec is lossless) and much smaller than
+//!    raw floats; the viewer decodes with the same library's WebAssembly decoder
 //!    (`three/examples/jsm/libs/meshopt_decoder.module.js`).
 //!
 //! The vertex codec is pinned to format version 0 on purpose: version 1 needs a
@@ -20,14 +20,12 @@
 
 use std::borrow::Cow;
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 use meshopt::{
     encode_index_buffer, encode_index_sequence, encode_vertex_buffer_level,
     generate_vertex_remap_multi, optimize_vertex_cache_in_place, optimize_vertex_fetch_remap,
     remap_index_buffer, remap_vertex_buffer, VertexStream,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 
@@ -36,25 +34,26 @@ const MAX_U16_VERTICES: usize = 1 << 16;
 
 /// Which index codec the viewer reads `indices` with: the triangle codec packs
 /// 16-bit indices, the sequence codec carries 32-bit ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum IndexFormat {
     U16,
     U32,
 }
 
-/// One part's streams, compacted, encoded and ready for the wire.
+/// One part's streams, compacted, encoded and ready for the binary wire envelope.
 #[derive(Debug, Clone)]
 pub struct PackedPart {
-    /// base64 of a meshoptimizer-encoded stream of f32 xyz vertices.
-    pub positions: String,
-    /// base64 of a meshoptimizer-encoded stream of f32 xyz vertices.
-    pub normals: String,
-    /// base64 of a meshoptimizer-encoded stream of f32 uv vertices; empty when
-    /// the part has no texcoords at all.
-    pub uvs: String,
-    /// base64 of a meshoptimizer-encoded index stream.
-    pub indices: String,
+    /// meshoptimizer-encoded stream of f32 xyz vertices.
+    pub positions: Vec<u8>,
+    /// meshoptimizer-encoded stream of f32 xyz normals.
+    pub normals: Vec<u8>,
+    /// meshoptimizer-encoded stream of f32 uv pairs; empty when the part has no
+    /// texcoords at all.
+    pub uvs: Vec<u8>,
+    /// meshoptimizer-encoded index stream.
+    pub indices: Vec<u8>,
     pub index_format: IndexFormat,
     /// Vertices the triangles actually use, after compaction.
     pub vertex_count: u32,
@@ -85,10 +84,10 @@ pub fn pack_part(
     let indices = drawable_indices(indices, positions.len());
     if indices.is_empty() || positions.is_empty() || mismatched {
         return Ok(PackedPart {
-            positions: String::new(),
-            normals: String::new(),
-            uvs: String::new(),
-            indices: String::new(),
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            indices: Vec::new(),
             index_format: IndexFormat::U32,
             vertex_count: 0,
             triangle_count: 0,
@@ -112,10 +111,10 @@ pub fn pack_part(
         position_bytes.len() + normal_bytes.len() + uv_bytes.len() + index_bytes.len();
 
     Ok(PackedPart {
-        positions: STANDARD.encode(&position_bytes),
-        normals: STANDARD.encode(&normal_bytes),
-        uvs: STANDARD.encode(&uv_bytes),
-        indices: STANDARD.encode(&index_bytes),
+        positions: position_bytes,
+        normals: normal_bytes,
+        uvs: uv_bytes,
+        indices: index_bytes,
         index_format,
         vertex_count: vertex_count as u32,
         triangle_count: (indices.len() / 3) as u32,
@@ -240,36 +239,22 @@ mod tests {
     }
 
     fn decode(packed: &PackedPart) -> Decoded {
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
-
         let vertex_count = packed.vertex_count as usize;
         let index_count = packed.triangle_count as usize * 3;
-        let positions = decode_vertex_buffer::<[f32; 3]>(
-            &STANDARD.decode(&packed.positions).expect("base64"),
-            vertex_count,
-        )
-        .expect("positions");
-        let normals = decode_vertex_buffer::<[f32; 3]>(
-            &STANDARD.decode(&packed.normals).expect("base64"),
-            vertex_count,
-        )
-        .expect("normals");
-        let uvs = (!packed.uvs.is_empty()).then(|| {
-            decode_vertex_buffer::<[f32; 2]>(
-                &STANDARD.decode(&packed.uvs).expect("base64"),
-                vertex_count,
-            )
-            .expect("uvs")
-        });
-        let bytes = STANDARD.decode(&packed.indices).expect("base64");
+        let positions = decode_vertex_buffer::<[f32; 3]>(&packed.positions, vertex_count)
+            .expect("positions");
+        let normals = decode_vertex_buffer::<[f32; 3]>(&packed.normals, vertex_count)
+            .expect("normals");
+        let uvs = (!packed.uvs.is_empty())
+            .then(|| decode_vertex_buffer::<[f32; 2]>(&packed.uvs, vertex_count).expect("uvs"));
         let indices = match packed.index_format {
-            IndexFormat::U16 => decode_index_buffer::<u16>(&bytes, index_count)
+            IndexFormat::U16 => decode_index_buffer::<u16>(&packed.indices, index_count)
                 .expect("u16 indices")
                 .into_iter()
                 .map(u32::from)
                 .collect(),
             IndexFormat::U32 => {
-                decode_index_sequence::<u32>(&bytes, index_count).expect("u32 indices")
+                decode_index_sequence::<u32>(&packed.indices, index_count).expect("u32 indices")
             }
         };
 

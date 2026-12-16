@@ -77,9 +77,23 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Diagnostics_ToolHelp",
 ] }
 
+[dev-dependencies]
+# Generates TypeScript bindings from Rust IPC wire structs during `cargo test`
+# so frontend types in `src/types/` are checked against backend changes with
+# zero runtime binary cost.
+ts-rs = { version = "10", features = ["serde-compat"] }
+
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Optimize hot CPU codecs (BCn fallback decode & meshopt packing) for speed
+# while keeping the rest of the desktop binary small (`opt-level = "s"`).
+[profile.release.package.texture2ddecoder]
+opt-level = 3
+
+[profile.release.package.meshopt]
+opt-level = 3

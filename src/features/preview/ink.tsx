@@ -47,13 +47,26 @@ const FRAGMENT = /* glsl */ `
   uniform sampler2D map;
   uniform float hasMap;
   uniform float cutout;
+  uniform float compressedAlpha;
+  uniform vec2 texelSize;
   varying vec2 vUv;
 
   void main() {
     vec3 inkColor = color;
     if (hasMap > 0.5) {
       vec4 tex = texture2D(map, vUv);
-      if (cutout > 0.5 && tex.a < ${ALPHA_TEST}) discard;
+      if (cutout > 0.5 && tex.a < ${ALPHA_TEST}) {
+        if (compressedAlpha > 0.5) {
+          vec2 stepUv = clamp(max(texelSize, fwidth(vUv) * 0.75), texelSize, texelSize * 8.0) * 1.4;
+          float a = max(
+            max(texture2D(map, vUv + vec2(stepUv.x, 0.0)).a, texture2D(map, vUv - vec2(stepUv.x, 0.0)).a),
+            max(texture2D(map, vUv + vec2(0.0, stepUv.y)).a, texture2D(map, vUv - vec2(0.0, stepUv.y)).a)
+          );
+          if (a < ${ALPHA_TEST}) discard;
+        } else {
+          discard;
+        }
+      }
       // Anime-style albedo-tinted outline: rich dark version of the surface hue
       // instead of harsh flat black, matching ZZZ/Genshin/HSR/WuWa ink shaders.
       inkColor = mix(tex.rgb * 0.20, color, 0.38);
@@ -70,10 +83,19 @@ interface InkProps {
   visible: boolean;
   map: THREE.Texture | null;
   cutout: boolean;
+  compressedAlpha?: boolean;
+  texelSize?: [number, number];
 }
 
 /** Inverted-hull anime silhouette outline, albedo-tinted and resolution-synced. */
-export function Ink({ geometry, visible, map, cutout }: InkProps) {
+export function Ink({
+  geometry,
+  visible,
+  map,
+  cutout,
+  compressedAlpha = false,
+  texelSize,
+}: InkProps) {
   const size = useThree((state) => state.size);
   const invalidate = useThree((state) => state.invalidate);
 
@@ -91,6 +113,8 @@ export function Ink({ geometry, visible, map, cutout }: InkProps) {
           map: { value: null },
           hasMap: { value: 0 },
           cutout: { value: 0 },
+          compressedAlpha: { value: 0 },
+          texelSize: { value: new THREE.Vector2(1 / 2048, 1 / 2048) },
         },
         vertexShader: VERTEX,
         fragmentShader: FRAGMENT,
@@ -99,6 +123,9 @@ export function Ink({ geometry, visible, map, cutout }: InkProps) {
   );
 
   useEffect(() => () => material.dispose(), [material]);
+
+  const tx = texelSize?.[0] ?? 1 / 2048;
+  const ty = texelSize?.[1] ?? 1 / 2048;
 
   useEffect(() => {
     const uniforms = material.uniforms;
@@ -109,8 +136,10 @@ export function Ink({ geometry, visible, map, cutout }: InkProps) {
     uniforms.map.value = map;
     uniforms.hasMap.value = map ? 1 : 0;
     uniforms.cutout.value = cutout && map ? 1 : 0;
+    uniforms.compressedAlpha.value = compressedAlpha && cutout && map ? 1 : 0;
+    (uniforms.texelSize.value as THREE.Vector2).set(tx, ty);
     invalidate();
-  }, [material, size.width, size.height, map, cutout, invalidate]);
+  }, [material, size.width, size.height, map, cutout, compressedAlpha, tx, ty, invalidate]);
 
   return (
     <mesh

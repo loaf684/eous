@@ -12,25 +12,140 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::texture::dds::{DdsFormat, DdsHeader};
 
 const MAX_TEXTURE_BYTES: u64 = 96 * 1024 * 1024;
-/// Preview textures are capped at 4096 px per side. Most mods ship 4096-wide
-/// atlases; capping at 2048 halved them, and the viewer then magnified those
-/// texels across the expanded full-window canvas, which read as pixelation.
-/// At 4096 the common atlases ship at native resolution, and 8192 sources are
-/// still sampled down to 4096 instead of decoded outright.
+/// Preview textures are capped at 4096 px per side when decoded on the CPU or
+/// selecting from an embedded mip chain. Single-mip GPU-compressed diffuse
+/// atlases (e.g. 8192x8192 BC7) can pass directly up to [`GPU_SINGLE_MIP_MAX_SIDE`].
 const PREVIEW_MAX_SIDE: usize = 4096;
+/// Maximum side for a single-mip GPU-compressed diffuse atlas passed without
+/// CPU decompression (bounded further by the client's `MAX_TEXTURE_SIZE`).
+const GPU_SINGLE_MIP_MAX_SIDE: usize = 8192;
 /// Auxiliary data maps (normal maps) are capped at 2048 px: visually identical
-/// relief on screen, while 8K/4K normal maps decode 4x faster via DDS mipmaps
-/// and take 1/4 the RAM and GPU upload bandwidth.
+/// relief on screen, while 8K/4K normal maps load 4x faster and take 1/4 the
+/// RAM and GPU upload bandwidth.
 const DATA_MAX_SIDE: usize = 2048;
+/// Maximum side for a tiny CPU probe used to inspect alpha coverage or normal
+/// blue-channel validity on compressed DDS files (<2 ms).
+const PROBE_MAX_SIDE: usize = 256;
+const NORMAL_PROBE_MAX_SIDE: usize = 128;
 /// Sources above this are decoded from a pre-filtered DDS mipmap (when present)
 /// or a sampled block grid instead of the whole base mip.
 #[cfg(test)]
 const MAX_DECODE_SIDE: usize = PREVIEW_MAX_SIDE;
+
+/// Pixel encoding carried in [`PreparedTexture::bytes`] for GPU upload.
+///
+/// When the client's WebGL2 context supports the corresponding compressed
+/// texture extension, DDS surfaces in BC1/BC3/BC5/BC7 are passed directly as
+/// block-compressed mip chains — skipping CPU decompression and shrinking
+/// IPC, RAM, and VRAM by 4–8×.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum TextureEncoding {
+    Rgba,
+    Bc1,
+    Bc3,
+    Bc5,
+    Bc7,
+}
+
+/// Dimensions and byte length of one mip level inside [`PreparedTexture::bytes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TextureMipLevel {
+    pub width: u32,
+    pub height: u32,
+    pub byte_length: u32,
+}
+
+/// WebGL2 compressed texture capabilities reported by the frontend once per
+/// session. Default (`all false`) forces CPU RGBA decoding (used by tests and
+/// fallback GPUs without compressed texture extensions).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", default)]
+pub struct GpuTextureSupport {
+    pub bc1: bool,
+    pub bc1_srgb: bool,
+    pub bc3: bool,
+    pub bc3_srgb: bool,
+    pub bc5: bool,
+    pub bc7: bool,
+    pub bc7_srgb: bool,
+    /// WebGL `MAX_TEXTURE_SIZE` (0 = unknown, defaults conservatively to 4096).
+    pub max_texture_size: u32,
+}
+
+impl GpuTextureSupport {
+    pub fn has_any_compressed(&self) -> bool {
+        self.bc1 || self.bc1_srgb || self.bc3 || self.bc3_srgb || self.bc5 || self.bc7 || self.bc7_srgb
+    }
+
+    pub fn supports(&self, format: DdsFormat, srgb: bool) -> Option<TextureEncoding> {
+        match format {
+            DdsFormat::Bc1 if (srgb && self.bc1_srgb) || (!srgb && self.bc1) => {
+                Some(TextureEncoding::Bc1)
+            }
+            DdsFormat::Bc3 if (srgb && self.bc3_srgb) || (!srgb && self.bc3) => {
+                Some(TextureEncoding::Bc3)
+            }
+            // BC5 is strictly two-channel linear RG data (tangent-space normals).
+            DdsFormat::Bc5 if !srgb && self.bc5 => Some(TextureEncoding::Bc5),
+            DdsFormat::Bc7 if (srgb && self.bc7_srgb) || (!srgb && self.bc7) => {
+                Some(TextureEncoding::Bc7)
+            }
+            _ => None,
+        }
+    }
+
+    fn effective_max_side(&self) -> usize {
+        if self.max_texture_size >= 2048 {
+            (self.max_texture_size as usize).min(GPU_SINGLE_MIP_MAX_SIDE)
+        } else {
+            PREVIEW_MAX_SIDE
+        }
+    }
+
+    fn cache_tag(&self, srgb: bool) -> String {
+        let mut bits = 0u8;
+        if srgb {
+            if self.bc1_srgb {
+                bits |= 1;
+            }
+            if self.bc3_srgb {
+                bits |= 2;
+            }
+            if self.bc7_srgb {
+                bits |= 4;
+            }
+        } else {
+            if self.bc1 {
+                bits |= 1;
+            }
+            if self.bc3 {
+                bits |= 2;
+            }
+            if self.bc5 {
+                bits |= 4;
+            }
+            if self.bc7 {
+                bits |= 8;
+            }
+        }
+        if bits == 0 {
+            "rgba".to_string()
+        } else {
+            format!("g{bits:x}-{}", self.effective_max_side())
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DecodedTexture {
@@ -511,20 +626,27 @@ fn downscale(width: usize, height: usize, rgba: Vec<u8>, max_side: usize) -> (us
 /// the game does.
 #[derive(Debug, Clone)]
 pub struct PreparedTexture {
-    /// Identity of the decoded pixels: file name, source path, byte length and
-    /// modification time. The loader cache below and the viewer's GPU-texture
-    /// cache are both keyed by it, so one file is decoded and uploaded once.
+    /// Identity of the prepared texture: file name, source path, byte length,
+    /// modification time, colour space, and GPU format capability tag. Both the
+    /// Rust RAM cache and the viewer's GPU cache are keyed by it.
     pub key: String,
     pub width: usize,
     pub height: usize,
-    /// Straight RGBA, one byte per channel, rows top to bottom. Sent to the
-    /// viewer as bytes: it uploads them straight to the GPU, so there is no PNG
-    /// to encode here and nothing to decode on the other side.
-    pub rgba: Arc<Vec<u8>>,
+    /// Pixel format of [`Self::bytes`]: either raw RGBA or a GPU block-compressed
+    /// format (`bc1`/`bc3`/`bc5`/`bc7`) ready for `compressedTexSubImage2D`.
+    pub encoding: TextureEncoding,
+    /// Contiguous GPU upload bytes: raw RGBA (`encoding == Rgba`) or concatenated
+    /// compressed mip levels (`encoding != Rgba`).
+    pub bytes: Arc<Vec<u8>>,
+    /// Mip level dimensions and byte lengths when `encoding != Rgba`.
+    pub mip_levels: Vec<TextureMipLevel>,
     /// True when any pixel is meaningfully transparent. Cutout hair, leaves and
     /// cloth rely on this; rendering them opaque produces the solid "cards"
     /// that read as overlapping geometry.
     pub has_alpha: bool,
+    /// True when a compressed normal map lacks a valid blue channel (BC5 or
+    /// flat-blue BC7/BC1/BC3) and the viewer shader must reconstruct `Z` on the GPU.
+    pub rebuild_normal_z: bool,
 }
 
 /// Decoded previews, kept for the life of the process.
@@ -534,6 +656,19 @@ pub struct PreparedTexture {
 /// a rebuild must not decode anything it already decoded. Bounded by the total
 /// size of the prepared pixels, evicting the oldest first.
 static CACHE: LazyLock<Mutex<DecodeCache>> = LazyLock::new(|| Mutex::new(DecodeCache::default()));
+
+/// Source descriptor remembered per issued texture key so a compressed texture
+/// evicted from the RAM cache can be re-read from its original DDS file in a
+/// few milliseconds without keeping an uncompressed disk cache copy.
+#[derive(Clone)]
+struct TextureSource {
+    path: PathBuf,
+    srgb: bool,
+    gpu: Option<GpuTextureSupport>,
+}
+
+static SOURCE_INDEX: LazyLock<Mutex<HashMap<String, TextureSource>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Where prepared pixels are kept between runs. A 4K BC7 atlas costs about a
 /// second to decode, and the result depends only on the file's identity - which
@@ -550,16 +685,16 @@ pub fn set_cache_dir(dir: PathBuf) {
     let _ = CACHE_DIR.set(dir);
 }
 
-fn disk_path(key: &str, srgb: bool) -> Option<PathBuf> {
+fn disk_path(base_key: &str, srgb: bool) -> Option<PathBuf> {
     let dir = CACHE_DIR.get()?;
     let cap = if srgb { PREVIEW_MAX_SIDE } else { DATA_MAX_SIDE };
     Some(dir.join(format!(
-        "{key}-{}-{cap}.bin",
+        "{base_key}-{}-{cap}.bin",
         if srgb { "c" } else { "n" }
     )))
 }
 
-/// Read a prepared texture back from disk, if it is there and whole.
+/// Read a prepared RGBA texture back from disk, if it is there and whole.
 fn read_disk(path: &Path, key: &str) -> Option<Arc<PreparedTexture>> {
     let bytes = fs::read(path).ok()?;
     if bytes.len() < DISK_HEADER_BYTES || &bytes[0..4] != b"ZZTX" {
@@ -578,12 +713,18 @@ fn read_disk(path: &Path, key: &str) -> Option<Arc<PreparedTexture>> {
         key: key.to_string(),
         width,
         height,
-        rgba: Arc::new(bytes[DISK_HEADER_BYTES..].to_vec()),
+        encoding: TextureEncoding::Rgba,
+        bytes: Arc::new(bytes[DISK_HEADER_BYTES..].to_vec()),
+        mip_levels: Vec::new(),
         has_alpha,
+        rebuild_normal_z: false,
     }))
 }
 
 fn write_disk(path: &Path, texture: &PreparedTexture) {
+    if texture.encoding != TextureEncoding::Rgba {
+        return;
+    }
     let mut header = [0u8; DISK_HEADER_BYTES];
     header[0..4].copy_from_slice(b"ZZTX");
     header[4..8].copy_from_slice(&(texture.width as u32).to_le_bytes());
@@ -595,7 +736,7 @@ fn write_disk(path: &Path, texture: &PreparedTexture) {
     let write_ok = fs::File::create(&tmp).and_then(|mut file| {
         use std::io::Write;
         file.write_all(&header)?;
-        file.write_all(texture.rgba.as_ref())
+        file.write_all(texture.bytes.as_ref())
     });
     if write_ok.is_ok() {
         let _ = fs::rename(&tmp, path);
@@ -655,10 +796,10 @@ struct DecodeCache {
 impl DecodeCache {
     fn insert(&mut self, texture: Arc<PreparedTexture>) {
         if let Some(prev) = self.entries.remove(&texture.key) {
-            self.bytes = self.bytes.saturating_sub(prev.rgba.len());
+            self.bytes = self.bytes.saturating_sub(prev.bytes.len());
             self.order.retain(|k| k != &texture.key);
         }
-        self.bytes += texture.rgba.len();
+        self.bytes += texture.bytes.len();
         self.order.push_back(texture.key.clone());
         self.entries.insert(texture.key.clone(), texture);
 
@@ -667,7 +808,7 @@ impl DecodeCache {
                 break;
             };
             if let Some(dropped) = self.entries.remove(&oldest) {
-                self.bytes = self.bytes.saturating_sub(dropped.rgba.len());
+                self.bytes = self.bytes.saturating_sub(dropped.bytes.len());
             }
         }
     }
@@ -920,11 +1061,29 @@ pub fn prepared_texture(key: &str) -> Option<Arc<PreparedTexture>> {
         }
     }
 
-    // The key does not carry the colour space, and the same file read as colour
-    // and as data differ, so both entries are tried.
+    // If a texture was evicted from the RAM cache during a long session, reload
+    // it from its original source (especially compressed DDS textures, which
+    // intentionally skip the uncompressed disk cache).
+    let source = SOURCE_INDEX
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(key)
+        .cloned();
+    if let Some(source) = source {
+        if let Ok(reloaded) =
+            load_preview_texture_with_gpu(&source.path, source.srgb, source.gpu.as_ref())
+        {
+            if reloaded.key == key {
+                return Some(reloaded);
+            }
+        }
+    }
+
+    // Fallback for keys surviving only in the uncompressed RGBA disk cache.
+    let base_key = key.split_once("::").map_or(key, |(base, _)| base);
     let texture = [true, false]
         .into_iter()
-        .filter_map(|srgb| disk_path(key, srgb))
+        .filter_map(|srgb| disk_path(base_key, srgb))
         .find_map(|path| read_disk(&path, key))?;
 
     let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -932,22 +1091,13 @@ pub fn prepared_texture(key: &str) -> Option<Arc<PreparedTexture>> {
     Some(texture)
 }
 
-/// A normal map stored as two channels (BC5, or an R8G8 surface) has no blue at
-/// all: every texel's B is zero, and a tangent-space normal with Z = -1 points
-/// backwards, so the whole part shades as grey blotches over its own relief.
-/// Rebuild Z from X and Y, which is how a renderer is meant to read such a map.
-///
-/// Only a map that really is missing its blue channel is touched: a three-channel
-/// map already carries Z and is left alone.
-fn rebuild_normal_blue(width: usize, height: usize, rgba: &mut [u8]) -> bool {
+/// True when a normal map's blue channel is missing or flat (two-channel BC5/RG8
+/// or maps whose blue sits near 0/128 instead of varying across 215..255).
+fn needs_normal_blue_rebuild(width: usize, height: usize, rgba: &[u8]) -> bool {
     if width == 0 || height == 0 || rgba.len() < width * height * 4 {
         return false;
     }
 
-    // A tangent-space normal stores Z high - roughly 0.85 to 1.0, so about 215
-    // to 255 - and varying across a curved surface. A map that carries only X
-    // and Y reads around 128 (or 0, for BC5) in blue and barely moves; unpacked
-    // as a normal that is Z = 0 or Z = -1, and the surface lights inside out.
     let mut low = 255u8;
     let mut high = 0u8;
     let mut total = 0u64;
@@ -958,7 +1108,18 @@ fn rebuild_normal_blue(width: usize, height: usize, rgba: &mut [u8]) -> bool {
     }
     let count = (width * height).max(1);
     let mean = total as f32 / count as f32;
-    if mean >= 170.0 && u32::from(high.saturating_sub(low)) >= 32 {
+    !(mean >= 170.0 && u32::from(high.saturating_sub(low)) >= 32)
+}
+
+/// A normal map stored as two channels (BC5, or an R8G8 surface) has no blue at
+/// all: every texel's B is zero, and a tangent-space normal with Z = -1 points
+/// backwards, so the whole part shades as grey blotches over its own relief.
+/// Rebuild Z from X and Y, which is how a renderer is meant to read such a map.
+///
+/// Only a map that really is missing its blue channel is touched: a three-channel
+/// map already carries Z and is left alone.
+fn rebuild_normal_blue(width: usize, height: usize, rgba: &mut [u8]) -> bool {
+    if !needs_normal_blue_rebuild(width, height, rgba) {
         return false;
     }
 
@@ -981,11 +1142,307 @@ fn rebuild_normal_blue(width: usize, height: usize, rgba: &mut [u8]) -> bool {
     true
 }
 
-/// Decode a DDS file to a preview texture, keeping the alpha usage flag. The
-/// result is cached for the life of the process (see [`CACHE`]), so a rebuild,
-/// another part binding the same atlas, or another mod shipping the same file
-/// decodes nothing twice.
+/// Decode a tiny probe image (≤ `probe_max_side`, typically 32–256 px, <2 ms)
+/// from a compressed DDS surface so we can classify alpha coverage or normal-map
+/// blue-channel validity without decompressing a full 4K/8K atlas on the CPU.
+fn decode_compressed_probe(
+    header: DdsHeader,
+    data: &[u8],
+    probe_max_side: usize,
+) -> Option<DecodedTexture> {
+    if !header.format.is_compressed() {
+        return None;
+    }
+
+    // Prefer an embedded mip in the 32..=probe_max_side range when present.
+    if header.mip_count > 1 {
+        let mut offset = 0usize;
+        let mut w = header.width;
+        let mut h = header.height;
+        let mut chosen: Option<(usize, usize, &[u8])> = None;
+        for _ in 0..header.mip_count {
+            let size = mip_byte_size(header.format, w, h);
+            let Some(slice) = data.get(offset..offset + size) else {
+                break;
+            };
+            if w.max(h) <= probe_max_side && w >= 4 && h >= 4 {
+                chosen = Some((w, h, slice));
+                break;
+            }
+            offset += size;
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        if let Some((pw, ph, slice)) = chosen {
+            if let Ok(rgba) = decode_compressed_rgba(header.format, slice, pw, ph) {
+                return Some(DecodedTexture {
+                    width: pw,
+                    height: ph,
+                    rgba,
+                });
+            }
+        }
+    }
+
+    // Otherwise subsample blocks evenly from mip 0 into a small grid.
+    let blocks_x = header.width.div_ceil(4);
+    let blocks_y = header.height.div_ceil(4);
+    let required = blocks_x * blocks_y * header.format.block_bytes();
+    let mip0 = data.get(..required)?;
+    let stride = header.width.max(header.height).div_ceil(probe_max_side).max(1);
+    let (sample_blocks, kept_x, kept_y) = if stride > 1 {
+        subsample(mip0, blocks_x, blocks_y, header.format.block_bytes(), stride)
+    } else {
+        (mip0.to_vec(), blocks_x, blocks_y)
+    };
+    let pw = kept_x * 4;
+    let ph = kept_y * 4;
+    let rgba = decode_compressed_rgba(header.format, &sample_blocks, pw, ph).ok()?;
+    Some(DecodedTexture {
+        width: pw,
+        height: ph,
+        rgba,
+    })
+}
+
+/// Fast (<2 ms) alpha-cutout classification for block-compressed diffuse maps.
+/// Returns `true` when the texture has transparent texels that need the CPU
+/// alpha-hardening + halo bleed pass.
+fn compressed_uses_alpha(header: DdsHeader, data: &[u8]) -> bool {
+    let blocks_x = header.width.div_ceil(4);
+    let blocks_y = header.height.div_ceil(4);
+    let required = blocks_x * blocks_y * header.format.block_bytes();
+    let Some(mip0) = data.get(..required) else {
+        return true;
+    };
+
+    match header.format {
+        // BC1 has 1-bit alpha ONLY when color0 <= color1 and at least one
+        // 2-bit pixel selector is `0b11` (3). Exact scan across the whole mip 0.
+        DdsFormat::Bc1 => mip0.chunks_exact(8).any(|b| {
+            let c0 = u16::from_le_bytes([b[0], b[1]]);
+            let c1 = u16::from_le_bytes([b[2], b[3]]);
+            if c0 > c1 {
+                return false;
+            }
+            let idx = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            (idx & (idx >> 1) & 0x5555_5555) != 0
+        }),
+        // BC3 stores alpha0/alpha1 in bytes 0..2. When alpha0 > alpha1 and both
+        // endpoints are >= 245, every interpolated alpha in the block is >= 245.
+        DdsFormat::Bc3 => {
+            if mip0
+                .chunks_exact(16)
+                .all(|b| b[0] > b[1] && b[0] >= 245 && b[1] >= 245)
+            {
+                return false;
+            }
+            decode_compressed_probe(header, data, PROBE_MAX_SIDE)
+                .map_or(true, |probe| uses_alpha(&probe.rgba))
+        }
+        // BC7 modes 0..=3 carry no alpha bits (hardware decodes alpha = 255).
+        // When any block uses modes 4..=7, inspect a fast ≤256px probe.
+        DdsFormat::Bc7 => {
+            if mip0.chunks_exact(16).all(|b| b[0].trailing_zeros() <= 3) {
+                return false;
+            }
+            decode_compressed_probe(header, data, PROBE_MAX_SIDE)
+                .map_or(true, |probe| uses_alpha(&probe.rgba))
+        }
+        _ => true,
+    }
+}
+
+/// Fast (<1 ms) normal-map blue-channel check for block-compressed data maps.
+fn compressed_needs_normal_z_rebuild(header: DdsHeader, data: &[u8]) -> bool {
+    match header.format {
+        // BC5 stores only R and G; WebGL2 RGTC2 always reads B = 0.
+        DdsFormat::Bc5 => true,
+        DdsFormat::Bc1 | DdsFormat::Bc3 | DdsFormat::Bc7 => {
+            decode_compressed_probe(header, data, NORMAL_PROBE_MAX_SIDE)
+                .is_some_and(|probe| needs_normal_blue_rebuild(probe.width, probe.height, &probe.rgba))
+        }
+        _ => false,
+    }
+}
+
+/// Attempt to prepare a DDS texture directly as a GPU-native compressed mip chain.
+///
+/// Returns `Ok(None)` whenever the texture should fall back to CPU RGBA decoding
+/// (unsupported format, non-4x4 base dimensions, or diffuse alpha cutout needing
+/// the border-halo repair pass).
+fn try_prepare_compressed(
+    key: &str,
+    bytes: &[u8],
+    srgb: bool,
+    gpu: &GpuTextureSupport,
+) -> AppResult<Option<PreparedTexture>> {
+    let header = dds::parse(bytes).map_err(AppError::Texture)?;
+    let Some(encoding) = gpu.supports(header.format, srgb) else {
+        return Ok(None);
+    };
+
+    let data = bytes
+        .get(header.data_offset..)
+        .ok_or_else(|| AppError::Texture("DDS file contains no pixel data.".to_string()))?;
+
+    // Validate base mip exists before probing.
+    let base_required = mip_byte_size(header.format, header.width, header.height);
+    if data.len() < base_required {
+        return Err(AppError::Texture(format!(
+            "DDS data is truncated ({} of {base_required} bytes).",
+            data.len()
+        )));
+    }
+
+    let has_alpha = srgb && compressed_uses_alpha(header, data);
+    let rebuild_normal_z = !srgb && compressed_needs_normal_z_rebuild(header, data);
+    let max_gpu = gpu.effective_max_side();
+
+    // Case 1: embedded mip chain (> 1 mip) — pick the first mip within budget
+    // and carry all valid remaining mips straight to WebGL2 `texStorage2D`.
+    if header.mip_count > 1 {
+        let target_max = if srgb {
+            PREVIEW_MAX_SIDE.min(max_gpu)
+        } else {
+            DATA_MAX_SIDE.min(max_gpu)
+        };
+
+        let mut offset = 0usize;
+        let mut w = header.width;
+        let mut h = header.height;
+        let mut start_level: Option<(usize, usize, usize)> = None;
+
+        for level in 0..header.mip_count {
+            let size = mip_byte_size(header.format, w, h);
+            if offset + size > data.len() {
+                break;
+            }
+            if w.max(h) <= target_max {
+                start_level = Some((level, offset, w));
+                break;
+            }
+            offset += size;
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+
+        if let Some((first_level, mut cur_offset, _)) = start_level {
+            if w < 4 || h < 4 || w % 4 != 0 || h % 4 != 0 {
+                return Ok(None);
+            }
+            let base_w = w;
+            let base_h = h;
+            let pot_chain = base_w.is_power_of_two() && base_h.is_power_of_two();
+            let mut mip_levels = Vec::new();
+            let mut payload = Vec::new();
+
+            for level in first_level..header.mip_count {
+                let size = mip_byte_size(header.format, w, h);
+                let Some(slice) = data.get(cur_offset..cur_offset + size) else {
+                    break;
+                };
+                // Non-POT base levels only ship level 0 (intermediate non-POT
+                // mips like 750x750 are rejected by D3D11/ANGLE compressed upload).
+                if level > first_level && !pot_chain {
+                    break;
+                }
+                payload.extend_from_slice(slice);
+                mip_levels.push(TextureMipLevel {
+                    width: w as u32,
+                    height: h as u32,
+                    byte_length: size as u32,
+                });
+                cur_offset += size;
+                if w == 1 && h == 1 {
+                    break;
+                }
+                w = (w / 2).max(1);
+                h = (h / 2).max(1);
+            }
+
+            if !mip_levels.is_empty() {
+                return Ok(Some(PreparedTexture {
+                    key: key.to_string(),
+                    width: base_w,
+                    height: base_h,
+                    encoding,
+                    bytes: Arc::new(payload),
+                    mip_levels,
+                    has_alpha,
+                    rebuild_normal_z,
+                }));
+            }
+        }
+    }
+
+    // Case 2: single-mip DDS (common for 3DMigoto mods — ~75% of real textures).
+    let single_mip_cap = if srgb {
+        GPU_SINGLE_MIP_MAX_SIDE.min(max_gpu)
+    } else {
+        PREVIEW_MAX_SIDE.min(max_gpu)
+    };
+
+    let (width, height, payload) = if header.width.max(header.height) <= single_mip_cap {
+        if header.width < 4 || header.height < 4 || header.width % 4 != 0 || header.height % 4 != 0
+        {
+            return Ok(None);
+        }
+        (header.width, header.height, data[..base_required].to_vec())
+    } else {
+        // Oversized single-mip texture (e.g. 8192x8192 normal map): subsample
+        // complete 4x4 blocks cleanly down to budget without CPU decoding.
+        let subsample_target = if srgb {
+            PREVIEW_MAX_SIDE.min(max_gpu)
+        } else {
+            DATA_MAX_SIDE.min(max_gpu)
+        };
+        let stride = header.width.max(header.height).div_ceil(subsample_target).max(1);
+        let blocks_x = header.width.div_ceil(4);
+        let blocks_y = header.height.div_ceil(4);
+        let (blocks, kept_x, kept_y) = subsample(
+            &data[..base_required],
+            blocks_x,
+            blocks_y,
+            header.format.block_bytes(),
+            stride,
+        );
+        (kept_x * 4, kept_y * 4, blocks)
+    };
+
+    let mip_levels = vec![TextureMipLevel {
+        width: width as u32,
+        height: height as u32,
+        byte_length: payload.len() as u32,
+    }];
+
+    Ok(Some(PreparedTexture {
+        key: key.to_string(),
+        width,
+        height,
+        encoding,
+        bytes: Arc::new(payload),
+        mip_levels,
+        has_alpha,
+        rebuild_normal_z,
+    }))
+}
+
+/// Decode or prepare a DDS file to a preview texture using CPU RGBA decoding.
+#[cfg(test)]
+#[allow(dead_code)]
 pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTexture>> {
+    load_preview_texture_with_gpu(path, srgb, None)
+}
+
+/// Prepare a DDS file for the 3D preview. When `gpu` advertises support for the
+/// file's block-compressed format and the texture does not need CPU alpha-halo
+/// repair, the compressed mip chain is returned directly in milliseconds.
+pub fn load_preview_texture_with_gpu(
+    path: &Path,
+    srgb: bool,
+    gpu: Option<&GpuTextureSupport>,
+) -> AppResult<Arc<PreparedTexture>> {
     let metadata = fs::metadata(path)
         .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
 
@@ -997,7 +1454,13 @@ pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTe
         )));
     }
 
-    let key = cache_key(path, &metadata, srgb);
+    let base_key = cache_key(path, &metadata, srgb);
+    let active_gpu = gpu.filter(|support| support.has_any_compressed());
+    let key = match active_gpu {
+        Some(support) => format!("{base_key}::{}", support.cache_tag(srgb)),
+        None => base_key.clone(),
+    };
+
     {
         let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(cached) = cache.entries.get(&key) {
@@ -1006,7 +1469,50 @@ pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTe
     }
 
     let started = std::time::Instant::now();
-    let disk = disk_path(&key, srgb);
+
+    // Fast path: when the client GPU supports compressed DDS formats, inspect
+    // the file directly before touching the uncompressed RGBA disk cache.
+    let mut prefetched_bytes: Option<Vec<u8>> = None;
+    if let Some(support) = active_gpu {
+        let bytes = fs::read(path)
+            .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
+        let read_done = started.elapsed();
+        if let Some(compressed) = try_prepare_compressed(&key, &bytes, srgb, support)? {
+            let texture = Arc::new(compressed);
+            CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(texture.clone());
+            SOURCE_INDEX
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(
+                    key,
+                    TextureSource {
+                        path: path.to_path_buf(),
+                        srgb,
+                        gpu: Some(support.clone()),
+                    },
+                );
+            log::info!(
+                "{}: gpu-native {:?} {}x{} ({} mip{}) in {}ms (read {}ms, {:.2} MB, rebuildZ={})",
+                path.display(),
+                texture.encoding,
+                texture.width,
+                texture.height,
+                texture.mip_levels.len(),
+                if texture.mip_levels.len() == 1 { "" } else { "s" },
+                started.elapsed().as_millis(),
+                read_done.as_millis(),
+                (texture.bytes.len() as f64) / (1024.0 * 1024.0),
+                texture.rebuild_normal_z,
+            );
+            return Ok(texture);
+        }
+        prefetched_bytes = Some(bytes);
+    }
+
+    let disk = disk_path(&base_key, srgb);
     if let Some(cached) = disk.as_deref().and_then(|file| read_disk(file, &key)) {
         log::info!(
             "{}: prepared texture read from the disk cache in {}ms",
@@ -1017,12 +1523,26 @@ pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTe
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(cached.clone());
+        SOURCE_INDEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                key,
+                TextureSource {
+                    path: path.to_path_buf(),
+                    srgb,
+                    gpu: active_gpu.cloned(),
+                },
+            );
         return Ok(cached);
     }
 
     let max_side = if srgb { PREVIEW_MAX_SIDE } else { DATA_MAX_SIDE };
-    let bytes = fs::read(path)
-        .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
+    let bytes = match prefetched_bytes {
+        Some(bytes) => bytes,
+        None => fs::read(path)
+            .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?,
+    };
     let read_done = started.elapsed();
     let decoded = decode_dds_capped(&bytes, max_side)?;
     let decode_done = started.elapsed();
@@ -1061,17 +1581,31 @@ pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTe
     let mask_done = started.elapsed();
 
     let texture = Arc::new(PreparedTexture {
-        key,
+        key: key.clone(),
         width,
         height,
-        rgba: Arc::new(rgba),
+        encoding: TextureEncoding::Rgba,
+        bytes: Arc::new(rgba),
+        mip_levels: Vec::new(),
         has_alpha,
+        rebuild_normal_z: false,
     });
 
     CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(texture.clone());
+    SOURCE_INDEX
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            key,
+            TextureSource {
+                path: path.to_path_buf(),
+                srgb,
+                gpu: active_gpu.cloned(),
+            },
+        );
 
     // Persist to disk asynchronously so writing a 64 MiB 4K cache entry never
     // blocks returning the decoded preview to the UI.
@@ -1099,7 +1633,7 @@ pub fn load_preview_texture(path: &Path, srgb: bool) -> AppResult<Arc<PreparedTe
         decode_done.saturating_sub(read_done).as_millis(),
         scale_done.saturating_sub(decode_done).as_millis(),
         mask_done.saturating_sub(scale_done).as_millis(),
-        (texture.rgba.len() as f64) / (1024.0 * 1024.0),
+        (texture.bytes.len() as f64) / (1024.0 * 1024.0),
     );
 
     Ok(texture)
@@ -1494,5 +2028,96 @@ mod tests {
         assert_eq!(&rgba[4..7], &[200, 170, 160], "with the island's colour, not its own");
         assert_eq!(rgba[11], 255, "and the halo grows outward");
         assert_eq!(rgba[15], 0, "but not without bound");
+    }
+
+    fn all_gpu_support() -> GpuTextureSupport {
+        GpuTextureSupport {
+            bc1: true,
+            bc1_srgb: true,
+            bc3: true,
+            bc3_srgb: true,
+            bc5: true,
+            bc7: true,
+            bc7_srgb: true,
+            max_texture_size: 8192,
+        }
+    }
+
+    #[test]
+    fn gpu_native_passes_opaque_bc1_straight_through() {
+        // color0 > color1 => 4-colour opaque BC1 block.
+        let dds = dds_with(*b"DXT1", 4, 4, bc1_block(0xF800, 0x001F));
+        let prepared = try_prepare_compressed("k", &dds, true, &all_gpu_support())
+            .expect("ok")
+            .expect("gpu compressed");
+        assert_eq!(prepared.encoding, TextureEncoding::Bc1);
+        assert_eq!((prepared.width, prepared.height), (4, 4));
+        assert_eq!(prepared.bytes.len(), 8);
+        assert_eq!(prepared.mip_levels.len(), 1);
+        assert!(!prepared.has_alpha);
+        assert!(!prepared.rebuild_normal_z);
+    }
+
+    #[test]
+    fn gpu_native_flags_cutout_bc1_diffuse_for_shader_alpha_hardening() {
+        // color0 <= color1 with index 3 (0b11) => 1-bit transparent texel.
+        let mut block = Vec::new();
+        block.extend_from_slice(&0x001Fu16.to_le_bytes());
+        block.extend_from_slice(&0xF800u16.to_le_bytes());
+        block.extend_from_slice(&0x0000_0003u32.to_le_bytes()); // pixel 0 is transparent
+        let dds = dds_with(*b"DXT1", 4, 4, block);
+
+        let prepared = try_prepare_compressed("k", &dds, true, &all_gpu_support())
+            .expect("ok")
+            .expect("gpu compressed cutout");
+        assert_eq!(prepared.encoding, TextureEncoding::Bc1);
+        assert!(
+            prepared.has_alpha,
+            "cutout diffuse must set has_alpha so the GPU shader runs border-halo hardening"
+        );
+    }
+
+    #[test]
+    fn gpu_native_passes_bc5_normal_with_shader_z_rebuild() {
+        let dds = dds_with(*b"ATI2", 4, 4, vec![128u8; 16]);
+        let prepared = try_prepare_compressed("k", &dds, false, &all_gpu_support())
+            .expect("ok")
+            .expect("bc5 gpu normal");
+        assert_eq!(prepared.encoding, TextureEncoding::Bc5);
+        assert_eq!(prepared.bytes.len(), 16);
+        assert!(prepared.rebuild_normal_z, "BC5 must request GPU Z reconstruction");
+    }
+
+    #[test]
+    fn gpu_native_preserves_embedded_mip_chain_for_pot_bc7() {
+        // 8x8 -> 4x4 -> 2x2 -> 1x1 (4 mips): 4 blocks + 1 + 1 + 1 = 7 * 16 = 112 bytes.
+        // Mode 0 BC7 block (low bit = 1 => trailing_zeros = 0 <= 3 => guaranteed opaque).
+        let mut block = [0u8; 16];
+        block[0] = 0b0000_0001;
+        let mut body = Vec::new();
+        for _ in 0..7 {
+            body.extend_from_slice(&block);
+        }
+        let mut dds = dds_with(*b"DX10", 8, 8, Vec::new());
+        dds[28..32].copy_from_slice(&4u32.to_le_bytes()); // mip_count = 4
+        dds.extend(99u32.to_le_bytes()); // DXGI_FORMAT_BC7_UNORM_SRGB
+        dds.extend(vec![0u8; 16]);
+        dds.extend(body);
+
+        let prepared = try_prepare_compressed("k", &dds, true, &all_gpu_support())
+            .expect("ok")
+            .expect("bc7 mip chain");
+        assert_eq!(prepared.encoding, TextureEncoding::Bc7);
+        assert_eq!(prepared.mip_levels.len(), 4);
+        assert_eq!(prepared.mip_levels[0], TextureMipLevel { width: 8, height: 8, byte_length: 64 });
+        assert_eq!(prepared.mip_levels[3], TextureMipLevel { width: 1, height: 1, byte_length: 16 });
+        assert_eq!(prepared.bytes.len(), 112);
+    }
+
+    #[test]
+    fn gpu_native_falls_back_on_non_block_aligned_dimensions() {
+        let dds = dds_with(*b"DXT1", 6, 6, vec![0u8; 4 * 8]);
+        let prepared = try_prepare_compressed("k", &dds, true, &all_gpu_support()).expect("ok");
+        assert!(prepared.is_none());
     }
 }
