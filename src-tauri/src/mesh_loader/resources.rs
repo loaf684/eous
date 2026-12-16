@@ -199,14 +199,43 @@ pub fn component_core(name: &str) -> String {
 
 /// Loose component identity: `ariakfctop` and `ariakfctopa` (an index
 /// buffer's short qualifier) match when one core is a prefix of the other and
-/// the remainder is a short qualifier (`_a`, `0`, `bun`).
+/// the remainder is either a short qualifier (`_a`, `0`, `bun`) or a
+/// delimiter-separated numeric/slice suffix (`c0975bbf-64986-0` vs `c0975bbf`,
+/// `d7f5ad00_15927_0` vs `d7f5ad00`).
 pub fn cores_match(a: &str, b: &str) -> bool {
     if a == b || a.is_empty() || b.is_empty() {
         return a == b;
     }
 
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
-    long.starts_with(short) && long.len() - short.len() <= 3
+    if !long.starts_with(short) {
+        return false;
+    }
+    let tail = &long[short.len()..];
+    if tail.len() <= 3 {
+        return true;
+    }
+
+    // Hash-prefixed dumps and MergedSkeleton exports append index counts and
+    // first-index offsets (`c0975bbf-64986-0`, `d7f5ad00_15927_0`). Match those
+    // as slices of the same component while still keeping distinct named parts
+    // (`hair` vs `hairbunlong`, `body` vs `body_cape`) separate.
+    let Some(rest) = tail
+        .strip_prefix('-')
+        .or_else(|| tail.strip_prefix('_'))
+        .or_else(|| tail.strip_prefix('.'))
+    else {
+        return false;
+    };
+
+    !rest.is_empty()
+        && rest
+            .split(['-', '_', '.'])
+            .all(|seg| {
+                !seg.is_empty()
+                    && (seg.bytes().all(|b| b.is_ascii_digit())
+                        || (seg.len() == 1 && seg.bytes().all(|b| b.is_ascii_alphabetic())))
+            })
 }
 
 /// Collect the resource files of an already-decoded INI, so callers that also

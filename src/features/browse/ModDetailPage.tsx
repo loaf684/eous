@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   CalendarDays,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   ExternalLink,
   Heart,
@@ -35,6 +38,9 @@ export function ModDetailPage() {
   const install = useDownloadStore((state) => state.install);
   const cancel = useDownloadStore((state) => state.cancel);
   const openUrl = useModsStore((state) => state.openUrl);
+  const installedMatch = useModsStore((state) =>
+    state.result?.mods.find((entry) => entry.metadata?.gameBananaModId === id) ?? null,
+  );
 
   const navigate = useNavigate();
   const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
@@ -132,6 +138,17 @@ export function ModDetailPage() {
           Back to browse
         </Button>
         <div className="flex flex-wrap items-center gap-3">
+          {installedMatch ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate("/installed")}
+              className="border-acid-400/40 text-acid-300 hover:border-acid-400/70"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden />
+              Installed · View in library
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="sm"
@@ -152,7 +169,7 @@ export function ModDetailPage() {
 
       <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,1fr)]">
         <div>
-          <div className="relative aspect-[16/9] overflow-hidden border border-ink-700 bg-ink-850">
+          <div className="relative aspect-[16/9] overflow-hidden rounded-xl border border-ink-700 bg-ink-850">
             {hero ? (
               <img
                 src={hero}
@@ -164,6 +181,37 @@ export function ModDetailPage() {
                 <Package className="h-8 w-8 text-zinc-700" aria-hidden />
               </div>
             )}
+            {images.length > 1 ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="Previous image"
+                  onClick={() =>
+                    setActiveImage((current) =>
+                      current === 0 ? images.length - 1 : current - 1,
+                    )
+                  }
+                  className="absolute left-2.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-ink-950/75 text-zinc-200 backdrop-blur transition-colors hover:bg-ink-900"
+                >
+                  <ChevronLeft className="h-4 w-4" aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next image"
+                  onClick={() =>
+                    setActiveImage((current) =>
+                      current === images.length - 1 ? 0 : current + 1,
+                    )
+                  }
+                  className="absolute right-2.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-ink-950/75 text-zinc-200 backdrop-blur transition-colors hover:bg-ink-900"
+                >
+                  <ChevronRight className="h-4 w-4" aria-hidden />
+                </button>
+                <span className="absolute bottom-2.5 right-2.5 rounded-full border border-white/10 bg-ink-950/75 px-2 py-0.5 font-mono text-[10px] text-zinc-300 backdrop-blur">
+                  {activeImage + 1} / {images.length}
+                </span>
+              </>
+            ) : null}
           </div>
 
           {images.length > 1 ? (
@@ -176,7 +224,7 @@ export function ModDetailPage() {
                   aria-label={`Show image ${index + 1}`}
                   aria-pressed={index === activeImage}
                   className={cn(
-                    "h-14 w-24 shrink-0 overflow-hidden border",
+                    "h-14 w-24 shrink-0 overflow-hidden rounded-lg border transition-colors",
                     index === activeImage
                       ? "border-acid-400"
                       : "border-ink-700 hover:border-ink-500",
@@ -210,7 +258,7 @@ export function ModDetailPage() {
           </Panel>
         </div>
 
-        <div className="space-y-4">
+        <div className="space-y-4 lg:sticky lg:top-6 lg:self-start">
           <div>
             <p className="eyebrow">
               {[detail.category, detail.subCategory].filter(Boolean).join(" // ") ||
@@ -272,7 +320,7 @@ export function ModDetailPage() {
                       onClick={() => setSelectedFileId(file.id)}
                       aria-pressed={selected}
                       className={cn(
-                        "flex w-full flex-col gap-0.5 border px-3 py-2 text-left transition-colors",
+                        "flex w-full flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors",
                         selected
                           ? "border-acid-400/70 bg-acid-400/[0.06]"
                           : "border-ink-700 bg-ink-850/60 hover:border-ink-500",
@@ -317,7 +365,7 @@ export function ModDetailPage() {
                 </Button>
 
                 {busyHere && progress ? (
-                  <div className="border border-ink-700 bg-ink-850/60 px-3 py-2">
+                  <div className="rounded-lg border border-ink-700 bg-ink-850/60 px-3 py-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-display text-[9px] uppercase tracking-[0.18em] text-acid-300">
                         {progress.stage === "installing" ? "Installing" : "Downloading"}
@@ -326,9 +374,9 @@ export function ModDetailPage() {
                         {progress.percent}%
                       </span>
                     </div>
-                    <div className="mt-1.5 h-1 overflow-hidden bg-ink-800">
+                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-ink-800">
                       <div
-                        className="h-full bg-acid-400 transition-[width] duration-150"
+                        className="h-full rounded-full bg-acid-400 transition-[width] duration-150"
                         style={{
                           width: `${Math.min(100, Math.max(2, progress.percent))}%`,
                         }}
@@ -379,7 +427,7 @@ function Stat({
   tone?: "hot" | "muted";
 }) {
   return (
-    <div className="border border-ink-700/80 bg-ink-900/60 px-3 py-2">
+    <div className="rounded-xl border border-ink-700/80 bg-ink-900/60 px-3 py-2.5">
       <p className="flex items-center gap-1 font-display text-[9px] uppercase tracking-[0.18em] text-zinc-500">
         {Icon ? (
           <Icon

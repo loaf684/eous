@@ -6,6 +6,14 @@ export const installerApi = {
     return call<InstallBatchResult>("install_archives", { paths });
   },
 
+  pickModFolders(): Promise<string[]> {
+    return call<string[]>("pick_mod_folders");
+  },
+
+  pickModArchives(): Promise<string[]> {
+    return call<string[]>("pick_mod_archives");
+  },
+
   cancelInstall(): Promise<boolean> {
     return call<boolean>("cancel_install");
   },

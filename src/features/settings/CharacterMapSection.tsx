@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, RefreshCw } from "lucide-react";
 
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
+import { Notice } from "@/components/ui/Notice";
 import { Panel } from "@/components/ui/Panel";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
@@ -36,6 +37,7 @@ export function CharacterMapSection() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [rosterOpen, setRosterOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -132,38 +134,58 @@ export function CharacterMapSection() {
           </div>
 
           {error ? (
-            <p className="border border-hot-500/30 bg-hot-500/5 px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
-              Character sync failed: {error}. The last good mapping is still in
-              use.
-            </p>
+            <Notice
+              tone="warning"
+              title="Character sync failed"
+              message={`${error}. The last good mapping is still in use.`}
+            />
           ) : null}
 
           <div>
-            <p className="font-display text-[10px] uppercase tracking-[0.18em] text-zinc-500">
-              {status.characters.length} characters
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-display text-[10px] uppercase tracking-[0.18em] text-zinc-500">
+                {status.characters.length} characters
+              </p>
+              {status.characters.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setRosterOpen((current) => !current)}
+                  aria-expanded={rosterOpen}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-ink-800 hover:text-zinc-100"
+                >
+                  {rosterOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+                  )}
+                  {rosterOpen ? "Hide list" : "Show list"}
+                </button>
+              ) : null}
+            </div>
             <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
               {rosterGame
                 ? "Every category a Zenless mod can be filed under. The bundled roster names most of them; the rest keep GameBanana's own name, and a later sync or roster update converges them onto the roster name."
                 : "GameBanana's own character categories for this game — no bundled roster exists for it, so these names are the whole vocabulary browse, grouping and the picker share."}
             </p>
             {status.characters.length > 0 ? (
-              <ul className="mt-2 grid max-h-80 grid-cols-2 gap-1 overflow-y-auto pr-1 sm:grid-cols-3">
-                {status.characters.map((name) => (
-                  <li
-                    key={name}
-                    className="flex min-w-0 items-center gap-1.5 rounded border border-ink-700/60 bg-ink-900/40 px-1.5 py-1"
-                  >
-                    <CharacterAvatar character={name} icons={status.icons} />
-                    <span
-                      className="truncate text-[11px] text-zinc-300"
-                      title={name}
+              rosterOpen ? (
+                <ul className="mt-2.5 grid max-h-80 grid-cols-2 gap-1 overflow-y-auto pr-1 sm:grid-cols-3">
+                  {status.characters.map((name) => (
+                    <li
+                      key={name}
+                      className="flex min-w-0 items-center gap-1.5 rounded-md border border-ink-700/60 bg-ink-900/40 px-1.5 py-1"
                     >
-                      {name}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+                      <CharacterAvatar character={name} icons={status.icons} />
+                      <span
+                        className="truncate text-[11px] text-zinc-300"
+                        title={name}
+                      >
+                        {name}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null
             ) : (
               <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
                 No character categories yet. Sync now to read them from

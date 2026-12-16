@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -24,8 +24,8 @@ use crate::state::AppState;
 use crate::texture;
 
 const MAX_RESOURCE_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_PARTS: usize = 24;
-const MAX_INIS: usize = 16;
+const MAX_PARTS: usize = 96;
+const MAX_INIS: usize = 64;
 
 /// Files the loader/manager leaves behind: its own backups (`DISABLED_*`),
 /// hand-made copies (`old seed.ini`, `backup ...`), and editor temp files.
@@ -86,13 +86,16 @@ pub async fn load_preview_texture_bytes(key: String) -> AppResult<tauri::ipc::Re
 }
 
 /// The inputs a deferred control list needs from a preview that is already
-/// built: the parsed INIs and the state they were harvested under.
+/// built: the parsed INIs, their prepared harvest source, the known file-backed
+/// resources, and the state they were harvested under.
 struct PreviewContext {
     folder: String,
     /// The viewer's explicit choices, already unwrapped: the same list the
     /// preview was built with has to arrive back for the controls to match.
     overrides: Vec<PreviewToggleValue>,
     parsed: Vec<ParsedIni>,
+    source: variants::HarvestSource,
+    known_resources: HashSet<String>,
     state: ToggleState,
     harvest: Harvest,
 }
@@ -138,7 +141,13 @@ pub async fn load_mod_preview_controls(
         };
 
         if let Some(context) = cached {
-            return Ok(supported_toggles(&context.parsed, &context.state, &context.harvest));
+            return Ok(supported_toggles_with_source(
+                &context.parsed,
+                &context.source,
+                &context.state,
+                &context.harvest,
+                Some(&context.known_resources),
+            ));
         }
 
         // The panel asked about a mod that is no longer the one on screen: build
@@ -529,6 +538,15 @@ fn build_preview(
 ) -> AppResult<MeshPreview> {
     let started = std::time::Instant::now();
     let root = actions::mod_dir(mods, folder_name)?;
+    // Install the loader's slot-role table before harvesting so bare `ps-tN`
+    // bindings across ZZMI, GIMI, SRMI, WWMI, EFMI and HIMI classify correctly.
+    roles::install(roles::for_mod_root(&root));
+    let importer = mods
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().to_ascii_uppercase())
+        .filter(|id| crate::games::by_id(id).is_some())
+        .unwrap_or_else(|| crate::api::active_game().id.to_string());
     let meta = metadata::read(&root);
     let (_, base_name) = scanner::split_disabled(folder_name);
     let mod_name = meta
@@ -592,12 +610,16 @@ fn build_preview(
     toggle_state.absorb(&saved);
 
     // System values 3DMigoto supplies at runtime. `DRAW_TYPE == 1` is the
-    // normal colour pass; most mods bind their real vertex buffer only inside
-    // that branch, so treating it as false (the old default) made the preview
-    // fall back to guessed sibling buffers. `$active` marks the equipped mod;
-    // a value saved by the user still wins because it was absorbed above.
+    // normal colour pass; `$active` and `$active0`/`$active1`/… mark the
+    // equipped mod; a value saved by the user still wins because it was
+    // absorbed above.
     toggle_state.set_if_absent("draw_type", "1");
     toggle_state.set_if_absent("active", "1");
+    for (_, _, lines) in &parsed {
+        for flag in variants::collect_active_flags(lines) {
+            toggle_state.set_if_absent(&flag, "1");
+        }
+    }
 
     // The viewer's explicit toggle choices. Only variables the mod actually
     // gates a binding on are accepted, so a stale control cannot perturb the
@@ -619,8 +641,6 @@ fn build_preview(
 
     apply_overrides(&mut toggle_state, &overrides, &gate_variables);
 
-    let mut harvest = Harvest::default();
-
     for (_relative, path, lines) in &parsed {
         // `base_dir` keeps the INI *file* spelling: ranking (`in_root`,
         // `root_rank`) and the texture-scope comparisons read it. Resolution
@@ -633,16 +653,18 @@ fn build_preview(
         // the diffuse resources and `this =` overrides but no buffers. Only
         // the mesh layout needs a buffer, never the colours.
         textures.extend(found.textures);
-        harvest.absorb(variants::harvest(lines, &toggle_state));
 
         if !found.buffers.is_empty() {
             buffers.extend(found.buffers);
         }
     }
 
-    // The colour map, the index buffer and the vertex buffers of one override
-    // can each live in a different INI (ZZMI's importer splits them), so a
-    // `hash =` group is only complete once every file is merged.
+    // Prepare every INI together once so cross-INI `run = CommandList…` calls
+    // and cross-INI compute shaders resolve cleanly, and reuse this prepared
+    // source during toggle probing without re-parsing.
+    let line_slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
+    let prepared_source = variants::prepare_many(&line_slices);
+    let mut harvest = variants::harvest_with(&prepared_source, &toggle_state);
     harvest.share_hash_colours();
 
     if buffers.is_empty() {
@@ -665,40 +687,61 @@ fn build_preview(
 
     // Shader-dump mods keep their `.dds` files beside the buffers without
     // declaring a `[Resource…]` for each one (Miyabi), and some only declare
-    // the hair maps (Nekomata). Index the folder too; strict matching still
-    // decides whether a texture may paint a given component.
+    // the hair maps (Nekomata). Index the folder too; cache canonical paths in
+    // a HashSet so dedupe stays O(T) instead of O(T²) Windows canonicalize calls.
+    let mut seen_texture_paths: HashSet<PathBuf> = HashSet::new();
+    let mut seen_texture_keys: HashSet<(String, Option<PathBuf>)> = HashSet::new();
+    for existing in &textures {
+        if let Some(resolved) = resolve_file(&root, existing) {
+            seen_texture_paths.insert(resolved);
+        } else {
+            seen_texture_keys.insert((
+                existing
+                    .filename
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+                existing.scope_dir().map(Path::to_path_buf),
+            ));
+        }
+    }
     for texture in resources::scan_folder(&root).textures {
-        // The same file can be declared by an INI (relative to the INI folder)
-        // and found by the folder scan (relative to its own directory). Compare
-        // resolved paths so the colour map is not listed twice, which would
-        // defeat the single-colour-map fallback.
-        let duplicate = textures.iter().any(|existing| {
-            match (resolve_file(&root, existing), resolve_file(&root, &texture)) {
-                (Some(existing), Some(found)) => existing == found,
-                _ => {
-                    existing
-                        .filename
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase()
-                        == texture
-                            .filename
-                            .as_deref()
-                            .unwrap_or_default()
-                            .to_ascii_lowercase()
-                        && existing.scope_dir() == texture.scope_dir()
-                }
-            }
-        });
+        let duplicate = match resolve_file(&root, &texture) {
+            Some(found) => !seen_texture_paths.insert(found),
+            None => !seen_texture_keys.insert((
+                texture
+                    .filename
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+                texture.scope_dir().map(Path::to_path_buf),
+            )),
+        };
         if !duplicate {
             textures.push(texture);
         }
     }
 
     // Several INIs (a merged root file plus per-part files) can declare the
-    // same buffer. Keeping one copy per resolved path prevents the merged
-    // 16-file limit from rendering the same geometry twice.
+    // same buffer. Keeping one copy per resolved path prevents rendering the
+    // same geometry twice.
     dedupe_resources_by_path(&root, &mut buffers);
+
+    // Known file-backed mesh/texture resources (used to keep toggle probing
+    // focused strictly on resources that affect the rendered 3D model, never
+    // 2D `.png` overlay images or nonexistent placeholders).
+    let known_resources: HashSet<String> = buffers
+        .iter()
+        .chain(textures.iter())
+        .map(|resource| resource.section.to_ascii_lowercase())
+        .collect();
+
+    // When two resource sections point to the same physical file (e.g.
+    // `Resourcec0975bbfPosition` with `stride = 40` and
+    // `ResourceZZMS_SkinPosition_c0975bbf` with `type = ByteAddressBuffer` and
+    // no stride), propagate known `stride` and `format` across aliases so the
+    // winning section never loses its layout metadata.
+    propagate_file_layout_hints(&root, &mut buffers);
 
     // A buffer the INI binds as the vertex position counts even when its file
     // name does not spell "position": dumps and hand-edited mods ship
@@ -744,13 +787,11 @@ fn build_preview(
     // One decode per colour map for the whole preview, however many parts bind it.
     let mut texture_cache = TextureCache::default();
 
-    // The normal maps this mod ships, by lower-cased stem. They are data, not
-    // colour, and a part is only given one whose name clearly belongs with its
-    // colour map: shading a body with another component's normals looks worse
-    // than leaving the surface smooth.
+    // The normal maps this mod ships, by lower-cased stem (catching *NormalMap,
+    // *Normal, *_NRM, *_Norm, *_NM across all XXMI games).
     let normal_maps: Vec<(String, PathBuf)> = textures
         .iter()
-        .filter(|texture| texture.lower_stem().contains("normalmap"))
+        .filter(|texture| roles::is_normal_name(&texture.lower_stem()))
         .filter_map(|texture| {
             let path = resolve_file(&root, texture)?;
             Some((texture.lower_stem(), path))
@@ -831,14 +872,12 @@ fn build_preview(
         }
     }
 
-    // Index buffers a dump binds in a section that carries no `vb0` (the section
-    // only skips the game's draw and runs command lists) have no INI pairing at
-    // all. Read each buffer's real size once and pair it with the smallest
-    // position that can hold its highest index; the same numbers reveal a buffer
-    // that draws the game's captured mesh, whose ranges reach past the file.
+    // Read each index buffer at most once per preview: both `tight_fit` metrics
+    // and the piece builder read from this cache instead of hitting disk twice.
     let mut index_metrics: HashMap<String, IndexMetrics> = HashMap::new();
+    let mut index_bytes_cache: HashMap<PathBuf, Vec<u8>> = HashMap::new();
     for buffer in buffers.iter().filter(|buffer| buffer.is_index()) {
-        if let Some(metric) = read_index_metrics(&root, buffer) {
+        if let Some(metric) = read_index_metrics_cached(&root, buffer, &mut index_bytes_cache) {
             index_metrics.insert(buffer.section.to_ascii_lowercase(), metric);
         }
     }
@@ -901,15 +940,18 @@ fn build_preview(
         };
 
         let vertices = decode::read_positions_as(&bytes, stride, vertex_count, position_format);
+        // Extract authored normals from stride >= 24 position streams when
+        // valid; verified against each piece's triangle planes before use.
+        let authored_normals =
+            decode::read_authored_normals(&bytes, stride, vertex_count, position_format);
 
         // UVs are only accepted when they line up with the position count.
         let mut uvs: Option<Vec<[f32; 2]>> = None;
 
         // The texcoord a mod pairs with this position, best evidence first: the
-        // sibling whose name names the same component, the `vb1` a draw bound
-        // beside it, then a buffer that matches it by size (dumps ship one
-        // buffer per attribute — `b004` position, `b005` texcoord — with nothing
-        // else tying them together). `decode::read_uvs` validates each in turn.
+        // sibling whose name names the same component, the texcoord VB a draw
+        // bound beside it (`vb4` in WWMI, `vb1` in ZZMI/GIMI/SRMI), a buffer
+        // that matches it by size, and finally interleaved UVs inside `vb0`.
         let mut candidates: Vec<IniResource> = Vec::new();
         if let Some(named) = find_sibling(&buffers, &key, IniResource::is_texcoord, &harvest) {
             candidates.push(named);
@@ -938,10 +980,18 @@ fn build_preview(
             let Ok(uv_bytes) = read_limited(&uv_path) else {
                 continue;
             };
-            if let Some((_, decoded)) = decode::read_uvs(&uv_bytes, candidate.stride, vertex_count) {
+            if let Some((_, decoded)) = decode::read_uvs_with_format(
+                &uv_bytes,
+                candidate.stride,
+                candidate.format.as_deref(),
+                vertex_count,
+            ) {
                 uvs = Some(decoded);
                 break;
             }
+        }
+        if uvs.is_none() {
+            uvs = decode::read_interleaved_uvs(&bytes, stride, vertex_count);
         }
 
         if uvs.is_none() && !candidates.is_empty() {
@@ -982,6 +1032,7 @@ fn build_preview(
                     indices,
                     index_resource,
                     texture: None,
+                    normal: None,
                     recolor: None,
                 });
             }
@@ -1005,15 +1056,24 @@ fn build_preview(
                     ));
                     continue;
                 };
-                let Ok(index_bytes) = read_limited(&index_path) else {
-                    warnings.push(format!(
-                        "{label}: could not read the index buffer {}.",
-                        plan.resource.filename.clone().unwrap_or_default()
-                    ));
-                    continue;
+                let index_bytes = match index_bytes_cache.get(&index_path) {
+                    Some(cached) => cached.as_slice(),
+                    None => match read_limited(&index_path) {
+                        Ok(loaded) => {
+                            index_bytes_cache.insert(index_path.clone(), loaded);
+                            index_bytes_cache.get(&index_path).unwrap().as_slice()
+                        }
+                        Err(_) => {
+                            warnings.push(format!(
+                                "{label}: could not read the index buffer {}.",
+                                plan.resource.filename.clone().unwrap_or_default()
+                            ));
+                            continue;
+                        }
+                    },
                 };
                 let Some(indices) = decode::decode_indices(
-                    &index_bytes,
+                    index_bytes,
                     vertex_count,
                     plan.resource.format.as_deref(),
                     &mut warnings,
@@ -1034,11 +1094,6 @@ fn build_preview(
                 if let Some(ranges) = &plan.ranges {
                     let total: usize = ranges.iter().map(|range| range.count as usize).sum();
                     if total == 0 {
-                        // The section has explicit `drawindexed` lines but every
-                        // one sits in a branch the saved toggle state does not
-                        // take, or was commented out by the mod. The game
-                        // submits no geometry for this IB, so it must not fall
-                        // back to drawing the whole buffer.
                         continue;
                     }
 
@@ -1046,11 +1101,6 @@ fn build_preview(
                         (range.start as usize).saturating_add(range.count as usize) <= indices.len()
                     });
                     if !fits {
-                        // Dumps can declare more indices than the buffer holds
-                        // (S11 asks for 70221 of a 69273-index IB). The game
-                        // still draws the buffer, so render the part that
-                        // exists rather than hiding the whole mesh behind a
-                        // warning.
                         warnings.push(format!(
                             "{label}: draw ranges ask for {total} indices but the index buffer holds {}; rendered the {} that fit.",
                             indices.len(),
@@ -1058,32 +1108,59 @@ fn build_preview(
                         ));
                     }
 
-                    // Group the sub-draws by the material bound at each draw:
-                    // the colour map *and* the Modding Studio recolour the mod
-                    // runs over it. A section that swaps the diffuse mid-list (a
-                    // merged hair + cape) then yields one piece per material
-                    // instead of painting every range with the first draw's
-                    // texture, and two objects that only differ by the *id* of
-                    // an identical pass stay one material, exactly as they draw
-                    // the same colours in game.
-                    let mut groups: Vec<(Option<String>, Option<RecolorSpec>, Vec<u32>)> = Vec::new();
+                    // Group sub-draws by `(colour map, normal map, recolour spec)`
+                    // so ranges that share a material stay one draw call while
+                    // material swaps (e.g. Lindverne stockings NormalMap vs
+                    // NormalMap1) split cleanly.
+                    let mut groups: Vec<(
+                        Option<String>,
+                        Option<String>,
+                        Option<RecolorSpec>,
+                        Vec<u32>,
+                    )> = Vec::new();
                     let mut kept = 0usize;
                     for range in ranges {
                         let from = (range.start as usize).min(indices.len());
                         let to = (from + range.count as usize).min(indices.len());
                         kept += to - from;
-                        let slice = &indices[from..to];
+                        let raw_slice = &indices[from..to];
+                        // Apply D3D11 `BaseVertexLocation` when non-zero and valid
+                        // against `vertex_count` (WWMI, EFMI, SRMI, merged VBs).
+                        let shifted: Vec<u32>;
+                        let slice: &[u32] = if range.base_vertex != 0 {
+                            let bv = range.base_vertex as i64;
+                            let all_fit = raw_slice.iter().all(|&idx| {
+                                let target = idx as i64 + bv;
+                                target >= 0 && (target as usize) < vertex_count
+                            });
+                            if all_fit {
+                                shifted = raw_slice
+                                    .iter()
+                                    .map(|&idx| (idx as i64 + bv) as u32)
+                                    .collect();
+                                &shifted
+                            } else {
+                                raw_slice
+                            }
+                        } else {
+                            raw_slice
+                        };
                         let recolor = range
                             .recolor
                             .as_deref()
                             .and_then(|id| recolor_spec(&toggle_state, id));
-                        match groups
-                            .iter_mut()
-                            .find(|(texture, spec, _)| {
-                                texture == &range.texture && spec == &recolor
-                            }) {
-                            Some((_, _, buffer)) => buffer.extend_from_slice(slice),
-                            None => groups.push((range.texture.clone(), recolor, slice.to_vec())),
+                        match groups.iter_mut().find(|(texture, normal, spec, _)| {
+                            texture == &range.texture
+                                && normal == &range.normal
+                                && spec == &recolor
+                        }) {
+                            Some((_, _, _, buffer)) => buffer.extend_from_slice(slice),
+                            None => groups.push((
+                                range.texture.clone(),
+                                range.normal.clone(),
+                                recolor,
+                                slice.to_vec(),
+                            )),
                         }
                     }
                     if kept < indices.len() {
@@ -1091,13 +1168,10 @@ fn build_preview(
                     }
 
                     let multiple = groups.len() > 1;
-                    for (texture, recolor, group_indices) in groups {
+                    for (texture, normal, recolor, group_indices) in groups {
                         if group_indices.is_empty() {
                             continue;
                         }
-                        // Two materials of one section can still share a tag (one
-                        // atlas, two passes); the preview's own pass over the
-                        // names keeps the chips apart.
                         let piece_label = if multiple {
                             let tag = match texture.as_deref() {
                                 Some(resource) => short_texture_tag(resource),
@@ -1112,6 +1186,7 @@ fn build_preview(
                             indices: group_indices,
                             index_resource: Some(plan.resource.clone()),
                             texture,
+                            normal,
                             recolor,
                         });
                     }
@@ -1123,6 +1198,7 @@ fn build_preview(
                     indices,
                     index_resource: Some(plan.resource),
                     texture: None,
+                    normal: None,
                     recolor: None,
                 });
             }
@@ -1144,14 +1220,40 @@ fn build_preview(
             let piece_started = std::time::Instant::now();
             let indices = piece.indices;
             let indices_len = indices.len();
-            let normals = decode::compute_normals(&vertices, &indices);
+
+            // Slice only this piece's referenced vertices before computing
+            // normals and packing with meshoptimizer: on a 215k-vertex merged
+            // body split into many pieces this cuts normal/remap work by ~10x.
+            let (piece_vertices, piece_authored, piece_uvs, piece_indices) =
+                decode::slice_piece_mesh(
+                    &vertices,
+                    authored_normals.as_deref(),
+                    uvs.as_deref(),
+                    &indices,
+                );
+            if piece_indices.is_empty() || piece_vertices.is_empty() {
+                continue;
+            }
+
+            let normals = match piece_authored {
+                Some(authored)
+                    if decode::authored_normals_match_geometry(
+                        &piece_vertices,
+                        &authored,
+                        &piece_indices,
+                    ) =>
+                {
+                    authored
+                }
+                _ => decode::compute_normals(&piece_vertices, &piece_indices),
+            };
 
             // A genuine pairing sits near zero on this metric; an index buffer
             // from another variant reads as tens of percent. Only large meshes
             // are judged: a 22-triangle prop spreads across its own box by
             // nature, and a small knife can reach a few percent legitimately.
-            if indices.len() / 3 >= 300 {
-                let share = decode::far_edge_share(&vertices, &indices);
+            if piece_indices.len() / 3 >= 300 {
+                let share = decode::far_edge_share(&piece_vertices, &piece_indices);
                 if share >= 0.15 {
                     warnings.push(format!(
                         "mesh pairing: {}: {:.0}% of the triangles span the whole part; its index buffer does not match this vertex buffer.",
@@ -1235,31 +1337,58 @@ fn build_preview(
                 && texture_match.error.is_none()
                 && piece.texture.is_none()
                 && ships_diffuse
-                && uvs.is_some()
+                && piece_uvs.is_some()
             {
                 warnings.push(format!(
                     "{label}: no diffuse texture is shipped for this part; rendered with the neutral material."
                 ));
             }
 
-            // The colour transform the mod itself runs over this part's atlas
-            // (Modding Studio's recolour pass) travelled with the draw ranges it
-            // was resolved from, so two ranges that share an atlas and a
-            // transform are already one part.
-            let scale = median_triangle_edge(&vertices, &indices);
+            let scale = median_triangle_edge(&piece_vertices, &piece_indices);
             part_scales.push((position.section.to_ascii_lowercase(), scale));
 
             let label = piece.label.clone();
-            let normal = pick_normal_map(
-                &normal_maps,
-                &[piece.texture.as_deref().unwrap_or_default(), &piece.label],
-            )
-            .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
-            .map(|texture| texture.key.clone());
+            // Resolve normal map: explicit INI binding first (`Resource\*\NormalMap`
+            // or ORFix `ps-t0 = Resource*NormalMap`), then filename prefix match.
+            let bound_normal_name = piece.normal.as_deref().or_else(|| {
+                piece
+                    .index_resource
+                    .as_ref()
+                    .and_then(|res| harvest.normal_for_index(&res.section))
+            });
+            let explicit_normal_path = bound_normal_name.and_then(|name| {
+                let found = textures
+                    .iter()
+                    .find(|t| {
+                        t.section.eq_ignore_ascii_case(name)
+                            && (piece_scope.is_none() || t.scope_dir() == piece_scope)
+                    })
+                    .or_else(|| textures.iter().find(|t| t.section.eq_ignore_ascii_case(name)));
+                found.and_then(|t| resolve_file(&root, t))
+            });
+            let normal = explicit_normal_path
+                .map(|p| p.to_string_lossy().to_string())
+                .or_else(|| {
+                    pick_normal_map(
+                        &normal_maps,
+                        &[
+                            piece.texture.as_deref().unwrap_or_default(),
+                            &piece.label,
+                            &key,
+                        ],
+                    )
+                })
+                .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
+                .map(|texture| texture.key.clone());
 
             // meshoptimizer's pass: unused and duplicate vertices go, what
             // remains is ordered for the GPU, and the streams travel encoded.
-            let packed = optimize::pack_part(&vertices, &normals, uvs.as_deref(), &indices)?;
+            let packed = optimize::pack_part(
+                &piece_vertices,
+                &normals,
+                piece_uvs.as_deref(),
+                &piece_indices,
+            )?;
             part_stream_bytes.push((packed.raw_bytes, packed.encoded_bytes));
 
             parts.push(MeshPart {
@@ -1280,7 +1409,7 @@ fn build_preview(
             if piece_ms > 150 {
                 log::info!(
                     "{folder_name}: piece {label} took {piece_ms}ms ({} verts, {} tris, {} indices)",
-                    vertices.len(),
+                    piece_vertices.len(),
                     indices_len / 3,
                     indices_len
                 );
@@ -1400,11 +1529,19 @@ fn build_preview(
     // The control list walks every INI once per candidate value and can cost
     // more than the mesh: the panel asks for it separately when it wants it.
     let toggles = if want_toggles {
-        let controls = supported_toggles(&parsed, &toggle_state, &harvest);
+        let controls = supported_toggles_with_source(
+            &parsed,
+            &prepared_source,
+            &toggle_state,
+            &harvest,
+            Some(&known_resources),
+        );
         remember_context(PreviewContext {
             folder: folder_name.to_string(),
             overrides: overrides.clone(),
             parsed: parsed.clone(),
+            source: prepared_source,
+            known_resources,
             state: toggle_state.clone(),
             harvest: harvest.clone(),
         });
@@ -1414,6 +1551,8 @@ fn build_preview(
             folder: folder_name.to_string(),
             overrides: overrides.clone(),
             parsed,
+            source: prepared_source,
+            known_resources,
             state: toggle_state,
             harvest,
         });
@@ -1422,6 +1561,7 @@ fn build_preview(
     let toggles_done = started.elapsed();
     let preview = MeshPreview {
         mod_folder: folder_name.to_string(),
+        importer,
         parts,
         textures: texture_cache.used.clone(),
         warnings,
@@ -1511,15 +1651,12 @@ fn toggle_candidates(
     parsed: &[ParsedIni],
     state: &ToggleState,
 ) -> BTreeMap<String, BTreeSet<String>> {
-    let declared: BTreeSet<String> = parsed
-        .iter()
-        .flat_map(|(_, _, lines)| {
-            variants::key_toggle_variables(lines)
-                .into_iter()
-                .chain(variants::self_toggled_variables(lines))
-                .chain(variants::key_run_variables(lines))
-        })
-        .collect();
+    let slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
+    let mut declared: BTreeSet<String> = variants::key_run_variables_many(&slices);
+    for (_, _, lines) in parsed {
+        declared.extend(variants::key_toggle_variables(lines));
+        declared.extend(variants::self_toggled_variables(lines));
+    }
 
     let mut candidates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for name in parsed
@@ -1550,33 +1687,21 @@ fn toggle_candidates(
     candidates
 }
 
-
 /// Harvest every file without preparing them first. Test-only: the preview path
 /// prepares the files once and reuses them across its probes.
 #[cfg(test)]
 fn harvest_all(parsed: &[ParsedIni], state: &ToggleState) -> Harvest {
-    let sources: Vec<variants::HarvestSource> = parsed
-        .iter()
-        .map(|(_, _, lines)| variants::prepare(lines))
-        .collect();
-    harvest_prepared(&sources, state)
+    let slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
+    let source = variants::prepare_many(&slices);
+    let mut harvest = variants::harvest_with(&source, state);
+    harvest.share_hash_colours();
+    harvest
 }
 
-/// The same merge, over files that were split once already. The preview probes
-/// one value per candidate selector, so preparing the files per probe was the
-/// difference between seconds and a minute on a mod with many selectors.
-fn harvest_prepared(sources: &[variants::HarvestSource], state: &ToggleState) -> Harvest {
-    let mut merged = Harvest::default();
-    for source in sources {
-        merged.absorb(variants::harvest_with(source, state));
-    }
-
-    // The colour map, the index buffer and the vertex buffers of one override
-    // can each live in a different INI (ZZMI's importer splits them), so a
-    // `hash =` group is only complete once every file is merged.
-    merged.share_hash_colours();
-
-    merged
+fn harvest_source_merged(source: &variants::HarvestSource, state: &ToggleState) -> Harvest {
+    let mut harvest = variants::harvest_with(source, state);
+    harvest.share_hash_colours();
+    harvest
 }
 
 /// A copy of the state as `build_preview` leaves it after applying one toggle
@@ -1616,78 +1741,77 @@ fn probe_state(
 /// placeholders are not part of the fingerprint, so a toggle that only rebinds
 /// one of those earns no control. Variables that gate nothing on screen are
 /// never returned.
+#[cfg(test)]
 fn supported_toggles(
     parsed: &[ParsedIni],
     state: &ToggleState,
     harvest: &Harvest,
 ) -> Vec<PreviewToggle> {
-    let baseline = variants::harvest_signature(harvest);
+    let slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
+    let source = variants::prepare_many(&slices);
+    supported_toggles_with_source(parsed, &source, state, harvest, None)
+}
+
+fn supported_toggles_with_source(
+    parsed: &[ParsedIni],
+    source: &variants::HarvestSource,
+    state: &ToggleState,
+    harvest: &Harvest,
+    known_resources: Option<&HashSet<String>>,
+) -> Vec<PreviewToggle> {
+    let baseline = variants::harvest_signature_for_resources(harvest, known_resources);
 
     // Only a variable currently in a numeric state can be shown as a discrete
     // control, and a variable with fewer than two values has nothing to choose.
-    // Sorted once here: the option list is both the probe list and the control
-    // the panel shows, and `sorted_options` orders numbers as numbers.
     let candidates: Vec<(String, String, Vec<String>)> = toggle_candidates(parsed, state)
         .into_iter()
         .filter(|(_, options)| options.len() >= 2)
         .filter_map(|(name, options)| {
-            let current = state.value(&name).and_then(variants::numeric_literal)?;
+            let current = state
+                .value(&name)
+                .and_then(variants::numeric_literal)
+                .or_else(|| options.contains("0").then(|| "0".to_string()))?;
             Some((name, current, sorted_options(options)))
         })
         .collect();
 
-    // A probe re-harvests the whole mod under one changed value, and a mod can
-    // carry hundreds of selectors over a merged INI: this is the preview's
-    // slowest step by far (tens of seconds), while every probe is independent of
-    // every other. Flatten the probes into one work list and hand it out a slice
-    // at a time, so a mod with three selectors still uses every core - a chunk
-    // per *selector* left most of them idle when there were few.
-    let mut jobs: Vec<(usize, usize)> = Vec::new();
-    for (index, (_, current, options)) in candidates.iter().enumerate() {
-        for (option, value) in options.iter().enumerate() {
-            if value != current {
-                jobs.push((index, option));
-            }
-        }
-    }
-
-    let sources: Vec<variants::HarvestSource> =
-        parsed.iter().map(|(_, _, lines)| variants::prepare(lines)).collect();
-
     log::info!(
-        "toggles: {} candidates ({} probes) over {} INIs / {} lines",
+        "toggles: {} candidates over {} INIs / {} lines",
         candidates.len(),
-        jobs.len(),
         parsed.len(),
         parsed.iter().map(|(_, _, lines)| lines.len()).sum::<usize>()
     );
 
+    // Parallelize across candidates, stopping as soon as ANY alternative option
+    // proves a candidate alters the rendered 3D model (early exit).
     let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
-    let chunk = jobs.len().div_ceil(cores).max(1);
-    let mut hits = vec![false; jobs.len()];
+    let chunk = candidates.len().div_ceil(cores).max(1);
+    let mut hits = vec![false; candidates.len()];
 
-    // Borrow for the threads: a `move` closure would otherwise take the whole
-    // candidate list, the prepared files and the baseline into the first one.
-    let candidates = &candidates;
-    let baseline = &baseline;
-    let sources = &sources;
+    let candidates_ref = &candidates;
+    let baseline_ref = &baseline;
 
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
-
-        for (index, slice) in jobs.chunks(chunk).enumerate() {
+        for (chunk_idx, slice) in candidates_ref.chunks(chunk).enumerate() {
             handles.push(scope.spawn(move || {
                 slice
                     .iter()
-                    .map(|(candidate, option)| {
-                        let (name, _, options) = &candidates[*candidate];
-                        let probe = probe_state(state, parsed, name, &options[*option]);
-                        variants::harvest_signature(&harvest_prepared(sources, &probe)) != *baseline
-                    })
-                    .collect::<Vec<bool>>()
-                    .into_iter()
                     .enumerate()
-                    .map(|(offset, hit)| (index * chunk + offset, hit))
+                    .map(|(offset, (name, current, options))| {
+                        let changed = options.iter().any(|opt| {
+                            if opt == current {
+                                return false;
+                            }
+                            let probe = probe_state(state, parsed, name, opt);
+                            let sig = variants::harvest_signature_for_resources(
+                                &harvest_source_merged(source, &probe),
+                                known_resources,
+                            );
+                            sig != *baseline_ref
+                        });
+                        (chunk_idx * chunk + offset, changed)
+                    })
                     .collect::<Vec<(usize, bool)>>()
             }));
         }
@@ -1705,26 +1829,33 @@ fn supported_toggles(
     });
 
     let ms_labels = ms_toggle_labels(parsed);
-    let mut results: Vec<Option<PreviewToggle>> = Vec::new();
-    results.resize_with(candidates.len(), || None);
-    for ((candidate, _), hit) in jobs.iter().zip(hits) {
-        if !hit {
-            continue;
+    let mut comment_labels: HashMap<String, String> = HashMap::new();
+    for (_, _, lines) in parsed {
+        for (k, v) in variants::comment_toggle_labels(lines) {
+            comment_labels.entry(k).or_insert(v);
         }
-        let (name, current, options) = &candidates[*candidate];
-        let label = ms_labels
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| toggle_label(name));
-        results[*candidate] = Some(PreviewToggle {
-            label,
-            name: name.clone(),
-            value: current.clone(),
-            options: options.clone(),
-        });
     }
 
-    results.into_iter().flatten().collect()
+    candidates
+        .into_iter()
+        .zip(hits)
+        .filter_map(|((name, current, options), hit)| {
+            if !hit {
+                return None;
+            }
+            let label = ms_labels
+                .get(&name)
+                .or_else(|| comment_labels.get(&name))
+                .cloned()
+                .unwrap_or_else(|| toggle_label(&name));
+            Some(PreviewToggle {
+                label,
+                name,
+                value: current,
+                options,
+            })
+        })
+        .collect()
 }
 
 /// Human-readable names embedded by Modding Studio (`; Modding Studio toggle data: <base64>`),
@@ -1879,6 +2010,8 @@ struct RenderPiece {
     /// Colour-map resource bound for this specific sub-draw range. `None` keeps
     /// the section-level matching for pieces that were not split by texture.
     texture: Option<String>,
+    /// Normal-map resource bound for this specific sub-draw range, if any.
+    normal: Option<String>,
     /// The Modding Studio recolour the range's colour map goes through, already
     /// resolved from the mod's constants. Two ranges with the same colour map
     /// and the same transform are one material.
@@ -1902,13 +2035,23 @@ struct IndexMetrics {
     max_index: u32,
 }
 
-/// Read an index buffer's size and highest index. `None` when the file is
-/// missing or unreadable, or when the INI does not declare the width — callers
-/// then fail open rather than guess.
-fn read_index_metrics(root: &Path, buffer: &IniResource) -> Option<IndexMetrics> {
+/// Read an index buffer's size and highest index, caching the raw bytes so the
+/// piece builder never hits disk a second time for the same file.
+fn read_index_metrics_cached(
+    root: &Path,
+    buffer: &IniResource,
+    cache: &mut HashMap<PathBuf, Vec<u8>>,
+) -> Option<IndexMetrics> {
     let layout = decode::IndexLayout::from_format(buffer.format.as_deref())?;
     let path = resolve_file(root, buffer)?;
-    let bytes = read_limited(&path).ok()?;
+    let bytes = match cache.get(&path) {
+        Some(cached) => cached.as_slice(),
+        None => {
+            let loaded = read_limited(&path).ok()?;
+            cache.insert(path.clone(), loaded);
+            cache.get(&path)?.as_slice()
+        }
+    };
 
     let mut entries = 0u32;
     let mut max_index = 0u32;
@@ -1932,29 +2075,32 @@ fn read_index_metrics(root: &Path, buffer: &IniResource) -> Option<IndexMetrics>
     (entries > 0).then_some(IndexMetrics { entries, max_index })
 }
 
-/// Median length of each triangle's longest edge in a part, sampled over at most
-/// [`EDGE_SAMPLE`] triangles.
 /// The normal map for one part: the candidate whose file name shares the longest
-/// prefix with the names the part is known by (its bound colour map, its label).
-///
-/// A prefix of four characters or more is required, so `AnbyBodyANormalMap`
-/// matches `AnbyBodyADiffuse` but a normal map for a different component does
-/// not match at all. A mod that ships exactly one normal map means it for the
-/// whole character, which covers the mods that name it after nothing in
-/// particular.
+/// prefix with the names the part is known by (stripping any leading `Resource`
+/// section prefix and punctuation so `Resource-c0975bbf-64986-0-DiffuseMap`
+/// matches `c0975bbf-64986-0-NormalMap`).
 fn pick_normal_map(candidates: &[(String, PathBuf)], names: &[&str]) -> Option<String> {
+    let normalize = |raw: &str| {
+        let lower = raw.to_ascii_lowercase();
+        let stripped = lower
+            .strip_prefix("resource")
+            .unwrap_or(&lower)
+            .trim_start_matches(['_', '-', '.']);
+        stripped.to_string()
+    };
     let mut best: Option<(usize, String)> = None;
 
     for name in names {
-        let lower = name.to_ascii_lowercase();
+        let lower = normalize(name);
         if lower.is_empty() {
             continue;
         }
 
         for (stem, path) in candidates {
+            let clean_stem = stem.trim_start_matches(['_', '-', '.']);
             let shared = lower
                 .bytes()
-                .zip(stem.bytes())
+                .zip(clean_stem.bytes())
                 .take_while(|(left, right)| left == right)
                 .count();
             if shared < 4 {
@@ -2031,8 +2177,8 @@ fn same_size_texcoords(
     position: &IniResource,
     vertex_count: usize,
 ) -> Vec<IniResource> {
-    /// Byte strides a texcoord is written with, most common in ZZZ dumps first.
-    const UV_STRIDES: &[usize] = &[20, 8, 24, 12, 16, 28, 36, 32];
+    /// Byte strides a texcoord is written with across ZZMI/GIMI/SRMI/WWMI/EFMI/HIMI.
+    const UV_STRIDES: &[usize] = &[20, 8, 24, 12, 16, 28, 36, 32, 48, 44, 4, 40, 52, 56, 64];
 
     let position_stride = position.stride.unwrap_or_default();
     let mut found: Vec<(usize, IniResource)> = Vec::new();
@@ -2067,10 +2213,10 @@ fn same_size_texcoords(
     found.into_iter().map(|(_, buffer)| buffer).collect()
 }
 
-/// The texcoord a dump bound beside this position. Dumps name their buffers
-/// `b004`/`b005`, so no component name can pair them: the `vb1` the draw itself
-/// bound is the evidence. [`decode::read_uvs`] validates the guess, so a buffer
-/// that turns out not to be UV data leaves the part without UVs as before.
+/// The texcoord a draw bound beside this position. Prefers any bound vertex
+/// buffer explicitly named as a texcoord (critical for WWMI where `vb4` is
+/// Texcoord and `vb1` is Normal/Tangent), then falls back to `vb1` for
+/// anonymous shader dumps (`b004`/`b005`).
 fn texcoord_from_draw(
     buffers: &[IniResource],
     position_section: &str,
@@ -2089,17 +2235,18 @@ fn texcoord_from_draw(
             .cloned()
     };
 
-    resolve(Some("vb1")).or_else(|| {
-        bindings
-            .iter()
-            .filter_map(|(_, resource)| {
-                buffers
-                    .iter()
-                    .find(|buffer| buffer.section.eq_ignore_ascii_case(resource))
-            })
-            .find(|buffer| buffer.is_texcoord())
-            .cloned()
-    })
+    bindings
+        .iter()
+        .filter_map(|(_, resource)| {
+            buffers
+                .iter()
+                .find(|buffer| buffer.section.eq_ignore_ascii_case(resource))
+        })
+        .find(|buffer| buffer.is_texcoord())
+        .cloned()
+        .or_else(|| resolve(Some("vb1")))
+        .or_else(|| resolve(Some("vb4")))
+        .or_else(|| resolve(Some("vb2")))
 }
 
 /// True when this index buffer may be drawn with this position: its highest
@@ -2532,7 +2679,7 @@ struct TextureMatch {
 /// every draw, which made a single preview take over seven minutes.
 #[derive(Default)]
 struct TextureCache {
-    entries: HashMap<PathBuf, Result<Arc<texture::PreparedTexture>, String>>,
+    entries: HashMap<(PathBuf, bool), Result<Arc<texture::PreparedTexture>, String>>,
     /// The textures this build actually painted with, one entry per file: the
     /// payload carries each preview once and parts point at it by key.
     used: BTreeMap<String, PreviewTexture>,
@@ -2544,7 +2691,7 @@ impl TextureCache {
         path: &Path,
         srgb: bool,
     ) -> Result<Arc<texture::PreparedTexture>, String> {
-        let key = path.to_path_buf();
+        let key = (path.to_path_buf(), srgb);
         if let Some(cached) = self.entries.get(&key) {
             return cached.clone();
         }
@@ -3310,7 +3457,7 @@ fn dedupe_resources_by_path(root: &Path, resources: &mut Vec<IniResource>) {
     // variant sections (`[ResourceBodyPosition.0]`…`.3`), and collapsing those
     // would erase the section identity the toggle ranking needs. A true
     // duplicate is the same section declared by two INIs.
-    let mut seen: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen: HashSet<(String, PathBuf)> = HashSet::new();
     resources.retain(|resource| {
         let path = resolve_file(root, resource).or_else(|| {
             resource
@@ -3323,13 +3470,43 @@ fn dedupe_resources_by_path(root: &Path, resources: &mut Vec<IniResource>) {
             return true;
         };
         let key = (resource.section.to_ascii_lowercase(), path);
-        if seen.contains(&key) {
-            false
-        } else {
-            seen.push(key);
-            true
-        }
+        seen.insert(key)
     });
+}
+
+/// Share explicit `stride` and `format` hints across resource sections that
+/// point at the same physical buffer file (e.g., `[Resourcec0975bbfPosition]`
+/// declares `stride = 40` while `[ResourceZZMS_SkinPosition_c0975bbf]` declares
+/// `type = ByteAddressBuffer` with no stride for `Meshes/c0975bbf-Position.buf`).
+fn propagate_file_layout_hints(root: &Path, buffers: &mut [IniResource]) {
+    let mut resolved: Vec<Option<PathBuf>> = Vec::with_capacity(buffers.len());
+    let mut stride_by_path: HashMap<PathBuf, usize> = HashMap::new();
+    let mut format_by_path: HashMap<PathBuf, String> = HashMap::new();
+
+    for buffer in buffers.iter() {
+        let path = resolve_file(root, buffer);
+        if let Some(ref p) = path {
+            if let Some(s) = buffer.stride.filter(|s| *s > 0) {
+                stride_by_path.entry(p.clone()).or_insert(s);
+            }
+            if let Some(ref f) = buffer.format {
+                format_by_path.entry(p.clone()).or_insert_with(|| f.clone());
+            }
+        }
+        resolved.push(path);
+    }
+
+    for (buffer, path) in buffers.iter_mut().zip(resolved) {
+        let Some(p) = path else {
+            continue;
+        };
+        if buffer.stride.is_none() {
+            buffer.stride = stride_by_path.get(&p).copied();
+        }
+        if buffer.format.is_none() {
+            buffer.format = format_by_path.get(&p).cloned();
+        }
+    }
 }
 
 fn find_by_name(dir: &Path, wanted: &str, depth: usize) -> Option<PathBuf> {
@@ -6270,5 +6447,297 @@ mod resource_path_tests {
                 .map(String::as_str),
             Some("Short")
         );
+    }
+
+    fn tiny_rgba_dds(r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
+        let mut out = vec![0u8; 128 + 4 * 4 * 4];
+        out[0..4].copy_from_slice(b"DDS ");
+        out[4..8].copy_from_slice(&124u32.to_le_bytes()); // dwSize
+        out[8..12].copy_from_slice(&0x0002_1007u32.to_le_bytes()); // flags
+        out[12..16].copy_from_slice(&4u32.to_le_bytes()); // height
+        out[16..20].copy_from_slice(&4u32.to_le_bytes()); // width
+        out[76..80].copy_from_slice(&32u32.to_le_bytes()); // pf size
+        out[80..84].copy_from_slice(&0x41u32.to_le_bytes()); // DDPF_RGB | DDPF_ALPHAPIXELS
+        out[88..92].copy_from_slice(&32u32.to_le_bytes()); // rgb bit count
+        out[92..96].copy_from_slice(&0x0000_00ffu32.to_le_bytes()); // R
+        out[96..100].copy_from_slice(&0x0000_ff00u32.to_le_bytes()); // G
+        out[100..104].copy_from_slice(&0x00ff_0000u32.to_le_bytes()); // B
+        out[104..108].copy_from_slice(&0xff00_0000u32.to_le_bytes()); // A
+        for pixel in out[128..].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[r, g, b, a]);
+        }
+        out
+    }
+
+    #[test]
+    fn lindverne_merged_skeleton_pool_renders_and_filters_ui_panel_toggles() {
+        let mods = temp_mods("lindverne-pool");
+        let root = mods.join("LindverneMod");
+        std::fs::create_dir_all(root.join("k")).expect("dir");
+
+        // 6 vertices, stride 40 (positions + authored normals + tangents)
+        let mut pos_bytes = Vec::new();
+        let verts: [[f32; 3]; 6] = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.5, 2.0, 0.0],
+        ];
+        for p in &verts {
+            for c in p {
+                pos_bytes.extend_from_slice(&c.to_le_bytes());
+            }
+            // Authored unit normal (0, 0, 1)
+            for c in [0.0f32, 0.0, 1.0] {
+                pos_bytes.extend_from_slice(&c.to_le_bytes());
+            }
+            // Tangent (1, 0, 0, 1)
+            for c in [1.0f32, 0.0, 0.0, 1.0] {
+                pos_bytes.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        std::fs::write(root.join("c0975bbf-Position.buf"), &pos_bytes).expect("pos");
+
+        let mut ib_bytes = Vec::new();
+        for idx in [0u32, 1, 2, 3, 4, 5] {
+            ib_bytes.extend_from_slice(&idx.to_le_bytes());
+        }
+        std::fs::write(root.join("c0975bbf-64986-0.ib"), &ib_bytes).expect("ib");
+
+        // Main INI: ZZMS compute-skinned Pool + DRAW_TYPE/VERTEX_COUNT + GameVb0 restore
+        std::fs::write(
+            root.join("Lindverne.ini"),
+            "[Constants]\n\
+             global persist $outfit = 0\n\
+             global $active0 = 0\n\
+             [KeyOutfit]\n\
+             key = alt 5\n\
+             type = cycle\n\
+             $outfit = 0, 1\n\
+             [TextureOverride_VB_c0975bbf_Blend]\n\
+             hash = 11111111\n\
+             if DRAW_TYPE == 2 || DRAW_TYPE == 4\n\
+               $active0 = 1\n\
+             elif DRAW_TYPE == 1 && VERTEX_COUNT == 6\n\
+               run = CustomShaderZZMS_Skin_c0975bbf\n\
+             endif\n\
+             [CustomShaderZZMS_Skin_c0975bbf]\n\
+             cs-t1 = ref ResourceZZMS_SkinPosition_c0975bbf\n\
+             cs-u0 = ref PoolZZMS_Out_c0975bbf[$zzms_o0]\n\
+             dispatch = 1, 1, 1\n\
+             [TextureOverride_IB_c0975bbf]\n\
+             hash = 22222222\n\
+             ResourceZZMS_GameVb0 = ref vb0\n\
+             vb0 = ref PoolZZMS_Out_c0975bbf[$zzms_o0]\n\
+             ib = Resource_IB_c0975bbf\n\
+             drawindexed = 3, 0, 0\n\
+             if $outfit == 1\n\
+               drawindexed = 3, 3, 0\n\
+             endif\n\
+             vb0 = ref ResourceZZMS_GameVb0\n\
+             [ResourceZZMS_SkinPosition_c0975bbf]\n\
+             type = Buffer\n\
+             stride = 40\n\
+             filename = c0975bbf-Position.buf\n\
+             [Resource_IB_c0975bbf]\n\
+             format = DXGI_FORMAT_R32_UINT\n\
+             filename = c0975bbf-64986-0.ib\n\
+             [ResourceZZMS_GameVb0]\n",
+        )
+        .expect("main ini");
+
+        // Secondary 2D overlay panel INI with mouse-only $fade + row comment label
+        std::fs::write(
+            root.join("k/1.ini"),
+            "[Constants]\n\
+             global $fade = 0\n\
+             [Present]\n\
+             if $fade > 0\n\
+               $fade = $fade - 1\n\
+               ps-t100 = ResourceImageToRender\n\
+               run = CustomShaderPanel\n\
+             endif\n\
+             [CustomShaderPanel]\n\
+             o0 = set_viewport bb\n\
+             draw = 4, 0\n\
+             [KeyClick]\n\
+             key = LBUTTON\n\
+             run = CommandListClick\n\
+             [CommandListClick]\n\
+             ; Row 1: alt 5 - panties variant\n\
+             $\\Lindverne\\outfit = ($\\Lindverne\\outfit + 1) % 2\n",
+        )
+        .expect("panel ini");
+
+        let preview = build_preview(&mods, "LindverneMod", None, true).expect("preview");
+        assert!(
+            !preview.parts.is_empty(),
+            "compute-skinned PoolZZMS_Out body must render, got warnings: {:?}",
+            preview.warnings
+        );
+
+        let toggles = &preview.toggles;
+        let names: Vec<&str> = toggles.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"outfit"), "outfit toggle missing: {toggles:?}");
+        assert!(!names.contains(&"fade"), "2D panel $fade leaked into toggles: {toggles:?}");
+        let outfit = toggles.iter().find(|t| t.name == "outfit").unwrap();
+        assert_eq!(outfit.label, "Panties Variant");
+
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    #[test]
+    fn gimi_orfix_ps_t0_normal_and_ps_t1_diffuse_binds_correctly() {
+        let mods = temp_mods("gimi-orfix");
+        let root = mods.join("GimiOrfixMod");
+        std::fs::create_dir_all(&root).expect("dir");
+
+        // 3 vertices, stride 40
+        let mut pos_bytes = Vec::new();
+        for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for c in p {
+                pos_bytes.extend_from_slice(&c.to_le_bytes());
+            }
+            pos_bytes.extend_from_slice(&[0u8; 28]);
+        }
+        std::fs::write(root.join("BodyPosition.buf"), &pos_bytes).expect("pos");
+
+        // 3 UVs at offset 0 (stride 8, R32G32_FLOAT)
+        let mut tc_bytes = Vec::new();
+        for uv in [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]] {
+            tc_bytes.extend_from_slice(&uv[0].to_le_bytes());
+            tc_bytes.extend_from_slice(&uv[1].to_le_bytes());
+        }
+        std::fs::write(root.join("BodyTexcoord.buf"), &tc_bytes).expect("tc");
+
+        let mut ib_bytes = Vec::new();
+        for idx in [0u32, 1, 2] {
+            ib_bytes.extend_from_slice(&idx.to_le_bytes());
+        }
+        std::fs::write(root.join("Body.ib"), &ib_bytes).expect("ib");
+
+        // Create tiny valid 4x4 RGBA DDS files for normal and diffuse
+        std::fs::write(root.join("BodyDiffuse.dds"), tiny_rgba_dds(200, 120, 80, 255))
+            .expect("diffuse dds");
+        std::fs::write(root.join("BodyNormalMap.dds"), tiny_rgba_dds(128, 128, 255, 255))
+            .expect("normal dds");
+
+        std::fs::write(
+            root.join("Furina.ini"),
+            "[TextureOverrideBodyPosition]\n\
+             hash = 11111111\n\
+             vb0 = ResourceBodyPosition\n\
+             vb1 = ResourceBodyTexcoord\n\
+             [TextureOverrideBodyIB]\n\
+             hash = 22222222\n\
+             ib = ResourceBodyIB\n\
+             ps-t0 = ResourceBodyNormalMap\n\
+             ps-t1 = ResourceBodyDiffuse\n\
+             drawindexed = 3, 0, 0\n\
+             [ResourceBodyPosition]\n\
+             type = Buffer\n\
+             stride = 40\n\
+             filename = BodyPosition.buf\n\
+             [ResourceBodyTexcoord]\n\
+             type = Buffer\n\
+             stride = 8\n\
+             filename = BodyTexcoord.buf\n\
+             [ResourceBodyIB]\n\
+             format = DXGI_FORMAT_R32_UINT\n\
+             filename = Body.ib\n\
+             [ResourceBodyNormalMap]\n\
+             filename = BodyNormalMap.dds\n\
+             [ResourceBodyDiffuse]\n\
+             filename = BodyDiffuse.dds\n",
+        )
+        .expect("ini");
+
+        let preview = build_preview(&mods, "GimiOrfixMod", None, true).expect("preview");
+        assert_eq!(preview.parts.len(), 1);
+        let part = &preview.parts[0];
+        assert!(part.texture.is_some(), "diffuse ps-t1 should bind");
+        assert!(part.normal.is_some(), "normal ps-t0 should bind as normal");
+        assert_ne!(part.texture, part.normal, "diffuse and normal must not be swapped or identical");
+        let diffuse_view = preview.textures.get(part.texture.as_ref().unwrap()).unwrap();
+        let normal_view = preview.textures.get(part.normal.as_ref().unwrap()).unwrap();
+        assert!(diffuse_view.srgb);
+        assert!(!normal_view.srgb);
+
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    #[test]
+    fn wwmi_vb4_texcoord_and_base_vertex_location_renders_correctly() {
+        let mods = temp_mods("wwmi-vb4");
+        let root = mods.join("WwmiMod");
+        std::fs::create_dir_all(&root).expect("dir");
+
+        // 6 vertices: 0..3 at y=0..1, 3..6 at y=10..11; drawindexed uses base_vertex = 3
+        let mut pos_bytes = Vec::new();
+        for p in [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [1.0, 10.0, 0.0],
+            [0.0, 11.0, 0.0],
+        ] {
+            for c in p {
+                pos_bytes.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        std::fs::write(root.join("CharPosition.buf"), &pos_bytes).expect("pos");
+
+        // 6 texcoords on vb4 at offset 0 (R32G32_FLOAT)
+        let mut tc_bytes = Vec::new();
+        for uv in [
+            [0.0f32, 0.0],
+            [0.5, 0.0],
+            [0.0, 0.5],
+            [0.2, 0.2],
+            [0.8, 0.2],
+            [0.2, 0.8],
+        ] {
+            tc_bytes.extend_from_slice(&uv[0].to_le_bytes());
+            tc_bytes.extend_from_slice(&uv[1].to_le_bytes());
+        }
+        std::fs::write(root.join("CharTexcoord.buf"), &tc_bytes).expect("tc");
+
+        let mut ib_bytes = Vec::new();
+        for idx in [0u32, 1, 2] {
+            ib_bytes.extend_from_slice(&idx.to_le_bytes());
+        }
+        std::fs::write(root.join("Char.ib"), &ib_bytes).expect("ib");
+
+        std::fs::write(
+            root.join("Mod.ini"),
+            "[TextureOverrideComponent0]\n\
+             hash = 33333333\n\
+             vb0 = ResourceCharPosition\n\
+             vb4 = ResourceCharTexcoord\n\
+             ib = ResourceCharIB\n\
+             drawindexed = 3, 0, 3\n\
+             [ResourceCharPosition]\n\
+             type = Buffer\n\
+             stride = 12\n\
+             filename = CharPosition.buf\n\
+             [ResourceCharTexcoord]\n\
+             type = Buffer\n\
+             stride = 8\n\
+             filename = CharTexcoord.buf\n\
+             [ResourceCharIB]\n\
+             format = DXGI_FORMAT_R32_UINT\n\
+             filename = Char.ib\n",
+        )
+        .expect("ini");
+
+        let preview = build_preview(&mods, "WwmiMod", None, true).expect("preview");
+        assert_eq!(preview.parts.len(), 1);
+        assert_eq!(preview.parts[0].vertex_count, 3);
+        assert!(!preview.parts[0].uvs.is_empty(), "vb4 texcoord should decode UVs");
+
+        let _ = std::fs::remove_dir_all(&mods);
     }
 }

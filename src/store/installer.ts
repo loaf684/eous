@@ -14,12 +14,14 @@ interface InstallerStore {
   progress: InstallProgress | null;
   /** Resolves with the folder names that were installed. */
   install: (paths: string[]) => Promise<string[]>;
+  pickFolders: () => Promise<string[]>;
+  pickArchives: () => Promise<string[]>;
   cancel: () => Promise<void>;
   setProgress: (progress: InstallProgress | null) => void;
 }
 
 function baseName(path: string): string {
-  const parts = path.split(/[\\/]/);
+  const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] || path;
 }
 
@@ -36,9 +38,9 @@ export const useInstallerStore = create<InstallerStore>((set, get) => ({
       cancelling: false,
       progress: {
         archive: "",
-        stage: "extracting",
+        stage: "detecting",
         percent: 0,
-        message: "Preparing archive…",
+        message: "Preparing installation…",
       },
     });
 
@@ -79,13 +81,13 @@ export const useInstallerStore = create<InstallerStore>((set, get) => ({
         remindReload("New folders are ready. Press F10 in-game to load them.");
         // Refresh the Installed page with the new folders.
         await useModsStore.getState().scan();
-        // A folder the scan cannot place (an archive named after no character)
-        // is where the user has to say who it belongs to.
+        // A folder the scan cannot place (an archive or folder named after no
+        // character) is where the user has to say who it belongs to.
         useCharacterFixStore.getState().offer(installedFolders);
       } else if (cancelled.length > 0) {
         toast.info("Installation cancelled", "No changes were made.");
       } else if (failures.length === 0) {
-        toast.info("Nothing installed", "The archives did not contain a mod folder.");
+        toast.info("Nothing installed", "No mod folder with an .ini file was found.");
       }
 
       return installedFolders;
@@ -94,6 +96,30 @@ export const useInstallerStore = create<InstallerStore>((set, get) => ({
       return [];
     } finally {
       set({ isInstalling: false, cancelling: false, progress: null });
+    }
+  },
+
+  pickFolders: async () => {
+    if (get().isInstalling) return [];
+    try {
+      const paths = await api.installer.pickModFolders();
+      if (paths.length === 0) return [];
+      return await get().install(paths);
+    } catch (error) {
+      toast.error("Could not open folder picker", toUserMessage(error));
+      return [];
+    }
+  },
+
+  pickArchives: async () => {
+    if (get().isInstalling) return [];
+    try {
+      const paths = await api.installer.pickModArchives();
+      if (paths.length === 0) return [];
+      return await get().install(paths);
+    } catch (error) {
+      toast.error("Could not open archive picker", toUserMessage(error));
+      return [];
     }
   },
 

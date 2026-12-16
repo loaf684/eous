@@ -150,6 +150,7 @@ export function DatabasePanel() {
           </Button>
           <Button
             size="sm"
+            variant={status === "available" ? "primary" : "outline"}
             loading={updating}
             disabled={busy}
             onClick={() => void update()}

@@ -1,11 +1,11 @@
-/// ZZZ position strands: the game ships 40-byte vertices; other MI games and
-/// merged mods use smaller ones. The first stride that divides the file wins.
-const POSITION_STRIDES: &[usize] = &[40, 36, 32, 24, 20, 16, 12];
-/// ZZZ texcoord buffers start with a half-float morph header, so the UV pair
-/// lives at some offset inside each vertex (stride 36 → +4, stride 20 → +8);
-/// other MI games put it at 0. Sentinel mods ship packed texcoords at stride
-/// 28; smaller strides cover skinned exports.
-const TEXCOORD_STRIDES: &[usize] = &[20, 36, 24, 28, 16, 32, 8, 40, 12];
+/// Position buffer strides across all XXMI games: Unity/ZZZ/GIMI/SRMI ship
+/// 40-byte vertices (`pos + norm + tangent`), WWMI/EFMI ship 12/16/8-byte
+/// position streams, and HI3/interleaved exports can use 24–64-byte strides.
+const POSITION_STRIDES: &[usize] = &[40, 36, 32, 24, 20, 16, 12, 28, 44, 48, 52, 56, 64];
+/// Texcoord buffer strides across all XXMI games: ZZZ ships 20/36/48-byte
+/// texcoord streams (with leading COLOR), GIMI/SRMI/HIMI ship 8/12/16/20/24,
+/// WWMI/EFMI ship 4/8/16/20, and sentinel/merged exports use 28/32/40+.
+const TEXCOORD_STRIDES: &[usize] = &[20, 36, 24, 28, 16, 32, 8, 40, 12, 48, 44, 4, 52, 56, 64];
 
 const MAX_VERTICES: usize = 1_500_000;
 
@@ -94,6 +94,23 @@ impl PositionFormat {
             Some(Self::F16)
         } else if upper.contains("R32G32B32_FLOAT") || upper.contains("R32G32B32A32_FLOAT") {
             Some(Self::F32)
+        } else {
+            None
+        }
+    }
+
+    /// Exact byte width of a bare DXGI position format when the INI omits
+    /// `stride =` (common in WWMI/EFMI/SRMI typed buffers).
+    pub fn exact_dxgi_stride(format: Option<&str>) -> Option<usize> {
+        let upper = format?.trim().to_ascii_uppercase();
+        if upper.contains("R32G32B32A32_FLOAT") {
+            Some(16)
+        } else if upper.contains("R32G32B32_FLOAT") {
+            Some(12)
+        } else if upper.contains("R16G16B16A16_") {
+            Some(8)
+        } else if upper.contains("R16G16B16_") {
+            Some(6)
         } else {
             None
         }
@@ -366,12 +383,13 @@ pub fn position_layout_for(
     const COMPACT_STRIDES: &[usize] = &[8, 6, 40, 36, 32, 24, 20, 16, 12];
 
     if let Some(explicit) = PositionFormat::from_dxgi(format) {
+        let effective_hint = hint.or_else(|| PositionFormat::exact_dxgi_stride(format));
         let strides = if explicit == PositionFormat::F32 {
             POSITION_STRIDES
         } else {
             COMPACT_STRIDES
         };
-        return select_for_format(bytes, hint, explicit, strides, warnings);
+        return select_for_format(bytes, effective_hint, explicit, strides, warnings);
     }
 
     // Without an explicit `format`, an INI `stride` of 6 or 8 bytes cannot hold
@@ -451,14 +469,43 @@ pub fn read_positions(bytes: &[u8], stride: usize, count: usize) -> Vec<[f32; 3]
 /// position buffer *and* the decoded values look like texture coordinates. The
 /// plausibility check is what makes the stride/offset/format guess safe: morph
 /// headers, normals or padding decode to denormals or out-of-range junk.
+#[cfg(test)]
 pub fn read_uvs(
     bytes: &[u8],
     hint: Option<usize>,
     vertex_count: usize,
 ) -> Option<(usize, Vec<[f32; 2]>)> {
+    read_uvs_with_format(bytes, hint, None, vertex_count)
+}
+
+/// Like [`read_uvs`], but also respects an explicit DXGI `format` (`R16G16_FLOAT`
+/// vs `R32G32_FLOAT`) when declared in the INI.
+pub fn read_uvs_with_format(
+    bytes: &[u8],
+    hint: Option<usize>,
+    format: Option<&str>,
+    vertex_count: usize,
+) -> Option<(usize, Vec<[f32; 2]>)> {
     let mut strides: Vec<usize> = Vec::new();
     if let Some(stride) = hint {
         strides.push(stride);
+    }
+    if let Some(fmt) = format {
+        let upper = fmt.trim().to_ascii_uppercase();
+        let derived = if upper.contains("R32G32B32A32_FLOAT") {
+            Some(16)
+        } else if upper.contains("R32G32_FLOAT") || upper.contains("R16G16B16A16_FLOAT") {
+            Some(8)
+        } else if upper.contains("R16G16_FLOAT") {
+            Some(4)
+        } else {
+            None
+        };
+        if let Some(s) = derived {
+            if !strides.contains(&s) {
+                strides.push(s);
+            }
+        }
     }
     for stride in TEXCOORD_STRIDES {
         if !strides.contains(stride) {
@@ -466,12 +513,19 @@ pub fn read_uvs(
         }
     }
 
+    let prefer_f16 = format.is_some_and(|f| f.to_ascii_uppercase().contains("R16G16"));
+    let decodes: &[UvDecode] = if prefer_f16 {
+        &[UvDecode::F16, UvDecode::F32]
+    } else {
+        UV_DECODES
+    };
+
     // Prefer a decode whose UVs clearly sweep the atlas. A small prop (a
     // headband, a button) legitimately occupies a tiny corner of the texture, so
     // if nothing sweeps on the first, strict pass retry with a much lower floor
     // before giving up and rendering the part without UVs.
     for &min_span in &[0.05f32, 0.001f32] {
-        if let Some(found) = scan_uvs(bytes, &strides, vertex_count, min_span) {
+        if let Some(found) = scan_uvs(bytes, &strides, decodes, vertex_count, min_span) {
             return Some(found);
         }
     }
@@ -479,14 +533,121 @@ pub fn read_uvs(
     None
 }
 
+/// Look for interleaved UVs inside a single-VB position buffer (e.g. HI3/Unity
+/// or custom single-stream mods where `vb0` holds `pos(12) + norm(12) + uv(8)`
+/// with no separate texcoord buffer). Never probes bytes `0..12` (the position).
+pub fn read_interleaved_uvs(
+    bytes: &[u8],
+    stride: usize,
+    vertex_count: usize,
+) -> Option<Vec<[f32; 2]>> {
+    if stride < 20 || bytes.len() < stride * vertex_count || vertex_count < 3 {
+        return None;
+    }
+    const OFFSETS: &[usize] = &[24, 28, 32, 36, 40, 44, 48, 12, 16, 20];
+    for &min_span in &[0.05f32, 0.01f32] {
+        for &offset in OFFSETS {
+            if offset + 8 > stride {
+                continue;
+            }
+            if let Some(uvs) = try_uv_layout(bytes, stride, offset, UvDecode::F32, vertex_count, min_span) {
+                // Reject unit-length normal components masquerading as UVs: real
+                // UVs almost always have a substantial fraction inside [0, 1].
+                let in_unit = uvs
+                    .iter()
+                    .take(1024)
+                    .filter(|uv| uv[0] >= -0.05 && uv[0] <= 1.05 && uv[1] >= -0.05 && uv[1] <= 1.05)
+                    .count();
+                let checked = uvs.len().min(1024);
+                if checked > 0 && in_unit * 100 >= checked * 75 {
+                    return Some(uvs);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn try_uv_layout(
+    bytes: &[u8],
+    stride: usize,
+    offset: usize,
+    decode: UvDecode,
+    vertex_count: usize,
+    min_span: f32,
+) -> Option<Vec<[f32; 2]>> {
+    const SAMPLES: usize = 2048;
+
+    let value_bytes = if decode.wide() { 4 } else { 2 };
+    let v_gap = if decode.wide() { 4 } else { 2 };
+    if offset + v_gap + value_bytes > stride {
+        return None;
+    }
+
+    let step = (vertex_count / SAMPLES).max(1);
+    let scheduled = (vertex_count + step - 1) / step;
+    let mut min_u = f32::INFINITY;
+    let mut max_u = f32::NEG_INFINITY;
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    let mut sampled = 0usize;
+
+    for index in (0..vertex_count).step_by(step) {
+        let base = index * stride;
+        let u = decode.read(bytes, base + offset);
+        let v = decode.read(bytes, base + offset + v_gap);
+        // Textures can repeat a little, but real UVs stay in a small band;
+        // morph headers and RGBA8 color prefixes decode to NaN, denormals or
+        // huge values.
+        if !u.is_finite() || !v.is_finite() || u.abs() > 8.0 || v.abs() > 8.0 {
+            break;
+        }
+        min_u = min_u.min(u);
+        max_u = max_u.max(u);
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+        sampled += 1;
+    }
+
+    if sampled < scheduled {
+        return None;
+    }
+
+    let span_u = max_u - min_u;
+    let span_v = max_v - min_v;
+
+    // Both axes must move for the data to be UVs; a lone spread or constant
+    // vertex color header (e.g. stride-48 `COLOR` float4) fails here.
+    if span_u >= min_span && span_v >= min_span {
+        let uvs = (0..vertex_count)
+            .map(|index| {
+                let base = index * stride;
+                [
+                    decode.read(bytes, base + offset),
+                    decode.read(bytes, base + offset + v_gap),
+                ]
+            })
+            .collect();
+        Some(uvs)
+    } else {
+        None
+    }
+}
+
 fn scan_uvs(
     bytes: &[u8],
     strides: &[usize],
+    decodes: &[UvDecode],
     vertex_count: usize,
     min_span: f32,
 ) -> Option<(usize, Vec<[f32; 2]>)> {
-    const UV_OFFSETS: &[usize] = &[4, 0, 8, 12];
-    const SAMPLES: usize = 2048;
+    // Try offset 0 first so GIMI/SRMI/WWMI/EFMI/HIMI buffers with UV0 at +0
+    // (and UV1 at +4/+8) never pick misaligned `(UV0.v, UV1.u)` or UV1. ZZZ
+    // buffers with a leading RGBA8 COLOR at +0 fail validation at offset 0
+    // (alpha 0xFF decodes to NaN/Inf or constant) and cleanly advance to +4/+8,
+    // while stride-48 ZZZ face/eye buffers with float4 COLOR at +0..+16 advance
+    // to +16.
+    const UV_OFFSETS: &[usize] = &[0, 4, 8, 12, 16, 20, 24, 28, 32];
 
     for &stride in strides {
         if stride < 4 || bytes.len() % stride != 0 {
@@ -497,61 +658,8 @@ fn scan_uvs(
         }
 
         for &offset in UV_OFFSETS {
-            for &decode in UV_DECODES {
-                // Word size of one value: f16 halves take 2 bytes, f32 takes 4.
-                let value_bytes = if decode.wide() { 4 } else { 2 };
-                // Distance from u to v: f32 pairs sit 4 bytes apart, f16 halves
-                // are adjacent.
-                let v_gap = if decode.wide() { 4 } else { 2 };
-                if offset + v_gap + value_bytes > stride {
-                    continue;
-                }
-
-                let step = (vertex_count / SAMPLES).max(1);
-                let scheduled = (vertex_count + step - 1) / step;
-                let mut min_u = f32::INFINITY;
-                let mut max_u = f32::NEG_INFINITY;
-                let mut min_v = f32::INFINITY;
-                let mut max_v = f32::NEG_INFINITY;
-                let mut sampled = 0usize;
-
-                for index in (0..vertex_count).step_by(step) {
-                    let base = index * stride;
-                    let u = decode.read(bytes, base + offset);
-                    let v = decode.read(bytes, base + offset + v_gap);
-                    // Textures can repeat a little, but real UVs stay in a
-                    // small band; morph headers decode to ~1e-41 denormals and
-                    // buffer positioning mistakes hit huge values.
-                    if !u.is_finite() || !v.is_finite() || u.abs() > 8.0 || v.abs() > 8.0 {
-                        break;
-                    }
-                    min_u = min_u.min(u);
-                    max_u = max_u.max(u);
-                    min_v = min_v.min(v);
-                    max_v = max_v.max(v);
-                    sampled += 1;
-                }
-
-                if sampled < scheduled {
-                    // Some sample was rejected; try the next format or offset.
-                    continue;
-                }
-
-                let span_u = max_u - min_u;
-                let span_v = max_v - min_v;
-
-                // Both axes must move for the data to be UVs; a lone spread is
-                // a normal or padding that happens to land in range.
-                if span_u >= min_span && span_v >= min_span {
-                    let uvs = (0..vertex_count)
-                        .map(|index| {
-                            let base = index * stride;
-                            [
-                                decode.read(bytes, base + offset),
-                                decode.read(bytes, base + offset + v_gap),
-                            ]
-                        })
-                        .collect();
+            for &decode in decodes {
+                if let Some(uvs) = try_uv_layout(bytes, stride, offset, decode, vertex_count, min_span) {
                     return Some((stride, uvs));
                 }
             }
@@ -717,6 +825,174 @@ pub fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]>
     }
 
     normals
+}
+
+/// Extract authored unit vertex normals from a stride >= 24 F32 position
+/// buffer (`POSITION(12) + NORMAL(12) [+ TANGENT(16)]`, standard across ZZZ,
+/// Genshin, HSR, HI3, and Endfield).
+///
+/// Authored normals preserve edited anime face shading (eliminating nose/cheek
+/// shadow artifacts) and sharp material edges. The bytes at `+12..+24` are
+/// validated strictly: >= 90% of sampled vectors must be near-unit-length and
+/// have meaningful 3D spread; anything else returns `None` so the caller falls
+/// back cleanly to area-weighted geometric normals.
+pub fn read_authored_normals(
+    bytes: &[u8],
+    stride: usize,
+    count: usize,
+    format: PositionFormat,
+) -> Option<Vec<[f32; 3]>> {
+    if format != PositionFormat::F32 || stride < 24 || count < 3 || bytes.len() < stride * count {
+        return None;
+    }
+
+    const SAMPLES: usize = 1024;
+    let step = (count / SAMPLES).max(1);
+    let mut unit_ok = 0usize;
+    let mut sampled = 0usize;
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+
+    for index in (0..count).step_by(step) {
+        let base = index * stride + 12;
+        let nx = read_f32(bytes, base);
+        let ny = read_f32(bytes, base + 4);
+        let nz = read_f32(bytes, base + 8);
+        let len_sq = nx * nx + ny * ny + nz * nz;
+        sampled += 1;
+        if len_sq.is_finite() && (0.72..=1.32).contains(&len_sq) {
+            unit_ok += 1;
+            min[0] = min[0].min(nx);
+            min[1] = min[1].min(ny);
+            min[2] = min[2].min(nz);
+            max[0] = max[0].max(nx);
+            max[1] = max[1].max(ny);
+            max[2] = max[2].max(nz);
+        }
+    }
+
+    if sampled == 0 || unit_ok * 100 < sampled * 90 {
+        return None;
+    }
+    let active_axes = (0..3).filter(|&a| (max[a] - min[a]) >= 0.2).count();
+    if active_axes < 2 {
+        return None;
+    }
+
+    let normals = (0..count)
+        .map(|index| {
+            let base = index * stride + 12;
+            let nx = read_f32(bytes, base);
+            let ny = read_f32(bytes, base + 4);
+            let nz = read_f32(bytes, base + 8);
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            if len.is_finite() && len > 1e-6 {
+                [nx / len, ny / len, nz / len]
+            } else {
+                [0.0, 0.0, 1.0]
+            }
+        })
+        .collect();
+
+    Some(normals)
+}
+
+/// Verify that candidate authored normals actually align with the mesh's
+/// triangle planes (not tangents or arbitrary unit vectors). Returns `true`
+/// when the average `|dot(authored_normal, face_normal)|` across sampled
+/// triangles is >= 0.45.
+pub fn authored_normals_match_geometry(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    indices: &[u32],
+) -> bool {
+    let tris = indices.len() / 3;
+    if tris == 0 || positions.len() != normals.len() {
+        return false;
+    }
+    let step = (tris / 512).max(1);
+    let mut sum = 0.0f32;
+    let mut counted = 0usize;
+    for (ti, tri) in indices.chunks_exact(3).enumerate() {
+        if ti % step != 0 {
+            continue;
+        }
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+            continue;
+        }
+        let ab = [
+            positions[b][0] - positions[a][0],
+            positions[b][1] - positions[a][1],
+            positions[b][2] - positions[a][2],
+        ];
+        let ac = [
+            positions[c][0] - positions[a][0],
+            positions[c][1] - positions[a][1],
+            positions[c][2] - positions[a][2],
+        ];
+        let fnrm = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let flen = (fnrm[0] * fnrm[0] + fnrm[1] * fnrm[1] + fnrm[2] * fnrm[2]).sqrt();
+        if flen <= 1e-10 {
+            continue;
+        }
+        let fnrm = [fnrm[0] / flen, fnrm[1] / flen, fnrm[2] / flen];
+        let na = normals[a];
+        let dot = (na[0] * fnrm[0] + na[1] * fnrm[1] + na[2] * fnrm[2]).abs();
+        if dot.is_finite() {
+            sum += dot;
+            counted += 1;
+        }
+    }
+    counted > 0 && (sum / counted as f32) >= 0.45
+}
+
+/// Compact a single render piece's referenced vertices into tight local arrays
+/// BEFORE normal calculation and `meshoptimizer` compaction.
+///
+/// For a 215k-vertex merged body split into 14 material/toggle pieces, working
+/// only on each piece's referenced subset cuts normal + remap work by ~10x.
+pub fn slice_piece_mesh(
+    positions: &[[f32; 3]],
+    authored_normals: Option<&[[f32; 3]]>,
+    uvs: Option<&[[f32; 2]]>,
+    indices: &[u32],
+) -> (Vec<[f32; 3]>, Option<Vec<[f32; 3]>>, Option<Vec<[f32; 2]>>, Vec<u32>) {
+    let mut remap = vec![u32::MAX; positions.len()];
+    let mut out_pos = Vec::new();
+    let mut out_norm = authored_normals.map(|_| Vec::new());
+    let mut out_uv = uvs.map(|_| Vec::new());
+    let mut out_idx = Vec::with_capacity(indices.len());
+
+    for tri in indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+            continue;
+        }
+        for orig in [a, b, c] {
+            let mapped = remap[orig];
+            if mapped == u32::MAX {
+                let next = out_pos.len() as u32;
+                remap[orig] = next;
+                out_pos.push(positions[orig]);
+                if let (Some(src), Some(dst)) = (authored_normals, out_norm.as_mut()) {
+                    dst.push(src[orig]);
+                }
+                if let (Some(src), Some(dst)) = (uvs, out_uv.as_mut()) {
+                    dst.push(src[orig]);
+                }
+                out_idx.push(next);
+            } else {
+                out_idx.push(mapped);
+            }
+        }
+    }
+
+    (out_pos, out_norm, out_uv, out_idx)
 }
 
 #[cfg(test)]

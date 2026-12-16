@@ -131,7 +131,7 @@ fn candidate_roots() -> Vec<CandidateRoot> {
     // Drive-level installs, C: through Z:. Each probe is a single metadata call.
     for letter in 'C'..='Z' {
         for subdir in [None, Some("Games"), Some("Modding")] {
-            for name in ["XXMI", "ZZMI"] {
+            for name in ["XXMI Launcher", "XXMI"] {
                 let mut path = PathBuf::from(format!("{letter}:\\"));
                 if let Some(subdir) = subdir {
                     path.push(subdir);
@@ -141,6 +141,19 @@ fn candidate_roots() -> Vec<CandidateRoot> {
                 roots.push(CandidateRoot {
                     path,
                     label: name.to_string(),
+                });
+            }
+
+            for profile in games::all() {
+                let mut path = PathBuf::from(format!("{letter}:\\"));
+                if let Some(subdir) = subdir {
+                    path.push(subdir);
+                }
+                path.push(profile.id);
+
+                roots.push(CandidateRoot {
+                    path,
+                    label: profile.id.to_string(),
                 });
             }
         }

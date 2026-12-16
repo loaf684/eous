@@ -70,8 +70,14 @@ export interface PreviewTexture {
   hasAlpha: boolean;
 }
 
+export type ShadingMode = "studio" | "anime" | "flat";
+export type StageBackdrop = "dark" | "neutral" | "light";
+export type CameraPreset = "front" | "back" | "left" | "right" | "face";
+
 export interface MeshPreview {
   modFolder: string;
+  /** Importer id of the active game profile (`ZZMI`, `GIMI`, `SRMI`, `WWMI`, `EFMI`, `HIMI`). */
+  importer?: string;
   parts: MeshPart[];
   /** Every colour map the parts point at, keyed by `MeshPart.texture`. */
   textures: Record<string, PreviewTexture>;

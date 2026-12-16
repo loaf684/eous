@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import { resetGameScopedState } from "@/lib/gameScope";
+import { useBrowseStore } from "@/store/browse";
 import { useModsStore } from "@/store/mods";
 import { toast } from "@/store/toasts";
 import type { Settings, SettingsView } from "@/types/settings";
@@ -69,6 +70,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       // rows, loadouts, fixer state, hotkey conflicts and open preview all
       // belong to the game that was just left.
       resetGameScopedState();
+      void useBrowseStore.getState().loadCharacterMap();
       await useModsStore.getState().scan();
       return true;
     } catch (error) {

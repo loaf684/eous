@@ -1,29 +1,37 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls } from "@react-three/drei";
+import { ContactShadows, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 
+type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
+
 import { cn } from "@/lib/cn";
-import type { MeshPart, PreviewTexture } from "@/types/preview";
+import type {
+  CameraPreset,
+  MeshPart,
+  PreviewTexture,
+  ShadingMode,
+  StageBackdrop,
+} from "@/types/preview";
 import {
   CAMERA_FOV,
-  FAR_DEPTH_RATIO,
-  MIN_ORBIT_RATIO,
-  NEAR_DEPTH_RATIO,
+  MAX_ORBIT_DISTANCE,
+  MIN_ORBIT_DISTANCE,
+  cameraPoseFor,
   frameModel,
   orientationFor,
-  zoomOutLimit,
   type Framing,
 } from "./framing";
 import { Ink } from "./ink";
 import { buildGeometry, buildMaterial, partPositions } from "./part";
-import { onTextureUploaded, releaseAllTextures, releaseUnusedTextures, textureFor } from "./textures";
+import { updateMaterialShadingMode } from "./recolor";
+import {
+  onTextureUploaded,
+  releaseAllTextures,
+  releaseUnusedTextures,
+  textureFor,
+} from "./textures";
 
-/**
- * A value built once per mod rather than once per rebuild: a toggle flip
- * rebuilds the geometry with the same mod, and re-framing there would throw away
- * the orbit the user set up.
- */
 function usePerMod<T>(key: string, build: () => T): T {
   const cache = useRef<{ key: string; value: T } | null>(null);
   if (cache.current === null || cache.current.key !== key) {
@@ -32,57 +40,92 @@ function usePerMod<T>(key: string, build: () => T): T {
   return cache.current.value;
 }
 
-/** The stage's height in CSS pixels, tracked through docking and resizing. */
-function useStageHeight(ref: RefObject<HTMLDivElement | null>): number {
-  const [height, setHeight] = useState(0);
+const BACKDROP_CLASS: Record<StageBackdrop, string> = {
+  dark: "bg-[radial-gradient(120%_90%_at_50%_36%,#232b36_0%,#151b23_52%,#0b0e14_100%)]",
+  neutral: "bg-[radial-gradient(120%_90%_at_50%_38%,#4b5360_0%,#343a44_55%,#22262e_100%)]",
+  light: "bg-[radial-gradient(120%_90%_at_50%_36%,#eceff4_0%,#d4dae4_58%,#bcc4d1_100%)]",
+};
 
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-
-    setHeight(node.clientHeight);
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry) setHeight(entry.contentRect.height);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [ref]);
-
-  return height;
-}
-
-/** A soft key that follows the viewer, kept weak so the environment leads. */
-function SoftKey() {
-  const light = useRef<THREE.DirectionalLight>(null);
+/**
+ * 3-point camera-relative studio light rig:
+ * - Warm-white key light up and to the viewer's left (sculpts facial planes & folds)
+ * - Soft cool fill light opposite the key (keeps shadows open & luminous)
+ * - Crisp back-rim light separating dark fabrics/hair cleanly off dark backdrops
+ *
+ * Pre-allocates all vectors once so orbiting creates zero GC allocations.
+ */
+function ThreePointStudioLights({ shadingMode }: { shadingMode: ShadingMode }) {
+  const keyRef = useRef<THREE.DirectionalLight>(null);
+  const fillRef = useRef<THREE.DirectionalLight>(null);
+  const rimRef = useRef<THREE.DirectionalLight>(null);
   const camera = useThree((state) => state.camera);
 
+  const vForward = useMemo(() => new THREE.Vector3(), []);
+  const vRight = useMemo(() => new THREE.Vector3(), []);
+  const vUp = useMemo(() => new THREE.Vector3(), []);
+  const vPos = useMemo(() => new THREE.Vector3(), []);
+
   useFrame(() => {
-    const target = light.current;
-    if (!target) return;
-    // Up and to the viewer's left, at half the camera distance: a large softbox
-    // rather than a hard lamp, and always on the side being looked at.
-    target.position
-      .copy(camera.position)
-      .multiplyScalar(0.5)
-      .add(new THREE.Vector3(0, camera.position.length() * 0.35, 0));
+    camera.updateMatrixWorld();
+    vRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+    vUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+    vForward.setFromMatrixColumn(camera.matrixWorld, 2).normalize(); // points from origin toward camera
+
+    if (keyRef.current) {
+      vPos
+        .copy(vForward)
+        .multiplyScalar(3.4)
+        .addScaledVector(vRight, -2.1)
+        .addScaledVector(vUp, 2.5);
+      keyRef.current.position.copy(vPos);
+    }
+    if (fillRef.current) {
+      vPos
+        .copy(vForward)
+        .multiplyScalar(2.2)
+        .addScaledVector(vRight, 3.0)
+        .addScaledVector(vUp, 0.8);
+      fillRef.current.position.copy(vPos);
+    }
+    if (rimRef.current) {
+      vPos
+        .copy(vForward)
+        .multiplyScalar(-3.2)
+        .addScaledVector(vRight, 1.4)
+        .addScaledVector(vUp, 2.2);
+      rimRef.current.position.copy(vPos);
+    }
   });
 
-  return <directionalLight ref={light} intensity={0.3} />;
+  const isStudio = shadingMode === "studio";
+  return (
+    <>
+      <directionalLight
+        ref={keyRef}
+        intensity={isStudio ? 0.92 : 0.35}
+        color="#fffaf2"
+      />
+      <directionalLight
+        ref={fillRef}
+        intensity={isStudio ? 0.36 : 0.15}
+        color="#dce9ff"
+      />
+      <directionalLight
+        ref={rimRef}
+        intensity={isStudio ? 0.62 : 0.25}
+        color="#e2eeff"
+      />
+    </>
+  );
 }
 
 /**
- * The light the model is lit by: a bright white sky over a dim slate floor,
- * baked into a prefiltered environment map once per canvas.
+ * Procedural 3-point softbox studio HDRI baked once via PMREM (~2ms, zero per-frame cost).
  *
- * It is what the game gives a surface besides the sun - light from every
- * direction - and it is white, so a texel comes out the colour it was painted.
- * The rough reflection it leaves on the model is the only thing between the
- * renderer and the mod's own atlas; there is no lamp to catch at an angle.
- *
- * The intensity below is the master gain of the room: with it, a lit white
- * texel lands near 224 and pale skin near 243, and nothing in the model reaches
- * the ceiling (the whole frame tops out at 246 of 255).
+ * Explicitly writes zenith at the top of the equirectangular map (`flipY = true`,
+ * fixing the old upside-down environment that uplit every model from the floor)
+ * with three soft studio panels: warm overhead-left key softbox, cool right fill
+ * bounce, and a gentle rim highlight over a dark slate studio floor.
  */
 function StudioEnvironment() {
   const gl = useThree((state) => state.gl);
@@ -90,44 +133,73 @@ function StudioEnvironment() {
   const invalidate = useThree((state) => state.invalidate);
 
   useEffect(() => {
-    // PMREM sizes its cube from the source width (width / 4), so this has to be
-    // a real equirect resolution, not the handful of texels a height-only
-    // gradient strictly needs: at 32 px the whole environment bakes down to an
-    // 8 px cube and the refiltered irradiance comes out near black.
     const width = 512;
     const height = 256;
     const data = new Uint16Array(width * height * 4);
+    const dir = new THREE.Vector3();
 
-    // Radiance by height: zenith to horizon to floor, smooth across the horizon
-    // so the sky/ground edge cannot read as a band on a curved surface.
-    const radiance = (v: number) => {
-      if (v < 0.45) return 1.1 - (0.25 * v) / 0.45;
-      if (v < 0.55) return 0.85 - ((v - 0.45) / 0.1) * 0.3;
-      return 0.55 - ((v - 0.55) / 0.45) * 0.49;
-    };
+    // Directions of the 3 softbox panels in world space.
+    const keyDir = new THREE.Vector3(-0.48, 0.68, 0.55).normalize();
+    const fillDir = new THREE.Vector3(0.75, 0.24, 0.61).normalize();
+    const rimDir = new THREE.Vector3(0.28, 0.56, -0.78).normalize();
+
+    const toHalf = THREE.DataUtils.toHalfFloat;
+    const oneHalf = toHalf(1);
 
     for (let y = 0; y < height; y += 1) {
-      const value = THREE.DataUtils.toHalfFloat(radiance((y + 0.5) / height));
+      // With flipY = true, y = 0 is top (zenith, phi = 0, dir.y = +1)
+      // and y = height - 1 is bottom (nadir, phi = PI, dir.y = -1).
+      const v = (y + 0.5) / height;
+      const phi = v * Math.PI;
+      const sinPhi = Math.sin(phi);
+      const cosPhi = Math.cos(phi);
+
+      // Base vertical studio dome: clean bright ceiling, neutral horizon, soft dark floor.
+      const skyMix = THREE.MathUtils.smoothstep(cosPhi, -0.35, 0.65);
+      const baseR = THREE.MathUtils.lerp(0.16, 0.86, skyMix);
+      const baseG = THREE.MathUtils.lerp(0.18, 0.88, skyMix);
+      const baseB = THREE.MathUtils.lerp(0.22, 0.92, skyMix);
+
       for (let x = 0; x < width; x += 1) {
+        const u = (x + 0.5) / width;
+        const theta = (u - 0.5) * Math.PI * 2.0;
+        dir.set(sinPhi * Math.sin(theta), cosPhi, sinPhi * Math.cos(theta));
+
+        // Softbox lobes (smooth cosine powers — soft reflections, zero harsh hotspots).
+        const keyLobe = Math.pow(Math.max(0, dir.dot(keyDir)), 5.0) * 1.15;
+        const fillLobe = Math.pow(Math.max(0, dir.dot(fillDir)), 4.0) * 0.45;
+        const rimLobe = Math.pow(Math.max(0, dir.dot(rimDir)), 7.0) * 0.85;
+
+        const r = baseR + keyLobe * 1.04 + fillLobe * 0.88 + rimLobe * 0.92;
+        const g = baseG + keyLobe * 1.0 + fillLobe * 0.95 + rimLobe * 0.97;
+        const b = baseB + keyLobe * 0.95 + fillLobe * 1.06 + rimLobe * 1.08;
+
         const o = (y * width + x) * 4;
-        data[o] = value;
-        data[o + 1] = value;
-        data[o + 2] = value;
-        data[o + 3] = THREE.DataUtils.toHalfFloat(1);
+        data[o] = toHalf(r);
+        data[o + 1] = toHalf(g);
+        data[o + 2] = toHalf(b);
+        data[o + 3] = oneHalf;
       }
     }
 
-    const equirect = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.HalfFloatType);
+    const equirect = new THREE.DataTexture(
+      data,
+      width,
+      height,
+      THREE.RGBAFormat,
+      THREE.HalfFloatType,
+    );
+    equirect.flipY = true;
     equirect.colorSpace = THREE.LinearSRGBColorSpace;
     equirect.mapping = THREE.EquirectangularReflectionMapping;
+    equirect.minFilter = THREE.LinearFilter;
+    equirect.magFilter = THREE.LinearFilter;
     equirect.needsUpdate = true;
 
     const pmrem = new THREE.PMREMGenerator(gl);
     const target = pmrem.fromEquirectangular(equirect);
     scene.environment = target.texture;
-    scene.environmentIntensity = 1.8;
-    // The bake lands after the frame that drew the model, and a demand-driven
-    // canvas does not draw again on its own.
+    scene.environmentIntensity = 1.05;
     invalidate();
 
     equirect.dispose();
@@ -143,34 +215,185 @@ function StudioEnvironment() {
   return null;
 }
 
-/** Puts the camera in front of the character when the mod changes. */
-function CameraRig({ frameKey, radius }: { frameKey: string; radius: number }) {
-  const camera = useThree((state) => state.camera);
-  const invalidate = useThree((state) => state.invalidate);
-  const controls = useThree((state) => state.controls) as
-    | { target: THREE.Vector3; update: () => void }
-    | null;
+/** Subtle radial-faded studio stage disc resting at y = 0 beneath the character. */
+function StudioStageFloor({ backdrop }: { backdrop: StageBackdrop }) {
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uInner: { value: new THREE.Color("#2a3342") },
+        uRing: { value: new THREE.Color("#7a8da8") },
+        uOpacity: { value: 0.42 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv * 2.0 - 1.0;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uInner;
+        uniform vec3 uRing;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        void main() {
+          float r = length(vUv);
+          if (r > 1.0) discard;
+          float fade = smoothstep(1.0, 0.15, r);
+          float ring = smoothstep(0.025, 0.0, abs(r - 0.62)) * 0.28;
+          vec3 col = mix(uInner, uRing, ring * 2.0);
+          gl_FragColor = vec4(col, (fade * fade * uOpacity) + ring * uOpacity);
+        }
+      `,
+    });
+  }, []);
+
+  useEffect(() => () => material.dispose(), [material]);
 
   useEffect(() => {
-    camera.position.set(0, radius * 0.12, radius * 3.0);
-    camera.near = Math.max(radius * NEAR_DEPTH_RATIO, 0.001);
-    camera.far = Math.max(radius * FAR_DEPTH_RATIO, 10);
-    camera.updateProjectionMatrix();
-    controls?.target.set(0, 0, 0);
-    controls?.update();
-    // Same reason as the environment: the move happens outside a render, and
-    // `controls.update()` only announces a change it made itself.
-    invalidate();
-  }, [camera, controls, frameKey, radius, invalidate]);
+    if (backdrop === "light") {
+      (material.uniforms.uInner.value as THREE.Color).set("#c1cad8");
+      (material.uniforms.uRing.value as THREE.Color).set("#8c99ad");
+      material.uniforms.uOpacity.value = 0.34;
+    } else if (backdrop === "neutral") {
+      (material.uniforms.uInner.value as THREE.Color).set("#3a424e");
+      (material.uniforms.uRing.value as THREE.Color).set("#8e9bb0");
+      material.uniforms.uOpacity.value = 0.36;
+    } else {
+      (material.uniforms.uInner.value as THREE.Color).set("#242d3a");
+      (material.uniforms.uRing.value as THREE.Color).set("#6e829c");
+      material.uniforms.uOpacity.value = 0.4;
+    }
+  }, [material, backdrop]);
 
-  return null;
+  return (
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.002, 0]} material={material}>
+      <planeGeometry args={[3.8, 3.8]} />
+    </mesh>
+  );
 }
 
 /**
- * The colour maps arrive from Rust after the frame that drew their placeholders,
- * so this hands the canvas' own `invalidate` to the texture cache: without it a
- * demand-driven preview would keep the model untextured until the next orbit.
+ * Manages camera framing, smooth damped preset transitions, dynamic near-plane
+ * clamping (allowing close-up face inspection without Z-fighting), and
+ * turntable auto-rotate cleanly under `frameloop="demand"`.
  */
+function CameraController({
+  frameKey,
+  framing,
+  cameraPreset,
+  turntable,
+}: {
+  frameKey: string;
+  framing: Framing;
+  cameraPreset: { preset: CameraPreset; seq: number } | null;
+  turntable: boolean;
+}) {
+  const camera = useThree((state) => state.camera) as THREE.PerspectiveCamera;
+  const invalidate = useThree((state) => state.invalidate);
+  const controlsRef = useRef<OrbitControlsImpl>(null);
+
+  const transition = useRef<{
+    goalPos: THREE.Vector3;
+    goalTarget: THREE.Vector3;
+  } | null>(null);
+  const lastSeq = useRef<number>(-1);
+  const lastFrameKey = useRef<string | null>(null);
+
+  // Instant initial framing whenever a new mod opens (never on toggle rebuilds).
+  useEffect(() => {
+    if (lastFrameKey.current === frameKey) return;
+    lastFrameKey.current = frameKey;
+    transition.current = null;
+
+    const pose = cameraPoseFor("front", framing);
+    camera.position.set(...pose.position);
+    camera.near = 0.03;
+    camera.far = 45;
+    camera.updateProjectionMatrix();
+
+    const controls = controlsRef.current;
+    if (controls) {
+      controls.target.set(...pose.target);
+      controls.update();
+    }
+    invalidate();
+  }, [camera, frameKey, framing, invalidate]);
+
+  // Smooth transition when the user clicks Front / Back / Left / Right / Face / Reset.
+  useEffect(() => {
+    if (!cameraPreset || cameraPreset.seq === lastSeq.current) return;
+    lastSeq.current = cameraPreset.seq;
+
+    const pose = cameraPoseFor(cameraPreset.preset, framing);
+    transition.current = {
+      goalPos: new THREE.Vector3(...pose.position),
+      goalTarget: new THREE.Vector3(...pose.target),
+    };
+    invalidate();
+  }, [cameraPreset, framing, invalidate]);
+
+  // Kick demand-loop when turntable turns on.
+  useEffect(() => {
+    if (turntable) invalidate();
+  }, [turntable, invalidate]);
+
+  useFrame((_, delta) => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+
+    // Cancel camera preset animation if user grabs the canvas.
+    if (transition.current) {
+      const alpha = 1 - Math.exp(-11 * Math.min(delta, 0.05));
+      camera.position.lerp(transition.current.goalPos, alpha);
+      controls.target.lerp(transition.current.goalTarget, alpha);
+      controls.update();
+
+      const posDone = camera.position.distanceToSquared(transition.current.goalPos) < 1e-5;
+      const targetDone = controls.target.distanceToSquared(transition.current.goalTarget) < 1e-5;
+      if (posDone && targetDone) {
+        camera.position.copy(transition.current.goalPos);
+        controls.target.copy(transition.current.goalTarget);
+        controls.update();
+        transition.current = null;
+      } else {
+        invalidate();
+      }
+    }
+
+    if (turntable) {
+      controls.update();
+      invalidate();
+    }
+
+    // Dynamic near plane keeps close-up face zoom crisp with high depth precision.
+    const dist = camera.position.distanceTo(controls.target);
+    const desiredNear = THREE.MathUtils.clamp(dist * 0.035, 0.015, 0.15);
+    if (Math.abs(camera.near - desiredNear) > 0.004) {
+      camera.near = desiredNear;
+      camera.updateProjectionMatrix();
+    }
+  });
+
+  return (
+    <OrbitControls
+      ref={controlsRef}
+      makeDefault
+      enableDamping
+      dampingFactor={0.09}
+      autoRotate={turntable}
+      autoRotateSpeed={1.6}
+      minDistance={MIN_ORBIT_DISTANCE}
+      maxDistance={MAX_ORBIT_DISTANCE}
+      onStart={() => {
+        transition.current = null;
+      }}
+    />
+  );
+}
+
 function RedrawOnTextureUpload() {
   const invalidate = useThree((state) => state.invalidate);
 
@@ -189,34 +412,52 @@ interface PartProps {
   visible: boolean;
   wireframe: boolean;
   ink: boolean;
+  shadingMode: ShadingMode;
+  importer?: string;
 }
 
-/** One draw range: its geometry, its material, and its ink shell. */
-function Part({ part, texture, normal, visible, wireframe, ink }: PartProps) {
+function Part({
+  part,
+  texture,
+  normal,
+  visible,
+  wireframe,
+  ink,
+  shadingMode,
+  importer,
+}: PartProps) {
   const maxAnisotropy = useThree((state) => state.gl.capabilities.getMaxAnisotropy());
+  const invalidate = useThree((state) => state.invalidate);
   const hasUvs = part.uvs.length > 0;
 
   const geometry = useMemo(() => buildGeometry(part), [part]);
   useEffect(() => () => geometry.dispose(), [geometry]);
 
-  // Shared across parts and rebuilds; the viewer releases what a commit stopped
-  // using, so nothing here may dispose it.
   const map = useMemo(
     () => (texture && hasUvs ? textureFor(part.texture ?? "", texture, maxAnisotropy) : null),
     [part.texture, texture, hasUvs, maxAnisotropy],
   );
   const normalMap = useMemo(
-    () => (normal && part.normal ? textureFor(part.normal, normal, maxAnisotropy) : null),
-    [part.normal, normal, maxAnisotropy],
+    () => (normal && hasUvs && part.normal ? textureFor(part.normal, normal, maxAnisotropy) : null),
+    [part.normal, normal, hasUvs, maxAnisotropy],
   );
 
   const cutout = map !== null && (texture?.hasAlpha ?? false);
 
+  // Build material once per (part, map, normalMap, cutout, importer); mutate
+  // `wireframe` and `shadingMode` uniforms in-place with zero disposal/recompile.
   const material = useMemo(
-    () => buildMaterial(part, { map, normalMap, cutout, wireframe }),
-    [part, map, normalMap, cutout, wireframe],
+    () => buildMaterial(part, { map, normalMap, cutout, wireframe, shadingMode, importer }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [part, map, normalMap, cutout, importer],
   );
   useEffect(() => () => material.dispose(), [material]);
+
+  useEffect(() => {
+    material.wireframe = wireframe;
+    updateMaterialShadingMode(material, shadingMode);
+    invalidate();
+  }, [material, wireframe, shadingMode, invalidate]);
 
   return (
     <mesh geometry={geometry} material={material} visible={visible}>
@@ -225,58 +466,82 @@ function Part({ part, texture, normal, visible, wireframe, ink }: PartProps) {
   );
 }
 
+class CanvasErrorBoundary extends Component<
+  { children: ReactNode; resetKey: string },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.failed) {
+      this.setState({ failed: false });
+    }
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center text-[12px] text-zinc-400">
+          <p className="font-medium text-zinc-200">3D WebGL context could not be initialized.</p>
+          <p className="text-[11px] text-zinc-500">
+            Try switching to another mod or rebuilding the preview.
+          </p>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export interface ModelViewerProps {
   parts: MeshPart[];
-  /** The colour maps the parts point at, keyed by `MeshPart.texture`. */
   textures: Record<string, PreviewTexture>;
   hiddenParts: string[];
   wireframe: boolean;
   outline: boolean;
-  /** Identity of the mod being shown. */
+  shadingMode?: ShadingMode;
+  backdrop?: StageBackdrop;
+  turntable?: boolean;
+  showFloor?: boolean;
+  yawOffset?: number;
+  cameraPreset?: { preset: CameraPreset; seq: number } | null;
+  importer?: string;
   frameKey: string;
   className?: string;
 }
 
-/**
- * The 3D preview.
- *
- * Lighting is a white studio environment - bright sky, dim floor - that reaches
- * the model from every direction, plus a weak key from the viewer's side for
- * shape: light comes from all round instead of from one lamp, so a surface has
- * form without a hard lit side, a dark far side or a highlight that can catch the
- * camera at the wrong angle. The environment is white and the material carries
- * the mod's own texel as its albedo, so what is drawn is the mod's colour under
- * the game's light; the neutral tone map rolls the very top off instead of
- * flattening pale skin.
- */
 export function ModelViewer({
   parts,
   textures,
   hiddenParts,
   wireframe,
   outline,
+  shadingMode = "studio",
+  backdrop = "dark",
+  turntable = false,
+  showFloor = true,
+  yawOffset = 0,
+  cameraPreset = null,
+  importer,
   frameKey,
   className,
 }: ModelViewerProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const stageHeight = useStageHeight(containerRef);
+  const [contextLost, setContextLost] = useState(false);
 
-  const framing: Framing = usePerMod(frameKey, () => frameModel(parts, partPositions));
-  const { bounds, upAxis } = framing;
-  const { center, radius, size } = bounds;
-  const modelHeight = upAxis === "y" ? size.y : size.z;
-
-  const orientation = useMemo(() => orientationFor(upAxis, center), [upAxis, center]);
-  const zoomLimit = useMemo(
-    () => zoomOutLimit(radius, modelHeight, stageHeight),
-    [radius, modelHeight, stageHeight],
+  const framing: Framing = usePerMod(frameKey, () =>
+    frameModel(parts, partPositions, importer),
   );
+  const orientation = useMemo(() => orientationFor(framing), [framing]);
+  const initialPose = useMemo(() => cameraPoseFor("front", framing), [framing]);
 
-  // The ink is a filled back-face shell and Wire draws edges only: it would hide
-  // the gaps the wireframe exists to show.
-  const ink = outline && !wireframe;
+  // Outline hides during wireframe or flat unlit inspection.
+  const ink = outline && !wireframe && shadingMode !== "flat";
 
-  // Whatever this build does not point at any more goes back to the GPU driver.
+  // Release excess unused GPU textures only when `parts` changes (keeps LRU pool warm).
   useEffect(() => {
     const used = new Set<string>();
     for (const part of parts) {
@@ -284,86 +549,112 @@ export function ModelViewer({
       if (part.normal) used.add(part.normal);
     }
     releaseUnusedTextures(used);
-  });
+  }, [parts]);
 
   useEffect(() => () => releaseAllTextures(), []);
 
+  // Re-bake the 1-frame contact shadow only when the visible silhouette changes.
+  const shadowKey = useMemo(
+    () => `${frameKey}:${parts.length}:${hiddenParts.join(",")}:${yawOffset}`,
+    [frameKey, parts.length, hiddenParts, yawOffset],
+  );
+
   return (
     <div
-      ref={containerRef}
       className={cn(
-        // A cool pool of light behind the character falling away at the edges, so
-        // the silhouette reads without a flat black card. Deeper than the model's
-        // own shading: the character carries the light, the backdrop stays under
-        // it.
-        "relative h-[560px] w-full border border-ink-700/90 bg-[radial-gradient(115%_85%_at_50%_38%,#1d242c_0%,#161c23_50%,#0d1017_100%)]",
+        "relative h-[560px] w-full overflow-hidden border border-ink-700/90 transition-colors duration-200",
+        BACKDROP_CLASS[backdrop],
         className,
       )}
     >
-      <Canvas
-        dpr={[1, 2]}
-        // A still model needs no animation loop: drawing on demand keeps the
-        // preview at zero CPU while it sits there, and orbit damping, part
-        // toggles and texture loads each invalidate the frame they need.
-        frameloop="demand"
-        // Transparent so the CSS studio gradient behind the canvas shows through.
-        gl={{ antialias: true, alpha: true }}
-        camera={{
-          position: [0, radius * 0.12, radius * 3.0],
-          fov: CAMERA_FOV,
-          near: Math.max(radius * NEAR_DEPTH_RATIO, 0.001),
-          far: Math.max(radius * FAR_DEPTH_RATIO, 10),
-        }}
-        onCreated={({ gl }) => {
-          gl.outputColorSpace = THREE.SRGBColorSpace;
-          // Neutral keeps the midtones where the texels put them and only rolls
-          // the very top off; ACES darkened every pale surface, which read as a
-          // grey model next to the game.
-          gl.toneMapping = THREE.NeutralToneMapping;
-          // Tuned with the environment and the key below for this material: a lit
-          // white texel lands at 224, rolled off by the curve so white cloth keeps
-          // its folds, and no pixel of the model reaches the ceiling.
-          gl.toneMappingExposure = 1.2;
-        }}
-      >
-        <CameraRig frameKey={frameKey} radius={radius} />
-        <RedrawOnTextureUpload />
+      <CanvasErrorBoundary resetKey={frameKey}>
+        {contextLost ? (
+          <div className="flex h-full w-full items-center justify-center text-[12px] text-zinc-400">
+            WebGL context lost — restoring…
+          </div>
+        ) : (
+          <Canvas
+            dpr={[1, 2]}
+            frameloop="demand"
+            gl={{
+              antialias: true,
+              alpha: true,
+              powerPreference: "high-performance",
+            }}
+            camera={{
+              position: initialPose.position,
+              fov: CAMERA_FOV,
+              near: 0.03,
+              far: 45,
+            }}
+            onCreated={({ gl }) => {
+              gl.outputColorSpace = THREE.SRGBColorSpace;
+              gl.toneMapping = THREE.NeutralToneMapping;
+              gl.toneMappingExposure = 1.08;
 
-        {/* The environment lights the model from every direction and leaves a
-            broad, dim reflection on it; the weak key adds the direction that
-            tells a shape from a silhouette. Neither can outshine a texel. */}
-        <StudioEnvironment />
-        <SoftKey />
-
-        {/* World = T · R · S · local; the translation puts the rotated, mirrored
-            centre on the origin so orbiting stays centred on the character. */}
-        <group
-          position={orientation.position}
-          rotation={orientation.rotation}
-          scale={orientation.scale}
-        >
-          {parts.map((part, index) => (
-            <Part
-              key={`${part.name}-${index}`}
-              part={part}
-              texture={part.texture ? textures[part.texture] ?? null : null}
-              normal={part.normal ? textures[part.normal] ?? null : null}
-              visible={!hiddenParts.includes(part.name)}
-              wireframe={wireframe}
-              ink={ink}
+              const canvas = gl.domElement;
+              canvas.addEventListener("webglcontextlost", (e) => {
+                e.preventDefault();
+                setContextLost(true);
+              });
+              canvas.addEventListener("webglcontextrestored", () => {
+                setContextLost(false);
+              });
+            }}
+          >
+            <CameraController
+              frameKey={frameKey}
+              framing={framing}
+              cameraPreset={cameraPreset}
+              turntable={turntable}
             />
-          ))}
-        </group>
+            <RedrawOnTextureUpload />
 
-        <OrbitControls
-          makeDefault
-          enableDamping
-          dampingFactor={0.08}
-          target={[0, 0, 0]}
-          minDistance={radius * MIN_ORBIT_RATIO}
-          maxDistance={zoomLimit}
-        />
-      </Canvas>
+            <StudioEnvironment />
+            <ThreePointStudioLights shadingMode={shadingMode} />
+
+            {/* Optional outer yaw turn (0/90/180/270 deg) for sideways third-party exports */}
+            <group rotation={[0, yawOffset, 0]}>
+              <group
+                position={orientation.position}
+                rotation={orientation.rotation}
+                scale={orientation.scale}
+              >
+                {parts.map((part, index) => (
+                  <Part
+                    key={`${part.name}-${index}`}
+                    part={part}
+                    texture={part.texture ? textures[part.texture] ?? null : null}
+                    normal={part.normal ? textures[part.normal] ?? null : null}
+                    visible={!hiddenParts.includes(part.name)}
+                    wireframe={wireframe}
+                    ink={ink}
+                    shadingMode={shadingMode}
+                    importer={importer}
+                  />
+                ))}
+              </group>
+            </group>
+
+            {showFloor ? (
+              <>
+                <StudioStageFloor backdrop={backdrop} />
+                <ContactShadows
+                  key={shadowKey}
+                  position={[0, 0.001, 0]}
+                  opacity={backdrop === "light" ? 0.36 : 0.48}
+                  scale={3.6}
+                  blur={2.4}
+                  far={2.6}
+                  resolution={256}
+                  frames={1}
+                  color="#05070b"
+                />
+              </>
+            ) : null}
+          </Canvas>
+        )}
+      </CanvasErrorBoundary>
     </div>
   );
 }

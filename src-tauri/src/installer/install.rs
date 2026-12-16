@@ -15,6 +15,12 @@ const RESERVED_NAMES: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Bounds for copying a dropped/picked folder so a mistaken drive or giant
+/// parent directory cannot fill the user's disk.
+const MAX_FOLDER_FILES: usize = 10_000;
+const MAX_FOLDER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_FOLDER_DEPTH: usize = 16;
+
 /// Install every mod found in one archive. A folder lands enabled, unless
 /// another mod for the same confidently identified character is already
 /// installed — then it gets the ZZMI `DISABLED_` prefix so two outfits for one
@@ -43,6 +49,7 @@ pub fn install_archive(
         mods_dir,
         archive_path,
         &archive_name,
+        None,
         None,
         None,
         cancel,
@@ -82,6 +89,323 @@ pub fn install_archive(
     outcome
 }
 
+/// Install one or more mods from an unpacked folder on disk by copying them
+/// into the active Mods directory. The source folder is never modified or
+/// deleted; symlinks/junctions and OS junk (`Thumbs.db`, `desktop.ini`,
+/// `__MACOSX`, `.git`) are skipped, while `.zzmm.json` is preserved.
+pub fn install_folder(
+    mods_dir: &Path,
+    source_dir: &Path,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(InstallProgress),
+) -> ArchiveInstallOutcome {
+    let source_name = source_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| source_dir.to_string_lossy().to_string());
+
+    let mut outcome = ArchiveInstallOutcome {
+        archive: source_name.clone(),
+        installed: Vec::new(),
+        warnings: Vec::new(),
+        error: None,
+        cancelled: false,
+    };
+
+    let result = install_folder_inner(
+        mods_dir,
+        source_dir,
+        &source_name,
+        cancel,
+        &mut outcome,
+        emit,
+    );
+
+    let cancelled = matches!(&result, Err(AppError::Cancelled));
+    let failed = result.is_err() && !cancelled;
+    if let Err(error) = &result {
+        if !cancelled {
+            outcome.error = Some(error.to_string());
+        }
+    }
+    outcome.cancelled = cancelled;
+
+    emit(InstallProgress {
+        archive: source_name,
+        stage: if cancelled {
+            "cancelled"
+        } else if failed {
+            "failed"
+        } else {
+            "done"
+        }
+        .to_string(),
+        percent: 100,
+        message: if cancelled {
+            "Installation cancelled".to_string()
+        } else if failed {
+            "Installation failed".to_string()
+        } else {
+            format!("Installed {} mod folder(s)", outcome.installed.len())
+        },
+    });
+
+    outcome
+}
+
+fn install_folder_inner(
+    mods_dir: &Path,
+    source_dir: &Path,
+    source_name: &str,
+    cancel: &AtomicBool,
+    outcome: &mut ArchiveInstallOutcome,
+    emit: &mut dyn FnMut(InstallProgress),
+) -> AppResult<()> {
+    if !mods_dir.is_dir() {
+        return Err(AppError::NoModsDir);
+    }
+    if !source_dir.is_dir() {
+        return Err(AppError::InstallFailed(format!(
+            "Folder does not exist: {}",
+            source_dir.display()
+        )));
+    }
+
+    // Reject self, ancestor, and already-installed paths so copying can never
+    // recurse into the Mods folder or duplicate an already-managed mod in place.
+    let canon_mods = fs::canonicalize(mods_dir).unwrap_or_else(|_| mods_dir.to_path_buf());
+    let canon_source = fs::canonicalize(source_dir).unwrap_or_else(|_| source_dir.to_path_buf());
+    if canon_source == canon_mods {
+        return Err(AppError::InstallFailed(
+            "Cannot install the active Mods folder into itself.".to_string(),
+        ));
+    }
+    if canon_mods.starts_with(&canon_source) {
+        return Err(AppError::InstallFailed(
+            "Cannot install a parent folder that contains the active Mods directory.".to_string(),
+        ));
+    }
+    if canon_source.starts_with(&canon_mods) {
+        return Err(AppError::InstallFailed(
+            "This folder is already inside your active Mods directory.".to_string(),
+        ));
+    }
+
+    ensure_not_cancelled(cancel)?;
+
+    emit(InstallProgress {
+        archive: source_name.to_string(),
+        stage: "detecting".to_string(),
+        percent: 8,
+        message: format!("Scanning {source_name}…"),
+    });
+
+    let roots = root::find_mod_roots(source_dir);
+    if roots.is_empty() {
+        return Err(AppError::InstallFailed(format!(
+            "No .ini file was found in \"{source_name}\". This does not look like a mod folder."
+        )));
+    }
+
+    let staging = create_staging(mods_dir)?;
+    let _guard = StagingGuard(staging.clone());
+
+    let mut installed = installed_characters_excluding(mods_dir, None);
+    let total = roots.len().max(1);
+    let mut copy_stats = CopyStats::default();
+
+    for (index, source_root) in roots.iter().enumerate() {
+        if let Err(error) = ensure_not_cancelled(cancel) {
+            discard_installed(mods_dir, outcome);
+            return Err(error);
+        }
+
+        let preferred_raw = if source_root == source_dir {
+            source_name.to_string()
+        } else {
+            source_root
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| source_name.to_string())
+        };
+        let (_, stripped) = scanner::split_disabled(&preferred_raw);
+        let base = sanitize_folder_name(if stripped.trim().is_empty() {
+            &preferred_raw
+        } else {
+            &stripped
+        });
+        let character = scanner::staged_character(&base, std::slice::from_ref(source_root), None);
+        let disabled = character
+            .as_deref()
+            .map_or(false, |character| installed.contains(character));
+        let destination = unique_destination(mods_dir, &base, disabled);
+        let installed_name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| base.clone());
+
+        let base_percent = 15 + (((index as u32 * 75) / total as u32) as u8);
+        let span_percent = (75 / total as u32).max(1) as u8;
+
+        emit(InstallProgress {
+            archive: source_name.to_string(),
+            stage: "copying".to_string(),
+            percent: base_percent,
+            message: format!("Copying {installed_name}…"),
+        });
+
+        // Stage inside the Mods volume so the final publish into `destination`
+        // is an atomic same-volume rename and a failure never leaves half a mod.
+        let staged_root = staging.join(format!("mod-{index}"));
+        let copy_result = copy_mod_tree(
+            source_root,
+            &staged_root,
+            0,
+            cancel,
+            &mut copy_stats,
+            &mut |files_copied| {
+                if files_copied % 32 == 0 {
+                    let bump = ((files_copied / 32).min(span_percent as usize)) as u8;
+                    emit(InstallProgress {
+                        archive: source_name.to_string(),
+                        stage: "copying".to_string(),
+                        percent: (base_percent + bump).min(94),
+                        message: format!("Copying {installed_name} ({files_copied} files)…"),
+                    });
+                }
+            },
+        );
+
+        match copy_result {
+            Ok(()) => {}
+            Err(AppError::Cancelled) => {
+                discard_installed(mods_dir, outcome);
+                return Err(AppError::Cancelled);
+            }
+            Err(error) => {
+                let _ = fs::remove_dir_all(&staged_root);
+                log::warn!("Could not copy {preferred_raw} from {source_name}: {error}");
+                outcome
+                    .warnings
+                    .push(format!("Could not copy \"{preferred_raw}\": {error}"));
+                continue;
+            }
+        }
+
+        match move_folder(&staged_root, &destination, cancel) {
+            Ok(()) => {
+                if let Some(character) = character {
+                    installed.insert(character);
+                }
+                log::info!("Installed folder {} as {}", source_name, installed_name);
+                outcome.installed.push(installed_name);
+            }
+            Err(AppError::Cancelled) => {
+                discard_installed(mods_dir, outcome);
+                return Err(AppError::Cancelled);
+            }
+            Err(error) => {
+                log::warn!("Could not install {preferred_raw} from {source_name}: {error}");
+                outcome
+                    .warnings
+                    .push(format!("Could not install \"{preferred_raw}\": {error}"));
+            }
+        }
+    }
+
+    if outcome.installed.is_empty() {
+        return Err(AppError::InstallFailed(
+            "No mod folder could be copied into the Mods directory.".to_string(),
+        ));
+    }
+
+    emit(InstallProgress {
+        archive: source_name.to_string(),
+        stage: "installing".to_string(),
+        percent: 96,
+        message: "Finishing up…".to_string(),
+    });
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct CopyStats {
+    files: usize,
+    bytes: u64,
+}
+
+fn copy_mod_tree(
+    source: &Path,
+    destination: &Path,
+    depth: usize,
+    cancel: &AtomicBool,
+    stats: &mut CopyStats,
+    on_file: &mut dyn FnMut(usize),
+) -> AppResult<()> {
+    if depth > MAX_FOLDER_DEPTH {
+        return Err(AppError::InstallFailed(format!(
+            "Folder nesting exceeds the safe depth limit ({MAX_FOLDER_DEPTH})."
+        )));
+    }
+
+    ensure_not_cancelled(cancel)?;
+    fs::create_dir_all(destination)?;
+
+    for entry in fs::read_dir(source)? {
+        ensure_not_cancelled(cancel)?;
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+
+        // Never follow symlinks or Windows directory junctions out of the
+        // dropped folder.
+        if file_type.is_symlink() {
+            continue;
+        }
+
+        let name = entry.file_name().to_string_lossy().to_string();
+        if file_type.is_dir() {
+            if root::is_junk_dir(&name) {
+                continue;
+            }
+            copy_mod_tree(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                depth + 1,
+                cancel,
+                stats,
+                on_file,
+            )?;
+        } else if file_type.is_file() {
+            if root::is_junk_file(&name) {
+                continue;
+            }
+
+            stats.files += 1;
+            if stats.files > MAX_FOLDER_FILES {
+                return Err(AppError::InstallFailed(format!(
+                    "Folder exceeds the safe limit of {MAX_FOLDER_FILES} files."
+                )));
+            }
+
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            stats.bytes = stats.bytes.saturating_add(size);
+            if stats.bytes > MAX_FOLDER_BYTES {
+                return Err(AppError::InstallFailed(
+                    "Folder exceeds the 4 GB safety limit for a single install.".to_string(),
+                ));
+            }
+
+            fs::copy(entry.path(), destination.join(entry.file_name()))?;
+            on_file(stats.files);
+        }
+    }
+
+    ensure_not_cancelled(cancel)?;
+    Ok(())
+}
+
 /// Install one downloaded mod as a single folder, even when the archive splits
 /// its INIs across sibling folders (`body/`, `face/`, `hair/`). GameBanana
 /// files are one mod, so flattening every INI root into the Mods folder would
@@ -90,11 +414,35 @@ pub fn install_archive(
 /// confidently identified character is already installed. `character_hint` is a
 /// character the download source already knows (GameBanana's character
 /// subcategory) before any `.zzmm.json` has been written.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn install_archive_single(
     mods_dir: &Path,
     archive_path: &Path,
     preferred_name: &str,
     character_hint: Option<&str>,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(InstallProgress),
+) -> ArchiveInstallOutcome {
+    install_archive_single_replacing(
+        mods_dir,
+        archive_path,
+        preferred_name,
+        character_hint,
+        None,
+        cancel,
+        emit,
+    )
+}
+
+/// Like [`install_archive_single`], excluding `replace_folder` from the
+/// duplicate-character collision check so updating an installed mod lands the
+/// new version enabled before the caller disables the old version.
+pub fn install_archive_single_replacing(
+    mods_dir: &Path,
+    archive_path: &Path,
+    preferred_name: &str,
+    character_hint: Option<&str>,
+    replace_folder: Option<&str>,
     cancel: &AtomicBool,
     emit: &mut dyn FnMut(InstallProgress),
 ) -> ArchiveInstallOutcome {
@@ -117,6 +465,7 @@ pub fn install_archive_single(
         &archive_name,
         Some(preferred_name),
         character_hint,
+        replace_folder,
         cancel,
         &mut outcome,
         emit,
@@ -160,6 +509,7 @@ fn install_inner(
     archive_name: &str,
     single: Option<&str>,
     character_hint: Option<&str>,
+    replace_folder: Option<&str>,
     cancel: &AtomicBool,
     outcome: &mut ArchiveInstallOutcome,
     emit: &mut dyn FnMut(InstallProgress),
@@ -215,14 +565,14 @@ fn install_inner(
 
     if roots.is_empty() {
         return Err(AppError::ArchiveExtract(format!(
-            "No .ini file was found in {archive_name}. This does not look like a ZZMI mod archive."
+            "No .ini file was found in {archive_name}. This does not look like a mod archive."
         )));
     }
 
     // Characters already installed decide which new folders land disabled. The
     // set grows as this install places folders, so a pack holding several mods
     // for one character keeps only the first enabled.
-    let mut installed = installed_characters(mods_dir);
+    let mut installed = installed_characters_excluding(mods_dir, replace_folder);
 
     if let Some(preferred_name) = single {
         let preferred = if preferred_name.trim().is_empty() {
@@ -233,7 +583,12 @@ fn install_inner(
         } else {
             preferred_name.to_string()
         };
-        let base = sanitize_folder_name(&preferred);
+        let (_, stripped) = scanner::split_disabled(&preferred);
+        let base = sanitize_folder_name(if stripped.trim().is_empty() {
+            &preferred
+        } else {
+            &stripped
+        });
         let character = scanner::staged_character(&base, &roots, character_hint);
         let disabled = character
             .as_deref()
@@ -296,7 +651,12 @@ fn install_inner(
                 .unwrap_or_default()
         };
 
-        let base = sanitize_folder_name(&preferred);
+        let (_, stripped) = scanner::split_disabled(&preferred);
+        let base = sanitize_folder_name(if stripped.trim().is_empty() {
+            &preferred
+        } else {
+            &stripped
+        });
         let character = scanner::staged_character(&base, std::slice::from_ref(source), None);
         let disabled = character
             .as_deref()
@@ -467,8 +827,11 @@ fn sanitize_folder_name(raw: &str) -> String {
 /// Confident characters already present in the Mods folder, enabled or not. A
 /// new mod for one of them lands disabled so two outfits for the same character
 /// are never active at once. A mod whose character cannot be pinned to a known
-/// ZZZ character never collides (see `characters::confident_character`).
-fn installed_characters(mods_dir: &Path) -> HashSet<String> {
+/// character never collides (see `characters::confident_character`).
+fn installed_characters_excluding(
+    mods_dir: &Path,
+    exclude_folder: Option<&str>,
+) -> HashSet<String> {
     let mut characters = HashSet::new();
 
     let Ok(entries) = fs::read_dir(mods_dir) else {
@@ -478,6 +841,9 @@ fn installed_characters(mods_dir: &Path) -> HashSet<String> {
     for entry in entries.flatten() {
         let folder_name = entry.file_name().to_string_lossy().to_string();
         if folder_name.starts_with('.') {
+            continue;
+        }
+        if exclude_folder.map_or(false, |excluded| folder_name.eq_ignore_ascii_case(excluded)) {
             continue;
         }
 
@@ -1100,6 +1466,45 @@ mod tests {
         assert_eq!(outcome.installed, vec!["DISABLED_Summer Dress".to_string()]);
         assert!(mods_dir.join("DISABLED_Summer Dress/mod.ini").is_file());
         assert!(mods_dir.join("Ellen Joe Streetwear/mod.ini").is_file());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn install_folder_copies_safely_strips_disabled_and_rejects_bad_paths() {
+        let root = temp_dir("zzmm-install-folder-test");
+        let mods_dir = root.join("Mods");
+        fs::create_dir_all(&mods_dir).expect("mods dir");
+
+        // Reject self and ancestor paths.
+        let self_outcome = install_folder(&mods_dir, &mods_dir, &AtomicBool::new(false), &mut |_| {});
+        assert!(self_outcome.error.is_some());
+        let parent_outcome = install_folder(&mods_dir, &root, &AtomicBool::new(false), &mut |_| {});
+        assert!(parent_outcome.error.is_some());
+
+        // Source folder with DISABLED_ prefix, OS junk, and .zzmm.json sidecar.
+        let source = root.join("DISABLED_Lindverne Lunabelle 1.0");
+        fs::create_dir_all(source.join("__MACOSX")).expect("junk dir");
+        fs::write(source.join("Lindverne.ini"), b"[TextureOverride]\nhash = 1234\n").expect("ini");
+        fs::write(source.join("Thumbs.db"), b"junk").expect("thumbs");
+        fs::write(source.join("desktop.ini"), b"[.ShellClassInfo]\n").expect("desktop");
+        fs::write(source.join(".zzmm.json"), b"{\"character\":\"Lindverne Sunbringer\"}").expect("sidecar");
+
+        let outcome = install_folder(&mods_dir, &source, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.installed, vec!["Lindverne Lunabelle 1.0".to_string()]);
+        let dest = mods_dir.join("Lindverne Lunabelle 1.0");
+        assert!(dest.join("Lindverne.ini").is_file());
+        assert!(dest.join(".zzmm.json").is_file(), "sidecar must be preserved");
+        assert!(!dest.join("Thumbs.db").exists(), "OS junk skipped");
+        assert!(!dest.join("desktop.ini").exists(), "desktop.ini skipped");
+        assert!(!dest.join("__MACOSX").exists(), "__MACOSX skipped");
+        // Original folder untouched (copy-only).
+        assert!(source.join("Lindverne.ini").is_file());
+
+        // Reject installing a folder that is already inside Mods.
+        let inside_outcome = install_folder(&mods_dir, &dest, &AtomicBool::new(false), &mut |_| {});
+        assert!(inside_outcome.error.is_some());
 
         fs::remove_dir_all(&root).ok();
     }

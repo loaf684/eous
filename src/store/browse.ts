@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
+import { useModsStore } from "@/store/mods";
 import type {
   BrowseShelf,
   BrowseSort,
@@ -323,9 +324,14 @@ export const useBrowseStore = create<BrowseStore>((set, get) => {
         const synced = await api.gamebanana.syncCharacterMap(force);
         set({ characterMap: synced });
 
-        // Browse rows carry the resolved character, so a mapping that actually
-        // changed needs one reload. A failed sync keeps the rows as they are.
-        if (synced.updated) void get().refresh();
+        // Browse rows and local mod detection both read the character map, so
+        // a mapping that actually changed refreshes both.
+        if (synced.updated) {
+          void get().refresh();
+          if (useModsStore.getState().result) {
+            void useModsStore.getState().scan();
+          }
+        }
       } catch {
         // Browse still works from the last good mapping. The Settings
         // diagnostic reports a recorded sync failure; a status read failure

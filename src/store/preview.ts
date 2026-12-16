@@ -4,11 +4,35 @@ import { whenMeshoptReady } from "@/features/preview/meshopt";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import type {
+  CameraPreset,
   MeshPreview,
   PreviewToggle,
   PreviewToggleSave,
   PreviewToggleSync,
+  ShadingMode,
+  StageBackdrop,
 } from "@/types/preview";
+
+const SHADING_KEY = "zzmm.preview.shading";
+const BACKDROP_KEY = "zzmm.preview.backdrop";
+
+function readShadingMode(): ShadingMode {
+  try {
+    const v = localStorage.getItem(SHADING_KEY);
+    return v === "anime" || v === "flat" ? v : "studio";
+  } catch {
+    return "studio";
+  }
+}
+
+function readBackdrop(): StageBackdrop {
+  try {
+    const v = localStorage.getItem(BACKDROP_KEY);
+    return v === "neutral" || v === "light" ? v : "dark";
+  } catch {
+    return "dark";
+  }
+}
 
 interface PreviewStore {
   modFolder: string | null;
@@ -16,18 +40,15 @@ interface PreviewStore {
   isLoading: boolean;
   error: string | null;
 
-  /**
-   * Parts the panel has switched off. A viewing choice for the mod on screen,
-   * not a setting: the panel clears it when it closes, so the next look at a mod
-   * starts from the whole model.
-   */
   hiddenParts: string[];
   wireframe: boolean;
-  /**
-   * Inverted-hull outline. On by default so the preview reads like the game's
-   * inked characters; the preview header carries the switch.
-   */
   outline: boolean;
+  shadingMode: ShadingMode;
+  backdrop: StageBackdrop;
+  turntable: boolean;
+  showFloor: boolean;
+  yawOffset: number;
+  cameraPreset: { preset: CameraPreset; seq: number } | null;
   /**
    * Explicit `$variable` choices staged by the panel, keyed by lower-cased
    * variable name. They change the preview only: the mod's `d3dx_user.ini` is
@@ -75,6 +96,12 @@ interface PreviewStore {
   resetParts: () => void;
   setWireframe: (wireframe: boolean) => void;
   setOutline: (outline: boolean) => void;
+  setShadingMode: (mode: ShadingMode) => void;
+  setBackdrop: (backdrop: StageBackdrop) => void;
+  setTurntable: (turntable: boolean) => void;
+  setShowFloor: (showFloor: boolean) => void;
+  rotateYaw90: () => void;
+  triggerCameraPreset: (preset: CameraPreset) => void;
 }
 
 /**
@@ -206,6 +233,12 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     hiddenParts: [],
     wireframe: false,
     outline: true,
+    shadingMode: readShadingMode(),
+    backdrop: readBackdrop(),
+    turntable: false,
+    showFloor: true,
+    yawOffset: 0,
+    cameraPreset: null,
     toggleValues: {},
     savedValues: {},
     toggleSave: null,
@@ -234,7 +267,7 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // model: a part selection belongs to the look the panel was giving, not to
       // the mod.
       const ticket = ++loadRequest;
-      set({ hiddenParts: [], toggleSave: null, toggleSync: null });
+      set({ hiddenParts: [], toggleSave: null, toggleSync: null, yawOffset: 0, turntable: false });
 
       let stored: Record<string, string> = {};
       let failure: string | null = null;
@@ -352,5 +385,35 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     setWireframe: (wireframe) => set({ wireframe }),
 
     setOutline: (outline) => set({ outline }),
+
+    setShadingMode: (shadingMode) => {
+      try {
+        localStorage.setItem(SHADING_KEY, shadingMode);
+      } catch {
+        // ignore storage errors
+      }
+      set({ shadingMode });
+    },
+
+    setBackdrop: (backdrop) => {
+      try {
+        localStorage.setItem(BACKDROP_KEY, backdrop);
+      } catch {
+        // ignore storage errors
+      }
+      set({ backdrop });
+    },
+
+    setTurntable: (turntable) => set({ turntable }),
+
+    setShowFloor: (showFloor) => set({ showFloor }),
+
+    rotateYaw90: () =>
+      set((state) => ({ yawOffset: (state.yawOffset + Math.PI / 2) % (Math.PI * 2) })),
+
+    triggerCameraPreset: (preset) =>
+      set((state) => ({
+        cameraPreset: { preset, seq: (state.cameraPreset?.seq ?? 0) + 1 },
+      })),
   };
 });

@@ -142,15 +142,19 @@ fn category_character(super_category: Option<&str>, leaf: Option<&str>) -> Optio
         return Some("Bangboo Skins".to_string());
     }
 
+    let active_path = crate::api::active_game().character_path;
     let is_character_parent = root.eq_ignore_ascii_case("character skins")
-        || crate::api::active_game()
-            .character_path
+        || active_path
             .iter()
             .any(|segment| root.eq_ignore_ascii_case(segment));
 
     if is_character_parent {
         let leaf = leaf?.trim();
-        if leaf.is_empty() {
+        if leaf.is_empty()
+            || active_path
+                .iter()
+                .any(|segment| leaf.eq_ignore_ascii_case(segment))
+        {
             return None;
         }
 
@@ -480,11 +484,12 @@ async fn install_download(
             );
         };
 
-        let result = install::install_archive_single(
+        let result = install::install_archive_single_replacing(
             &mods_dir_owned,
             &archive_owned,
             &detail_for_progress.name,
             character_hint.as_deref(),
+            replace_folder.as_deref(),
             cancel.as_ref(),
             &mut emit_install,
         );

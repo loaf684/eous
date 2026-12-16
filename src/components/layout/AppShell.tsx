@@ -5,6 +5,7 @@ import type { LucideIcon } from "lucide-react";
 import {
   Compass,
   Download,
+  FolderPlus,
   Layers,
   Loader2,
   Minus,
@@ -64,24 +65,7 @@ const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: "disabled", label: "Disabled" },
 ];
 
-const ARCHIVE_EXTENSIONS = [".zip", ".7z", ".rar"];
-
-function isSupportedArchive(path: string): boolean {
-  const lower = path.toLowerCase();
-  return ARCHIVE_EXTENSIONS.some((extension) => lower.endsWith(extension));
-}
-
-/**
- * Window chrome for the frameless window: a draggable strip carrying the three
- * window controls and nothing else. The native title bar used to sit here with
- * the app icon and name, which the window title names anyway.
- *
- * The strip is the topmost layer of the app (`z-[100]`), so the controls stay
- * reachable while a drawer, the expanded preview stage or a dialog covers the
- * window. Full-window surfaces that carry content of their own leave this strip
- * clear (`top-8`, the bar's height) instead of sliding under it.
- */
-function TitleBar() {
+function TitleBar({ activeGameLabel }: { activeGameLabel?: string }) {
   const appWindow = getCurrentWindow();
 
   const control =
@@ -90,35 +74,49 @@ function TitleBar() {
   return (
     <div
       data-tauri-drag-region
-      className="relative z-[100] flex h-8 shrink-0 select-none items-center justify-end gap-0.5 border-b border-ink-800/80 bg-ink-950 px-1.5"
+      className="relative z-[100] flex h-8 shrink-0 select-none items-center justify-between border-b border-ink-800/80 bg-ink-950 px-2.5"
     >
-      <button
-        type="button"
-        aria-label="Minimize"
-        title="Minimize"
-        onClick={() => void appWindow.minimize()}
-        className={cn(control, "hover:bg-ink-800 hover:text-zinc-200")}
+      <div
+        data-tauri-drag-region
+        className="pointer-events-none flex items-center gap-2 text-[11px] font-medium tracking-tight text-zinc-500"
       >
-        <Minus className="h-3.5 w-3.5" aria-hidden />
-      </button>
-      <button
-        type="button"
-        aria-label="Maximize"
-        title="Maximize"
-        onClick={() => void appWindow.toggleMaximize()}
-        className={cn(control, "hover:bg-ink-800 hover:text-zinc-200")}
-      >
-        <Square className="h-2.5 w-2.5" aria-hidden />
-      </button>
-      <button
-        type="button"
-        aria-label="Close"
-        title="Close"
-        onClick={() => void appWindow.close()}
-        className={cn(control, "hover:bg-red-500/80 hover:text-white")}
-      >
-        <X className="h-3.5 w-3.5" aria-hidden />
-      </button>
+        <span className="font-display font-semibold text-zinc-300">Eous</span>
+        {activeGameLabel ? (
+          <>
+            <span className="text-ink-700">/</span>
+            <span className="text-zinc-500">{activeGameLabel}</span>
+          </>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-0.5">
+        <button
+          type="button"
+          aria-label="Minimize"
+          title="Minimize"
+          onClick={() => void appWindow.minimize()}
+          className={cn(control, "hover:bg-ink-800 hover:text-zinc-200")}
+        >
+          <Minus className="h-3.5 w-3.5" aria-hidden />
+        </button>
+        <button
+          type="button"
+          aria-label="Maximize"
+          title="Maximize"
+          onClick={() => void appWindow.toggleMaximize()}
+          className={cn(control, "hover:bg-ink-800 hover:text-zinc-200")}
+        >
+          <Square className="h-2.5 w-2.5" aria-hidden />
+        </button>
+        <button
+          type="button"
+          aria-label="Close"
+          title="Close"
+          onClick={() => void appWindow.close()}
+          className={cn(control, "hover:bg-red-500/80 hover:text-white")}
+        >
+          <X className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      </div>
     </div>
   );
 }
@@ -126,6 +124,8 @@ function TitleBar() {
 export function AppShell() {
   const view = useSettingsStore((state) => state.view);
   const activeGame = view?.settings.game;
+  const activeGameProfile = view?.games.find((entry) => entry.active);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const install = useInstallerStore((state) => state.install);
   const cancelInstall = useInstallerStore((state) => state.cancel);
   const isInstalling = useInstallerStore((state) => state.isInstalling);
@@ -224,8 +224,23 @@ export function AppShell() {
     return `/installed${queryString ? `?${queryString}` : ""}`;
   };
 
-  // Drag-and-drop is global: archives can be dropped on any page and are
-  // installed into the configured Mods folder.
+  // Ctrl+K focuses the library search bar from anywhere in the shell.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (location.pathname !== "/installed") {
+          navigate("/installed");
+        }
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [location.pathname, navigate]);
+
+  // Drag-and-drop is global: mod folders and archives can be dropped on any
+  // page and are installed into the active game's Mods folder.
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -249,20 +264,17 @@ export function AppShell() {
 
           if (useInstallerStore.getState().isInstalling) return;
 
-          const archives = payload.paths.filter(isSupportedArchive);
-
-          if (archives.length === 0) {
+          const dropped = payload.paths.filter((path) => path.trim().length > 0);
+          if (dropped.length === 0) {
             toast.error(
-              "Unsupported drop",
-              "Drop .zip, .7z, or .rar archives to install a mod.",
+              "Nothing to install",
+              "Drop mod folders or .zip, .7z, or .rar archives.",
             );
             return;
           }
 
-          void install(archives).then((folders) => {
+          void install(dropped).then((folders) => {
             if (folders.length > 0) {
-              // The installer leaves new folders disabled; the Installed page
-              // is where the user reviews and enables them.
               navigate("/installed");
             }
           });
@@ -284,7 +296,7 @@ export function AppShell() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden">
-      <TitleBar />
+      <TitleBar activeGameLabel={activeGameProfile?.short} />
       <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside className="flex w-[260px] shrink-0 flex-col border-r border-ink-700/70 bg-ink-950">
         <GameSwitcher />
@@ -345,6 +357,7 @@ export function AppShell() {
                     aria-hidden
                   />
                   <input
+                    ref={searchInputRef}
                     type="search"
                     value={searchInput}
                     onChange={(event) => {
@@ -352,7 +365,7 @@ export function AppShell() {
                       setSearchInput(value);
                       updateInstalledParams({ q: value || null });
                     }}
-                    placeholder="Search library…"
+                    placeholder="Search library… (Ctrl+K)"
                     aria-label="Search installed mods"
                     className="h-full w-full bg-transparent text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
                   />
@@ -438,7 +451,7 @@ export function AppShell() {
                     to={characterHref("all")}
                     className={cn(
                       "group flex h-8 items-center gap-2 rounded-lg px-2 text-[12px] transition-colors duration-150 ease-smooth",
-                      activeCharacter === null
+                      isInstalled && activeCharacter === null
                         ? "bg-ink-800 text-zinc-50"
                         : "text-zinc-400 hover:bg-ink-800/60 hover:text-zinc-200",
                     )}
@@ -447,7 +460,7 @@ export function AppShell() {
                       aria-hidden
                       className={cn(
                         "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border",
-                        activeCharacter === null
+                        isInstalled && activeCharacter === null
                           ? "border-acid-400/50 bg-acid-400/10 text-acid-300"
                           : "border-ink-700 bg-ink-900 text-zinc-500",
                       )}
@@ -508,13 +521,15 @@ export function AppShell() {
         </div>
       </aside>
 
-      <main className="relative flex-1 overflow-y-auto">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <UpdateBanner />
-        {/* Keyed by the active game: switching profiles remounts the page, so no
-            page-local state — a fixer scan, a filter draft, an open panel —
-            survives into the next game. */}
-        <Outlet key={activeGame ?? "none"} />
-      </main>
+        <main className="relative flex-1 overflow-y-auto">
+          {/* Keyed by the active game: switching profiles remounts the page, so no
+              page-local state — a fixer scan, a filter draft, an open panel —
+              survives into the next game. */}
+          <Outlet key={activeGame ?? "none"} />
+        </main>
+      </div>
       </div>
 
       <ToastViewport />
@@ -522,14 +537,17 @@ export function AppShell() {
       <CharacterFixPrompt />
 
       {dragActive ? (
-        <div className="pointer-events-none fixed inset-0 z-[55] flex items-center justify-center bg-ink-950/80 p-8 backdrop-blur-sm">
+        <div className="pointer-events-none fixed inset-0 z-[65] flex items-center justify-center bg-ink-950/80 p-8 backdrop-blur-sm">
           <div className="animate-fade-in rounded-2xl border-2 border-dashed border-acid-400/60 bg-ink-900/90 px-12 py-10 text-center shadow-pop">
-            <Download className="mx-auto h-8 w-8 text-acid-300" aria-hidden />
+            <div className="mx-auto flex items-center justify-center gap-3 text-acid-300">
+              <FolderPlus className="h-7 w-7" aria-hidden />
+              <Download className="h-7 w-7" aria-hidden />
+            </div>
             <p className="mt-4 font-display text-base font-semibold text-zinc-50">
-              Drop to install
+              Drop mod folders or archives to install
             </p>
             <p className="mt-1.5 text-[12px] text-zinc-500">
-              .zip · .7z · .rar — multiple mods supported
+              Unpacked folders or .zip · .7z · .rar — multiple mods supported
             </p>
           </div>
         </div>
@@ -540,7 +558,9 @@ export function AppShell() {
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2 text-[12px] font-medium text-zinc-100">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-acid-400" aria-hidden />
-              Installing archive
+              {installProgress?.stage === "copying"
+                ? "Installing folder"
+                : "Installing mod"}
             </span>
             <span className="font-mono text-[10px] text-zinc-500">
               {installProgress?.percent ?? 0}%
@@ -550,7 +570,7 @@ export function AppShell() {
             className="mt-1.5 truncate font-mono text-[10px] text-zinc-500"
             title={installProgress?.archive}
           >
-            {installProgress?.archive || "Preparing archive…"}
+            {installProgress?.archive || "Preparing installation…"}
           </p>
           <div className="mt-2 h-1 overflow-hidden rounded-full bg-ink-800">
             <div

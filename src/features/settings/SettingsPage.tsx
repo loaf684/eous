@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { Notice } from "@/components/ui/Notice";
 import { Panel } from "@/components/ui/Panel";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
@@ -174,7 +175,7 @@ export function SettingsPage() {
     <div className="mx-auto w-full max-w-4xl px-8 py-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="eyebrow">Sector 06 // System</p>
+          <p className="eyebrow">Configuration</p>
           <h1 className="mt-1.5 font-display text-[26px] font-semibold tracking-tight text-zinc-50">
             Settings
           </h1>
@@ -232,19 +233,15 @@ function LoadingState() {
 
 function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <Panel className="mt-8" eyebrow="Configuration error" title="Could not load settings">
-      <div className="flex items-start gap-3 border border-hot-500/30 bg-hot-500/5 p-4">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-hot-400" aria-hidden />
-        <div className="min-w-0">
-          <p className="text-xs leading-relaxed text-zinc-300">{message}</p>
-          <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
-            Check the log folder shown below (once the app reloads), then retry.
-          </p>
-          <Button size="sm" variant="outline" className="mt-3" onClick={onRetry}>
-            Retry
-          </Button>
-        </div>
-      </div>
-    </Panel>
+    <Notice
+      className="mt-8"
+      title="Could not load settings"
+      message={message}
+      action={
+        <Button size="sm" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      }
+    />
   );
 }

@@ -1,54 +1,67 @@
 import * as THREE from "three";
 
-import type { MeshPart } from "@/types/preview";
+import type { MeshPart, ShadingMode } from "@/types/preview";
 import { decodeIndices, decodeNormals, decodePositions, decodeUvs } from "./meshopt";
-import { applyRecolor } from "./recolor";
+import { applyPreviewShader } from "./recolor";
 
-/**
- * Geometry and material for one draw range.
- *
- * Every buffer arrives base64 of meshoptimizer-encoded bytes because that is
- * both the smallest and the only binary channel a JSON payload gives the
- * webview; each is decoded once per part and cached against the payload object,
- * because framing reads every position before the mesh is built and a toggle
- * rebuild hands back the same parts again.
- */
 interface Decoded {
   positions: Float32Array;
   normals: Float32Array | null;
   uvs: Float32Array | null;
+  indices: Uint16Array | Uint32Array;
 }
 
-const decoded = new WeakMap<MeshPart, Decoded>();
+/**
+ * Content-keyed decode cache (LRU-bounded) so toggle rebuilds that return fresh
+ * `MeshPart` JSON objects for unchanged parts never re-run WASM meshopt decoding.
+ */
+const MAX_DECODED_CACHE = 96;
+const decodedBySignature = new Map<string, Decoded>();
+
+function partSignature(part: MeshPart): string {
+  const posHead = part.positions.slice(0, 24);
+  const posTail = part.positions.slice(-16);
+  const idxHead = part.indices.slice(0, 24);
+  const idxTail = part.indices.slice(-16);
+  const uvHead = part.uvs.slice(0, 16);
+  return `${part.vertexCount}:${part.triangleCount}:${part.indexFormat}:${part.positions.length}:${posHead}:${posTail}:${part.indices.length}:${idxHead}:${idxTail}:${part.uvs.length}:${uvHead}`;
+}
 
 export function partPositions(part: MeshPart): Float32Array {
   return decode(part).positions;
 }
 
 function decode(part: MeshPart): Decoded {
-  const cached = decoded.get(part);
-  if (cached) return cached;
+  const sig = partSignature(part);
+  const cached = decodedBySignature.get(sig);
+  if (cached) {
+    // Refresh LRU order.
+    decodedBySignature.delete(sig);
+    decodedBySignature.set(sig, cached);
+    return cached;
+  }
 
   const positions = decodePositions(part);
   const normals = decodeNormals(part);
   const uvs = part.uvs.length > 0 ? decodeUvs(part) : null;
+  const vertexCount = Math.floor(positions.length / 3);
+  const indices = sanitize(decodeIndices(part), vertexCount);
 
   const entry: Decoded = {
     positions,
-    // Rust always sends normals, and uvs only for a part that binds a map; a
-    // buffer that does not match the vertex count is treated as absent.
     normals: normals.length === part.vertexCount * 3 ? normals : null,
     uvs: uvs && uvs.length === part.vertexCount * 2 ? uvs : null,
+    indices,
   };
-  decoded.set(part, entry);
+
+  decodedBySignature.set(sig, entry);
+  if (decodedBySignature.size > MAX_DECODED_CACHE) {
+    const oldest = decodedBySignature.keys().next().value;
+    if (oldest !== undefined) decodedBySignature.delete(oldest);
+  }
   return entry;
 }
 
-/**
- * Drop triangles whose indices point past the vertex array: the backend drops
- * them too, so this only ever catches a malformed payload - without it one bad
- * index would draw garbage or throw for the whole part.
- */
 function sanitize(
   indices: Uint16Array | Uint32Array,
   vertexCount: number,
@@ -73,7 +86,7 @@ function sanitize(
 }
 
 export function buildGeometry(part: MeshPart): THREE.BufferGeometry {
-  const { positions, normals, uvs } = decode(part);
+  const { positions, normals, uvs, indices } = decode(part);
   const geometry = new THREE.BufferGeometry();
 
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -84,10 +97,7 @@ export function buildGeometry(part: MeshPart): THREE.BufferGeometry {
   }
   if (uvs) geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
 
-  const vertexCount = Math.floor(positions.length / 3);
-  geometry.setIndex(
-    new THREE.BufferAttribute(sanitize(decodeIndices(part), vertexCount), 1),
-  );
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
 
   return geometry;
@@ -99,47 +109,45 @@ export interface MaterialOptions {
   /** Alpha cutout for hair, lace and leaves. */
   cutout: boolean;
   wireframe: boolean;
+  shadingMode: ShadingMode;
+  /** Active XXMI importer (`WWMI` uses Unreal DirectX normal-Y polarity). */
+  importer?: string;
 }
 
 /**
- * A physically based material lit by the studio environment.
- *
- * The albedo is still the mod's own texel and nothing else; what the environment
- * adds is the light every surface actually receives - a diffuse fill all round,
- * plus the broad, dim sheen of a rough surface. That sheen is what keeps dark
- * leather and stockings off the floor instead of crushing to black. Roughness is
- * high and metalness is zero, so the reflected lobe stays wide and weak: no
- * Fresnel patch on a smooth thigh, and nothing the mod did not paint can reach
- * the top of the range.
+ * Normal-map Y-channel convention per engine:
+ * - Unity games (ZZMI, GIMI, SRMI, HIMI, EFMI): OpenGL `+G = up` → since
+ *   D3D/3DMigoto DataTexture UVs have `v = 0` at top (`+v` down), Three.js's
+ *   derivative bitangent points down, so `(1, -1)` aligns the relief.
+ * - Unreal Engine (WWMI): DirectX `+G = down` → aligns directly with `(1, 1)`.
  */
+function normalScaleForImporter(importer?: string): THREE.Vector2 {
+  const isUnreal = importer?.toUpperCase() === "WWMI";
+  return new THREE.Vector2(1, isUnreal ? 1 : -1);
+}
+
 export function buildMaterial(
   part: MeshPart,
-  { map, normalMap, cutout, wireframe }: MaterialOptions,
+  { map, normalMap, cutout, wireframe, shadingMode, importer }: MaterialOptions,
 ): THREE.MeshStandardMaterial {
   const material = new THREE.MeshStandardMaterial({
-    // With a diffuse map the base colour stays white so the map's own colours
-    // are shown unmodified; a part with no colour map is drawn in clay.
     color: new THREE.Color(map ? "#ffffff" : "#c9b19a"),
-    roughness: 0.9,
-    metalness: 0,
+    // Balanced satin roughness (0.72 vs chalky 0.90) lets the 3-point softbox
+    // studio HDRI carve subtle form & fabric sheen without plastic hot spots.
+    roughness: map ? 0.72 : 0.78,
+    metalness: 0.04,
     wireframe,
     alphaTest: cutout ? 0.5 : 0,
-    // ZZZ meshes are not consistently wound, so render both faces.
     side: THREE.DoubleSide,
-    // Absent maps are left out rather than passed as undefined, which three
-    // warns about on every material it builds.
     ...(map ? { map } : {}),
     ...(normalMap
       ? {
           normalMap,
-          // ZZZ's maps are authored for DirectX, which stores the green channel
-          // the other way up: without the flip the relief lights from the wrong
-          // side and creases read as dark blotches.
-          normalScale: new THREE.Vector2(1, -1),
+          normalScale: normalScaleForImporter(importer),
         }
       : {}),
   });
 
-  applyRecolor(material, part.recolor);
+  applyPreviewShader(material, part.recolor, shadingMode);
   return material;
 }

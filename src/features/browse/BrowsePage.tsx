@@ -183,6 +183,7 @@ export function BrowsePage() {
 
   const navigate = useNavigate();
   const [searchInput, setSearchInput] = useState(filters.search);
+  const [characterInput, setCharacterInput] = useState(filters.character);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const catalogRef = useRef<HTMLDivElement | null>(null);
@@ -209,6 +210,24 @@ export function BrowsePage() {
     const handle = setTimeout(() => setSearch(searchInput), 350);
     return () => clearTimeout(handle);
   }, [searchInput, setSearch]);
+
+  useEffect(() => {
+    setCharacterInput(filters.character);
+  }, [filters.character]);
+
+  useEffect(() => {
+    const handle = setTimeout(() => setCharacter(characterInput), 300);
+    return () => clearTimeout(handle);
+  }, [characterInput, setCharacter]);
+
+  const installedIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const mod of modsResult?.mods ?? []) {
+      const gbId = mod.metadata?.gameBananaModId;
+      if (typeof gbId === "number") ids.add(gbId);
+    }
+    return ids;
+  }, [modsResult]);
 
   // Infinite scroll: the sentinel sits after the grid.
   useEffect(() => {
@@ -318,7 +337,7 @@ export function BrowsePage() {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-[26px] font-semibold tracking-tight text-zinc-50">
-            Dashboard
+            Browse
           </h1>
           <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-zinc-500">
             Discover featured, trending, and new mods.
@@ -467,14 +486,14 @@ export function BrowsePage() {
             onChange={(event) => setSearchInput(event.target.value)}
             placeholder="Search mods, authors, tags..."
             aria-label="Search GameBanana"
-            className="h-10 w-full border border-ink-600 bg-ink-900/70 pl-9 pr-9 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-acid-400/60 focus:outline-none"
+            className="h-10 w-full rounded-lg border border-ink-700 bg-ink-900/70 pl-9 pr-9 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-acid-400/60 focus:outline-none"
           />
           {searchInput ? (
             <button
               type="button"
               onClick={() => setSearchInput("")}
               aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-600 transition-colors hover:text-zinc-300"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-600 transition-colors hover:text-zinc-300"
             >
               <X className="h-3.5 w-3.5" aria-hidden />
             </button>
@@ -486,12 +505,12 @@ export function BrowsePage() {
             value={filters.sort}
             onChange={(event) => setSort(event.target.value as BrowseSort)}
             aria-label="Sort results"
-            className="h-10 w-[164px] appearance-none border border-ink-600 bg-ink-900/70 pl-3 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 focus:border-acid-400/60 focus:outline-none"
+            className="h-10 w-[164px] appearance-none rounded-lg border border-ink-700 bg-ink-900/70 pl-3 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 focus:border-acid-400/60 focus:outline-none"
           >
             {SORT_GROUPS.map((group) => (
-              <optgroup key={group.label} label={group.label}>
+              <optgroup key={group.label} label={group.label} className="bg-ink-900 text-zinc-400">
                 {group.options.map((option) => (
-                  <option key={option.value} value={option.value}>
+                  <option key={option.value} value={option.value} className="bg-ink-900 text-zinc-200">
                     {option.label}
                   </option>
                 ))}
@@ -511,11 +530,11 @@ export function BrowsePage() {
               setCategory(event.target.value ? Number(event.target.value) : null)
             }
             aria-label="Filter by category"
-            className="h-10 w-[164px] appearance-none border border-ink-600 bg-ink-900/70 pl-3 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 focus:border-acid-400/60 focus:outline-none"
+            className="h-10 w-[164px] appearance-none rounded-lg border border-ink-700 bg-ink-900/70 pl-3 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 focus:border-acid-400/60 focus:outline-none"
           >
-            <option value="">All categories</option>
+            <option value="" className="bg-ink-900 text-zinc-200">All categories</option>
             {categories.map((category) => (
-              <option key={category.id} value={category.id}>
+              <option key={category.id} value={category.id} className="bg-ink-900 text-zinc-200">
                 {category.name}
               </option>
             ))}
@@ -527,12 +546,17 @@ export function BrowsePage() {
         </div>
 
         <SuggestionInput
-          value={filters.character}
-          onChange={setCharacter}
+          value={characterInput}
+          onChange={setCharacterInput}
           suggestions={characterSuggestions}
-          placeholder="Character (e.g. Ellen)"
+          placeholder={
+            activeGame === null || activeGame === "ZZMI"
+              ? "Character (e.g. Ellen)"
+              : "Filter by character…"
+          }
           ariaLabel="Filter by character"
-          className="w-[164px]"
+          className="w-[176px]"
+          inputClassName="rounded-lg border-ink-700"
         />
 
         {activeFilters ? (
@@ -541,6 +565,7 @@ export function BrowsePage() {
             size="sm"
             onClick={() => {
               setSearchInput("");
+              setCharacterInput("");
               setSearch("");
               setCharacter("");
               setCategory(null);
@@ -606,6 +631,7 @@ export function BrowsePage() {
             <Button
               onClick={() => {
                 setSearchInput("");
+                setCharacterInput("");
                 setSearch("");
                 setCharacter("");
                 setCategory(null);
@@ -640,6 +666,7 @@ export function BrowsePage() {
               key={mod.id}
               mod={mod}
               view={view}
+              installed={installedIds.has(mod.id)}
               onOpen={() => navigate(`/browse/${mod.id}`)}
             />
           ))}

@@ -22,7 +22,7 @@ pub fn find_mod_roots(content: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     visit(content, 0, &mut roots);
     roots.sort();
-    collapse_parts(roots)
+    collapse_parts(roots, content)
 }
 
 /// Folder names that describe one part of a model rather than a mod. Archives
@@ -32,7 +32,11 @@ pub fn find_mod_roots(content: &Path) -> Vec<PathBuf> {
 /// mod, `face` is a part.
 const PART_WORDS: &[&str] = &[
     "body", "face", "hair", "head", "eyes", "mouth", "teeth", "tongue", "ears", "horns", "wings",
-    "tail",
+    "tail", "weapon", "weapons", "glow", "outfit", "clothes", "dress", "skirt", "legs", "leg",
+    "arms", "arm", "hands", "hand", "feet", "shoes", "boots", "stockings", "accessories",
+    "accessory", "bangs", "eyebrows", "eyelashes", "mask", "cape", "coat", "hat", "glasses",
+    "extra", "extras", "ui", "icon", "icons", "fx", "vfx", "effect", "effects", "outline",
+    "shader", "shaders",
 ];
 
 fn describes_a_part(name: &str) -> bool {
@@ -94,7 +98,12 @@ fn is_part_folder(dir: &Path) -> bool {
 /// into, or out of, another mod's folder.
 ///
 /// `roots` is sorted, so children of one parent are contiguous.
-fn collapse_parts(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+///
+/// Only collapses when a parent holds at least two sibling part folders, the
+/// parent stays within `content` (never escaping a dropped source folder to its
+/// parent directory), and at least one sibling explicitly names a part (so a
+/// multi-mod pack like `Ellen/Ellen.ini` + `Nicole/Nicole.ini` stays separate).
+fn collapse_parts(roots: Vec<PathBuf>, content: &Path) -> Vec<PathBuf> {
     let mut collapsed: Vec<PathBuf> = Vec::with_capacity(roots.len());
     let mut start = 0;
 
@@ -106,7 +115,16 @@ fn collapse_parts(roots: Vec<PathBuf>) -> Vec<PathBuf> {
         }
 
         let group = &roots[start..end];
-        let all_parts = parent.is_some() && group.iter().all(|root| is_part_folder(root));
+        let parent_in_bounds = parent.map_or(false, |parent| parent.starts_with(content));
+        let has_named_part = group.iter().any(|root| {
+            root.file_name()
+                .map(|name| describes_a_part(&name.to_string_lossy()))
+                .unwrap_or(false)
+        });
+        let all_parts = group.len() >= 2
+            && parent_in_bounds
+            && has_named_part
+            && group.iter().all(|root| is_part_folder(root));
 
         match parent {
             Some(parent) if all_parts => collapsed.push(parent.to_path_buf()),
@@ -168,14 +186,38 @@ pub fn has_ini_file(dir: &Path) -> bool {
             .file_type()
             .map(|file_type| file_type.is_file())
             .unwrap_or(false);
-        let is_ini = entry
+        if !is_file {
+            return false;
+        }
+
+        let name = entry.file_name().to_string_lossy().to_string();
+        if JUNK_FILES
+            .iter()
+            .any(|junk| name.eq_ignore_ascii_case(junk))
+        {
+            return false;
+        }
+
+        entry
             .path()
             .extension()
             .map(|extension| extension.to_string_lossy().eq_ignore_ascii_case("ini"))
-            .unwrap_or(false);
-
-        is_file && is_ini
+            .unwrap_or(false)
     })
+}
+
+/// True when `name` is an OS/VCS junk directory that should not be copied into
+/// an installed mod folder.
+pub fn is_junk_dir(name: &str) -> bool {
+    JUNK_DIRS.iter().any(|junk| name.eq_ignore_ascii_case(junk))
+}
+
+/// True when `name` is an OS thumbnail/metadata file that should not be copied
+/// into an installed mod folder. `.zzmm.json` is preserved.
+pub fn is_junk_file(name: &str) -> bool {
+    JUNK_FILES
+        .iter()
+        .any(|junk| name.eq_ignore_ascii_case(junk))
 }
 
 /// Remove packaging noise before installing so it does not end up inside the mod.
@@ -462,6 +504,35 @@ mod tests {
         assert!(!root.join("ModA/Sub/__MACOSX").exists());
         assert!(root.join("ModA/mod.ini").exists());
         assert!(root.join("ModA/Sub/keep.txt").exists());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn single_folder_never_escapes_and_named_pack_never_collapses_and_desktop_ini_ignored() {
+        let root = temp_dir();
+
+        // desktop.ini alone is NOT a mod INI.
+        let win_folder = root.join("WinFolder");
+        write_file(&win_folder.join("desktop.ini"), "[.ShellClassInfo]\n");
+        assert!(!has_ini_file(&win_folder));
+        assert!(find_mod_roots(&win_folder).is_empty());
+
+        // Dropping a single mod folder whose INI shares its folder name must
+        // stay at that folder and NEVER escape up to its parent.
+        let single = root.join("Ellen");
+        write_file(&single.join("Ellen.ini"), "[TextureOverride]\n");
+        assert_eq!(find_mod_roots(&single), vec![single.clone()]);
+
+        // A multi-mod character pack (`Ellen/Ellen.ini` + `Nicole/Nicole.ini`)
+        // must remain two separate mods, NOT collapse into `Pack`.
+        let pack = root.join("Pack");
+        write_file(&pack.join("Ellen/Ellen.ini"), "[TextureOverride]\n");
+        write_file(&pack.join("Nicole/Nicole.ini"), "[TextureOverride]\n");
+        assert_eq!(
+            find_mod_roots(&pack),
+            vec![pack.join("Ellen"), pack.join("Nicole")]
+        );
 
         fs::remove_dir_all(&root).ok();
     }

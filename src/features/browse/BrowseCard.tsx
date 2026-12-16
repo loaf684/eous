@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, Eye, Heart, ImageOff } from "lucide-react";
+import { Check, ChevronRight, Eye, Heart, ImageOff } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { formatCount, formatDate } from "@/lib/format";
@@ -18,10 +18,16 @@ function isFresh(dateAdded: number): boolean {
 interface BrowseCardProps {
   mod: ModSummary;
   view?: BrowseView;
+  installed?: boolean;
   onOpen: () => void;
 }
 
-export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
+export function BrowseCard({
+  mod,
+  view = "grid",
+  installed = false,
+  onOpen,
+}: BrowseCardProps) {
   const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
@@ -52,12 +58,12 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
       <button
         type="button"
         onClick={onOpen}
-        className="group flex w-full items-center gap-3 border border-ink-700/90 bg-ink-900/60 p-2.5 text-left transition-colors duration-150 ease-smooth hover:border-acid-400/50 hover:bg-ink-900"
+        className="group flex w-full items-center gap-3 rounded-xl border border-ink-700/90 bg-ink-900/60 p-2.5 text-left transition-colors duration-150 ease-smooth hover:border-acid-400/50 hover:bg-ink-900"
       >
-        <div className="relative h-[68px] w-28 shrink-0 overflow-hidden bg-ink-850">
+        <div className="relative h-[68px] w-28 shrink-0 overflow-hidden rounded-lg bg-ink-850">
           {thumbnail}
           {fresh ? (
-            <span className="absolute left-1 top-1 rounded border border-hot-500/40 bg-hot-500/20 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-hot-300">
+            <span className="absolute left-1 top-1 rounded border border-acid-400/40 bg-acid-400/20 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-acid-300">
               new
             </span>
           ) : null}
@@ -76,6 +82,12 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
             >
               {mod.name}
             </h3>
+            {installed ? (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-acid-400/40 bg-acid-400/10 px-1.5 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-acid-300">
+                <Check className="h-2.5 w-2.5" aria-hidden />
+                Installed
+              </span>
+            ) : null}
             {mod.version ? (
               <span className="shrink-0 font-mono text-[9px] text-zinc-500">
                 {mod.version}
@@ -102,7 +114,7 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
             </span>
             <span>updated {formatDate(mod.dateUpdated)}</span>
             {label ? (
-              <span className="rounded border border-hot-500/30 bg-hot-500/[0.1] px-1.5 py-0.5 font-display uppercase tracking-[0.14em] text-hot-300">
+              <span className="rounded border border-ink-600 bg-ink-800/80 px-1.5 py-0.5 font-display uppercase tracking-[0.14em] text-zinc-300">
                 {label}
               </span>
             ) : null}
@@ -124,7 +136,7 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
     <button
       type="button"
       onClick={onOpen}
-      className="group flex flex-col overflow-hidden border border-ink-700/90 bg-ink-900/70 text-left transition-[transform,border-color,box-shadow] duration-200 ease-smooth hover:-translate-y-0.5 hover:border-acid-400/50 hover:shadow-pop focus-visible:border-acid-400/50"
+      className="group flex flex-col overflow-hidden rounded-xl border border-ink-700/90 bg-ink-900/70 text-left transition-[transform,border-color,box-shadow] duration-200 ease-smooth hover:-translate-y-0.5 hover:border-acid-400/50 hover:shadow-pop focus-visible:border-acid-400/50"
     >
       <div className="relative aspect-[16/9] overflow-hidden bg-ink-850">
         {thumbnail}
@@ -134,9 +146,15 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
           className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/5 to-transparent"
         />
 
-        <div className="absolute left-2 top-2 flex items-center gap-1">
+        <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1">
+          {installed ? (
+            <span className="inline-flex items-center gap-0.5 rounded-md border border-acid-400/50 bg-ink-950/85 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-acid-300 backdrop-blur">
+              <Check className="h-2.5 w-2.5" aria-hidden />
+              Installed
+            </span>
+          ) : null}
           {fresh ? (
-            <span className="rounded-md border border-hot-500/40 bg-hot-500/20 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-hot-300 backdrop-blur">
+            <span className="rounded-md border border-acid-400/35 bg-acid-400/15 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-acid-300 backdrop-blur">
               new
             </span>
           ) : null}
@@ -185,7 +203,7 @@ export function BrowseCard({ mod, view = "grid", onOpen }: BrowseCardProps) {
 
         <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 pt-2">
           {label ? (
-            <span className="whitespace-nowrap rounded border border-hot-500/30 bg-hot-500/[0.1] px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-hot-300">
+            <span className="whitespace-nowrap rounded-md border border-ink-600 bg-ink-800/80 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-zinc-300">
               {label}
             </span>
           ) : null}
@@ -214,14 +232,14 @@ export function BrowseCardSkeleton({ className }: BrowseCardSkeletonProps) {
   return (
     <div
       className={cn(
-        "flex animate-pulse flex-col overflow-hidden border border-ink-800 bg-ink-900/50",
+        "flex animate-pulse flex-col overflow-hidden rounded-xl border border-ink-800 bg-ink-900/50",
         className,
       )}
     >
       <div className="aspect-[16/9] bg-ink-850" />
       <div className="space-y-2 p-3">
-        <div className="h-3 w-4/5 bg-ink-800" />
-        <div className="h-2.5 w-2/5 bg-ink-800" />
+        <div className="h-3 w-4/5 rounded bg-ink-800" />
+        <div className="h-2.5 w-2/5 rounded bg-ink-800" />
       </div>
     </div>
   );

@@ -406,6 +406,7 @@ export function FixerPage() {
           </p>
         </div>
         <Button
+          variant="primary"
           onClick={() => void runScan()}
           loading={scanning}
           disabled={!modsDir}
@@ -483,6 +484,7 @@ export function FixerPage() {
       {files.length > 0 ? (
         <Panel
           className="mt-6"
+          contentClassName="p-0"
           eyebrow="Scan result"
           title={`${selected.size} of ${files.length} selected`}
           action={
@@ -585,19 +587,19 @@ export function FixerPage() {
                           {file.folder}
                         </span>
                         {file.character ? (
-                          <span className="border border-ink-700 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-zinc-400">
+                          <span className="rounded border border-ink-700 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-zinc-400">
                             {file.character}
                           </span>
                         ) : null}
                         {file.ignored ? (
-                          <span className="inline-flex items-center gap-1 border border-amber-400/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-amber-300">
+                          <span className="inline-flex items-center gap-1 rounded border border-amber-400/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-amber-300">
                             <Ban className="h-3 w-3" aria-hidden />
                             ignored ·{" "}
                             {SCOPE_LABEL[file.ignoredScope ?? "file"]}
                           </span>
                         ) : null}
                         {file.needsBufferPass ? (
-                          <span className="inline-flex items-center gap-1 border border-hot-500/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-hot-400">
+                          <span className="inline-flex items-center gap-1 rounded border border-hot-500/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-hot-400">
                             <AlertTriangle className="h-3 w-3" aria-hidden />
                             buffer pass
                           </span>

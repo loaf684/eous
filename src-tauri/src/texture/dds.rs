@@ -11,6 +11,8 @@ pub enum DdsFormat {
     Bc7,
     Rgba8,
     Bgra8,
+    /// Two-channel R8G8_UNORM/SNORM (common for tangent-space normal maps).
+    Rg8,
     /// Uncompressed with explicit channel masks (e.g. BGRX).
     Masked {
         bits: u32,
@@ -30,6 +32,7 @@ impl DdsFormat {
                 16
             }
             DdsFormat::Rgba8 | DdsFormat::Bgra8 => 16,
+            DdsFormat::Rg8 => 8,
             DdsFormat::Masked { bits, .. } => (bits as usize / 8) * 4,
         }
     }
@@ -37,8 +40,18 @@ impl DdsFormat {
     pub fn is_compressed(self) -> bool {
         !matches!(
             self,
-            DdsFormat::Rgba8 | DdsFormat::Bgra8 | DdsFormat::Masked { .. }
+            DdsFormat::Rgba8 | DdsFormat::Bgra8 | DdsFormat::Rg8 | DdsFormat::Masked { .. }
         )
+    }
+
+    /// Bytes per pixel for uncompressed formats (0 for block-compressed).
+    pub fn uncompressed_pixel_bytes(self) -> usize {
+        match self {
+            DdsFormat::Rgba8 | DdsFormat::Bgra8 => 4,
+            DdsFormat::Rg8 => 2,
+            DdsFormat::Masked { bits, .. } => (bits as usize / 8).max(1),
+            _ => 0,
+        }
     }
 }
 
@@ -46,6 +59,7 @@ impl DdsFormat {
 pub struct DdsHeader {
     pub width: usize,
     pub height: usize,
+    pub mip_count: usize,
     pub format: DdsFormat,
     pub data_offset: usize,
 }
@@ -62,20 +76,22 @@ fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
 
 fn dxgi_format(value: u32) -> Option<DdsFormat> {
     match value {
-        // BC1
-        71 | 72 => Some(DdsFormat::Bc1),
+        // BC1 (_TYPELESS / _UNORM / _UNORM_SRGB)
+        70 | 71 | 72 => Some(DdsFormat::Bc1),
         // BC2
-        74 | 75 => Some(DdsFormat::Bc2),
+        73 | 74 | 75 => Some(DdsFormat::Bc2),
         // BC3
-        77 | 78 => Some(DdsFormat::Bc3),
+        76 | 77 | 78 => Some(DdsFormat::Bc3),
         // BC4
-        80 | 81 => Some(DdsFormat::Bc4),
+        79 | 80 | 81 => Some(DdsFormat::Bc4),
         // BC5
-        83 | 84 => Some(DdsFormat::Bc5),
+        82 | 83 | 84 => Some(DdsFormat::Bc5),
         // BC6H
-        95 | 96 => Some(DdsFormat::Bc6),
+        94 | 95 | 96 => Some(DdsFormat::Bc6),
         // BC7
-        98 | 99 => Some(DdsFormat::Bc7),
+        97 | 98 | 99 => Some(DdsFormat::Bc7),
+        // R8G8_TYPELESS / _UNORM / _SNORM
+        48 | 49 | 51 => Some(DdsFormat::Rg8),
         // R8G8B8A8_TYPELESS / _UNORM / _UNORM_SRGB.
         27 | 28 | 29 => Some(DdsFormat::Rgba8),
         // B8G8R8A8_UNORM / _TYPELESS / _UNORM_SRGB. All three carry real alpha;
@@ -126,11 +142,12 @@ pub fn parse(bytes: &[u8]) -> Result<DdsHeader, String> {
 
     let height = u32_at(bytes, 12).unwrap_or(0) as usize;
     let width = u32_at(bytes, 16).unwrap_or(0) as usize;
+    let mip_count = u32_at(bytes, 28).unwrap_or(1).max(1) as usize;
 
     if width == 0 || height == 0 {
         return Err("DDS texture has no pixels.".to_string());
     }
-    if width > 8192 || height > 8192 {
+    if width > 16384 || height > 16384 {
         return Err(format!("DDS texture is too large ({width}x{height})."));
     }
 
@@ -186,6 +203,7 @@ pub fn parse(bytes: &[u8]) -> Result<DdsHeader, String> {
     Ok(DdsHeader {
         width,
         height,
+        mip_count,
         format,
         data_offset,
     })

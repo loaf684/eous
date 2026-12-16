@@ -12,8 +12,12 @@ import {
   AlertTriangle,
   ArchiveRestore,
   ArrowDownToLine,
+  ArrowUpDown,
+  FileArchive,
   FolderOpen,
+  FolderPlus,
   Gamepad2,
+  HelpCircle,
   Keyboard,
   LayoutGrid,
   Loader2,
@@ -30,8 +34,10 @@ import { Notice } from "@/components/ui/Notice";
 import { Panel } from "@/components/ui/Panel";
 import { cn } from "@/lib/cn";
 import { compareModCategories } from "@/lib/modCategoryOrder";
+import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
+import { useUpdatesStore } from "@/store/updates";
 import type { InstalledMod, ModScanProgress } from "@/types/mods";
 import { HashConflicts } from "./HashConflicts";
 import { LoadoutsPanel } from "./LoadoutsPanel";
@@ -46,15 +52,34 @@ interface CharacterGroup {
 
 type ViewMode = "grid" | "list";
 type ModFilter = "all" | "enabled" | "disabled";
+type SortMode = "character" | "name" | "enabled" | "hotkeys";
 type ToolTab = "conflicts" | "updates" | "loadouts";
 
 const VIEW_KEY = "zzmm.installed.view";
 const SIZE_KEY = "zzmm.installed.cardSize";
 const GROUP_KEY = "zzmm.installed.group";
+const SORT_KEY = "zzmm.installed.sort";
 const MIN_CARD_SIZE = 200;
 const MAX_CARD_SIZE = 360;
 /** The slider moves in these steps: five card sizes, no in-between values. */
 const CARD_SIZE_TICK = 40;
+
+function readSortMode(): SortMode {
+  try {
+    const stored = localStorage.getItem(SORT_KEY);
+    if (
+      stored === "character" ||
+      stored === "name" ||
+      stored === "enabled" ||
+      stored === "hotkeys"
+    ) {
+      return stored;
+    }
+  } catch {
+    // ignore
+  }
+  return "character";
+}
 
 function readViewMode(): ViewMode {
   try {
@@ -258,8 +283,18 @@ function ScanSkeleton({ cardSize }: { cardSize: number }) {
 
 export function InstalledPage() {
   const view = useSettingsStore((state) => state.view);
+  const activeGame = view?.games.find((entry) => entry.active);
   const loadError = useSettingsStore((state) => state.loadError);
   const reloadSettings = useSettingsStore((state) => state.load);
+
+  const pickFolders = useInstallerStore((state) => state.pickFolders);
+  const pickArchives = useInstallerStore((state) => state.pickArchives);
+  const isInstalling = useInstallerStore((state) => state.isInstalling);
+
+  const updatesAvailableCount = useUpdatesStore(
+    (state) =>
+      state.result?.updates.filter((item) => item.hasUpdate).length ?? 0,
+  );
 
   const result = useModsStore((state) => state.result);
   const isScanning = useModsStore((state) => state.isScanning);
@@ -283,6 +318,8 @@ export function InstalledPage() {
   );
   const [hotkeysOnly, setHotkeysOnly] = useState(false);
   const [conflictsOnly, setConflictsOnly] = useState(false);
+  const [uncategorizedOnly, setUncategorizedOnly] = useState(false);
+  const [sortMode, setSortMode] = useState<SortMode>(readSortMode);
   const [viewMode, setViewMode] = useState<ViewMode>(readViewMode);
   const [cardSize, setCardSize] = useState<number>(readCardSize);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -358,6 +395,14 @@ export function InstalledPage() {
     }
   }, [groupByCharacter]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(SORT_KEY, sortMode);
+    } catch {
+      // ignore
+    }
+  }, [sortMode]);
+
   const filteredMods = useMemo(() => {
     const needle = query.trim().toLowerCase();
 
@@ -372,6 +417,12 @@ export function InstalledPage() {
       }
       if (hotkeysOnly && mod.hotkeyCount === 0) return false;
       if (conflictsOnly && !mod.hasConflict) return false;
+      if (
+        uncategorizedOnly &&
+        (mod.character.trim() || "Uncategorized") !== "Uncategorized"
+      ) {
+        return false;
+      }
       if (!needle) return true;
       return (
         mod.displayName.toLowerCase().includes(needle) ||
@@ -386,6 +437,7 @@ export function InstalledPage() {
     filter,
     hotkeysOnly,
     query,
+    uncategorizedOnly,
   ]);
 
   const characters = useMemo(() => {
@@ -405,6 +457,13 @@ export function InstalledPage() {
     () => allMods.filter((mod) => mod.hasConflict).length,
     [allMods],
   );
+  const uncategorizedMods = useMemo(
+    () =>
+      allMods.filter(
+        (mod) => (mod.character.trim() || "Uncategorized") === "Uncategorized",
+      ).length,
+    [allMods],
+  );
 
   // Counts in the header follow the active filters, so "enabled / disabled"
   // never contradicts the number of mods actually on screen.
@@ -415,11 +474,22 @@ export function InstalledPage() {
 
   const groups = useMemo(() => groupMods(filteredMods), [filteredMods]);
 
-  // Flat view still keeps mods of the same character next to each other, but
-  // without the per-character section headers.
   const flatMods = useMemo(
     () =>
       [...filteredMods].sort((a, b) => {
+        if (sortMode === "name") {
+          return a.displayName.localeCompare(b.displayName);
+        }
+        if (sortMode === "enabled") {
+          if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+          return a.displayName.localeCompare(b.displayName);
+        }
+        if (sortMode === "hotkeys") {
+          if (b.hotkeyCount !== a.hotkeyCount) {
+            return b.hotkeyCount - a.hotkeyCount;
+          }
+          return a.displayName.localeCompare(b.displayName);
+        }
         const aCharacter = a.character.trim() || "Uncategorized";
         const bCharacter = b.character.trim() || "Uncategorized";
         if (aCharacter !== bCharacter) {
@@ -427,7 +497,15 @@ export function InstalledPage() {
         }
         return a.displayName.localeCompare(b.displayName);
       }),
-    [filteredMods],
+    [filteredMods, sortMode],
+  );
+
+  const orderedVisibleMods = useMemo(
+    () =>
+      groupByCharacter
+        ? groups.flatMap((group) => group.mods)
+        : flatMods,
+    [groupByCharacter, groups, flatMods],
   );
 
   // A character override or rescan can remove the selected group.
@@ -441,7 +519,8 @@ export function InstalledPage() {
     filter !== "all" ||
     characterFilter !== "all" ||
     hotkeysOnly ||
-    conflictsOnly;
+    conflictsOnly ||
+    uncategorizedOnly;
 
   const clearFilters = () => {
     const next = new URLSearchParams(searchParams);
@@ -451,6 +530,7 @@ export function InstalledPage() {
     setSearchParams(next, { replace: true });
     setHotkeysOnly(false);
     setConflictsOnly(false);
+    setUncategorizedOnly(false);
   };
 
   // The base name is stable across enable/disable renames, so the panel stays
@@ -498,7 +578,7 @@ export function InstalledPage() {
                 ? hasActiveFilters
                   ? `${filteredMods.length} of ${allMods.length} mods · ${filteredEnabledCount} enabled · ${filteredMods.length - filteredEnabledCount} disabled`
                   : `${allMods.length} ${allMods.length === 1 ? "mod" : "mods"} · ${currentResult.enabledCount} enabled · ${currentResult.disabledCount} disabled`
-                : "Manage the mods ZZMI loads from your Mods folder."}
+                : `Manage the mods ${activeGame?.id ?? "XXMI"} loads from your Mods folder.`}
             </p>
           </div>
           {hasActiveFilters ? (
@@ -514,6 +594,7 @@ export function InstalledPage() {
                 characterFilter !== "all" ? characterFilter : null,
                 hotkeysOnly ? "with hotkeys" : null,
                 conflictsOnly ? "with conflicts" : null,
+                uncategorizedOnly ? "uncategorized" : null,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -521,7 +602,27 @@ export function InstalledPage() {
           ) : null}
         </div>
 
-        <div className="flex shrink-0 gap-1.5">
+        <div className="flex flex-wrap shrink-0 gap-1.5">
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void pickFolders()}
+            disabled={!folderValid || isInstalling}
+            title="Copy unpacked mod folder(s) into the active Mods directory"
+          >
+            <FolderPlus className="h-3.5 w-3.5" aria-hidden />
+            Install folder
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void pickArchives()}
+            disabled={!folderValid || isInstalling}
+            title="Extract .zip, .7z, or .rar mod archive(s) into the Mods directory"
+          >
+            <FileArchive className="h-3.5 w-3.5" aria-hidden />
+            Install archive
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -609,16 +710,30 @@ export function InstalledPage() {
                 <Keyboard className="h-3.5 w-3.5" aria-hidden />
               </FilterChip>
 
-              <FilterChip
-                active={conflictsOnly}
-                label="Conflicts"
-                count={conflictMods}
-                hint="Show only mods with hash conflicts"
-                onClick={() => setConflictsOnly((current) => !current)}
-                tone={conflictMods > 0 ? "hot" : "default"}
-              >
-                <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
-              </FilterChip>
+              {conflictMods > 0 ? (
+                <FilterChip
+                  active={conflictsOnly}
+                  label="Conflicting"
+                  count={conflictMods}
+                  hint="Filter library to mods with hash conflicts"
+                  onClick={() => setConflictsOnly((current) => !current)}
+                  tone="hot"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
+                </FilterChip>
+              ) : null}
+
+              {uncategorizedMods > 0 ? (
+                <FilterChip
+                  active={uncategorizedOnly}
+                  label="Uncategorized"
+                  count={uncategorizedMods}
+                  hint="Show mods without an identified character"
+                  onClick={() => setUncategorizedOnly((current) => !current)}
+                >
+                  <HelpCircle className="h-3.5 w-3.5" aria-hidden />
+                </FilterChip>
+              ) : null}
 
               {hasActiveFilters ? (
                 <button
@@ -645,6 +760,11 @@ export function InstalledPage() {
               >
                 <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden />
                 Updates
+                {updatesAvailableCount > 0 ? (
+                  <span className="rounded-full bg-acid-400/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-acid-300">
+                    {updatesAvailableCount}
+                  </span>
+                ) : null}
               </ToolTabButton>
               <ToolTabButton
                 active={tool === "loadouts"}
@@ -668,14 +788,33 @@ export function InstalledPage() {
                   }
                 >
                   <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
-                  Conflicts
-                  <span className="font-mono text-[10px] text-hot-400">
+                  Resolve
+                  <span className="rounded-full bg-hot-500/15 px-1.5 py-0.5 font-mono text-[10px] leading-none text-hot-400">
                     {conflictCount}
                   </span>
                 </ToolTabButton>
               ) : null}
 
               <div className="ml-auto flex items-center gap-1.5 pl-2">
+                {!groupByCharacter ? (
+                  <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2 text-[11px] text-zinc-400">
+                    <ArrowUpDown className="h-3 w-3 text-zinc-500" aria-hidden />
+                    <select
+                      aria-label="Sort mods"
+                      value={sortMode}
+                      onChange={(event) =>
+                        setSortMode(event.target.value as SortMode)
+                      }
+                      className="cursor-pointer bg-ink-900 text-[11px] text-zinc-300 focus:outline-none"
+                    >
+                      <option value="character">Character</option>
+                      <option value="name">Name A–Z</option>
+                      <option value="enabled">Enabled first</option>
+                      <option value="hotkeys">Most hotkeys</option>
+                    </select>
+                  </label>
+                ) : null}
+
                 <button
                   type="button"
                   onClick={() => setGroupByCharacter((current) => !current)}
@@ -783,7 +922,13 @@ export function InstalledPage() {
                     tool === "conflicts" ? "" : "hidden",
                   )}
                 >
-                  <HashConflicts conflicts={currentResult.conflicts} />
+                  <HashConflicts
+                    conflicts={currentResult.conflicts}
+                    mods={allMods}
+                    busyFolder={busyFolder}
+                    onInspect={(baseName) => setSelectedBaseName(baseName)}
+                    onDisable={(folderName) => void setModEnabled(folderName, false)}
+                  />
                 </div>
               ) : null}
 
@@ -792,21 +937,33 @@ export function InstalledPage() {
                   <div className="flex flex-col items-center gap-3 py-8 text-center">
                     <Gamepad2 className="h-8 w-8 text-zinc-700" aria-hidden />
                     <p className="max-w-md text-[12px] leading-relaxed text-zinc-500">
-                      This folder has no mod subfolders. Drag a .zip, .7z, or
-                      .rar archive anywhere into the window to install one, or
-                      drop a pack containing several mods at once.
+                      This folder has no mod subfolders. Drag unpacked mod
+                      folders or .zip, .7z, or .rar archives anywhere into the
+                      window, or install one below.
                     </p>
-                    <div className="flex gap-2">
-                      <Button onClick={() => void openModFolder()}>
-                        <FolderOpen className="h-3.5 w-3.5" aria-hidden />
-                        Open Mods folder
-                      </Button>
+                    <div className="flex flex-wrap justify-center gap-2">
                       <Button
                         variant="primary"
-                        onClick={() => void scan()}
-                        loading={isScanning}
+                        onClick={() => void pickFolders()}
+                        disabled={isInstalling}
                       >
-                        Rescan
+                        <FolderPlus className="h-3.5 w-3.5" aria-hidden />
+                        Install folder
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => void pickArchives()}
+                        disabled={isInstalling}
+                      >
+                        <FileArchive className="h-3.5 w-3.5" aria-hidden />
+                        Install archive
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() => void openModFolder()}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" aria-hidden />
+                        Open Mods folder
                       </Button>
                     </div>
                   </div>
@@ -903,19 +1060,40 @@ export function InstalledPage() {
         </>
       )}
 
-      {selectedMod ? (
-        <ModDetailPanel
-          mod={selectedMod}
-          busy={busyFolder === selectedMod.folderName}
-          onClose={() => setSelectedBaseName(null)}
-          onToggle={(enabled) =>
-            void setModEnabled(selectedMod.folderName, enabled)
-          }
-          onOpen={() => void openModFolder(selectedMod.folderName)}
-          onDelete={() => setPendingDelete(selectedMod)}
-          onRenamed={(baseName) => setSelectedBaseName(baseName)}
-        />
-      ) : null}
+      {selectedMod ? (() => {
+        const index = orderedVisibleMods.findIndex(
+          (entry) => entry.baseName === selectedMod.baseName,
+        );
+        const prevMod = index > 0 ? orderedVisibleMods[index - 1] : null;
+        const nextMod =
+          index >= 0 && index + 1 < orderedVisibleMods.length
+            ? orderedVisibleMods[index + 1]
+            : null;
+        return (
+          <ModDetailPanel
+            mod={selectedMod}
+            busy={busyFolder === selectedMod.folderName}
+            onClose={() => setSelectedBaseName(null)}
+            onToggle={(enabled) =>
+              void setModEnabled(selectedMod.folderName, enabled)
+            }
+            onOpen={() => void openModFolder(selectedMod.folderName)}
+            onDelete={() => setPendingDelete(selectedMod)}
+            onRenamed={(baseName) => setSelectedBaseName(baseName)}
+            onPrev={
+              prevMod ? () => setSelectedBaseName(prevMod.baseName) : undefined
+            }
+            onNext={
+              nextMod ? () => setSelectedBaseName(nextMod.baseName) : undefined
+            }
+            position={
+              index >= 0
+                ? { index: index + 1, total: orderedVisibleMods.length }
+                : undefined
+            }
+          />
+        );
+      })() : null}
 
       <ConfirmDialog
         open={pendingDelete !== null}

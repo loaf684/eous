@@ -303,11 +303,28 @@ impl CharacterMap {
     /// Returns `Err` when the payload has no usable categories (an API shape
     /// change or a temporary outage serialized as `[]`), so callers keep the
     /// previous mapping.
+    #[cfg(test)]
     pub fn build(
         category_id: u64,
         raw: &[RawSubCategory],
         children: &HashMap<u64, Vec<RawSubCategory>>,
         fetched_at: i64,
+    ) -> Result<Self, String> {
+        Self::build_for(
+            category_id,
+            raw,
+            children,
+            fetched_at,
+            characters::roster_applies(),
+        )
+    }
+
+    pub fn build_for(
+        category_id: u64,
+        raw: &[RawSubCategory],
+        children: &HashMap<u64, Vec<RawSubCategory>>,
+        fetched_at: i64,
+        use_roster: bool,
     ) -> Result<Self, String> {
         let mut entries = Vec::with_capacity(raw.len());
         let mut seen = HashSet::new();
@@ -317,12 +334,12 @@ impl CharacterMap {
             let nested = children.get(&id).map(Vec::as_slice).unwrap_or(&[]);
 
             if nested.iter().any(|child| !child.name.trim().is_empty()) {
-                push_mapping(&mut entries, &mut seen, item, true);
+                push_mapping(&mut entries, &mut seen, item, true, use_roster);
                 for child in nested {
-                    push_mapping(&mut entries, &mut seen, child, false);
+                    push_mapping(&mut entries, &mut seen, child, false, use_roster);
                 }
             } else {
-                push_mapping(&mut entries, &mut seen, item, false);
+                push_mapping(&mut entries, &mut seen, item, false, use_roster);
             }
         }
 
@@ -543,6 +560,7 @@ fn push_mapping(
     seen: &mut HashSet<String>,
     item: &RawSubCategory,
     container: bool,
+    use_roster: bool,
 ) {
     let name = item.name.trim();
     // Two GameBanana names that differ only by case or punctuation are one
@@ -551,7 +569,7 @@ fn push_mapping(
         return;
     }
 
-    let roster = characters::category_character(name);
+    let roster = characters::category_character_for_roster(name, use_roster);
 
     entries.push(CategoryMapping {
         id: category_id_from_url(item.url.as_deref()).unwrap_or(0),
@@ -1267,7 +1285,7 @@ async fn root_category(
     config_dir: &Path,
     name: &str,
 ) -> Result<u64, String> {
-    let chips = crate::api::gamebanana::categories(config_dir)
+    let chips = crate::api::gamebanana::categories_for_game(config_dir, game.game_banana_id)
         .await
         .map_err(|error| format!("Could not read the category tree: {error}"))?;
 
@@ -1327,7 +1345,8 @@ where
                 Vec::new()
             };
             let children = fetch_children(candidates).await;
-            match CharacterMap::build(category_id, &raw, &children, now_secs()) {
+            let use_roster = game.game_banana_id == crate::api::DEFAULT_GAME_ID;
+            match CharacterMap::build_for(category_id, &raw, &children, now_secs(), use_roster) {
                 Ok(mut next) => {
                     let names: Vec<String> = next
                         .entries

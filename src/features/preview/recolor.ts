@@ -1,19 +1,24 @@
 import * as THREE from "three";
 
-import type { RecolorSpec } from "@/types/preview";
+import type { RecolorSpec, ShadingMode } from "@/types/preview";
 
 /**
- * Modding Studio's recolour, transcribed from the mod's own
- * `StudioSliders/recolor.hlsl`.
+ * Unified preview shader extension for `MeshStandardMaterial`:
  *
- * A mod that runs one ships a colour map meant to be transformed before it is
- * drawn (a "Black Dress" whose atlas is red). The preview applies the same
- * transform so the part shows the colour the mod means it to, and it is
- * injected into three's standard material rather than replacing it: the model
- * keeps the shading, the tone mapping and the cutout the rest of the app
- * expects.
+ * 1. **Modding Studio recolour (`StudioSliders/recolor.hlsl`)** applied in
+ *    **sRGB space** (matching the game's D3D11 UAV pass, instead of linear space
+ *    where contrast midpoints and ramps washed out pale colours).
+ * 2. **Instant shading mode switch** (`studio` / `anime` / `flat`) driven by a
+ *    single uniform (`previewShadingMode`), so switching styles or wireframe
+ *    requires zero shader recompilation and preserves recolouring identically.
+ *    - `0` (`studio`): physically-based 3-point softbox lighting + subtle rim
+ *      separation so dark fabrics never disappear into the backdrop.
+ *    - `1` (`anime`): stylized HoYoverse/WuWa-inspired smooth cel wrap with a
+ *      warm-tinted shadow shift (keeping skin lively rather than muddy grey)
+ *      and crisp Fresnel silhouette rim light.
+ *    - `2` (`flat`): pure unlit diffuse + recolour inspection.
  */
-const RECOLOR_GLSL = /* glsl */ `
+const PREVIEW_SHADER_COMMON = /* glsl */ `
   uniform float previewUseRecolor;
   // A = mode, hue, saturation, lightness
   // B = strength, contrast, shadow R, shadow G
@@ -21,6 +26,22 @@ const RECOLOR_GLSL = /* glsl */ `
   uniform vec4 previewRecolorA;
   uniform vec4 previewRecolorB;
   uniform vec4 previewRecolorC;
+  // 0 = studio PBR, 1 = anime cel, 2 = flat unlit
+  uniform float previewShadingMode;
+
+  vec3 previewLinearToSrgb(vec3 c) {
+    vec3 clamped = max(c, vec3(0.0));
+    vec3 lo = clamped * 12.92;
+    vec3 hi = 1.055 * pow(clamped, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), clamped));
+  }
+
+  vec3 previewSrgbToLinear(vec3 c) {
+    vec3 clamped = clamp(c, 0.0, 1.0);
+    vec3 lo = clamped / 12.92;
+    vec3 hi = pow((clamped + 0.055) / 1.055, vec3(2.4));
+    return mix(lo, hi, step(vec3(0.04045), clamped));
+  }
 
   vec3 previewWheel(float h) {
     return clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
@@ -30,8 +51,8 @@ const RECOLOR_GLSL = /* glsl */ `
     return a < 0.0 ? v * (1.0 + a) : mix(v, vec3(1.0), a);
   }
 
-  vec3 previewRecolored(vec3 source) {
-    vec3 rgb = clamp(source, 0.0, 1.0);
+  vec3 previewRecoloredLinear(vec3 linearSource) {
+    vec3 rgb = clamp(previewLinearToSrgb(linearSource), 0.0, 1.0);
     vec3 offset = previewRecolorA.yzw * 2.0 - 1.0;
     float contrast = exp2((previewRecolorB.y - 0.5) * 4.0);
     vec3 result;
@@ -71,15 +92,71 @@ const RECOLOR_GLSL = /* glsl */ `
       result = previewRemap(result, offset.z);
     }
 
-    return clamp(mix(rgb, result, previewRecolorB.x), 0.0, 1.0);
+    vec3 blendedSrgb = clamp(mix(rgb, result, previewRecolorB.x), 0.0, 1.0);
+    return previewSrgbToLinear(blendedSrgb);
   }
 `;
 
-/** Add the recolour uniforms to a standard material and apply them to its map. */
-export function applyRecolor(
+const SHADING_POST_FRAGMENT = /* glsl */ `
+  #include <opaque_fragment>
+  {
+    vec3 viewDir = normalize(vViewPosition);
+    vec3 nrm = normalize(normal);
+    float ndv = clamp(dot(nrm, viewDir), 0.0, 1.0);
+
+    if (previewShadingMode > 1.5) {
+      // Flat / unlit inspection: show pure albedo (with recolour applied).
+      gl_FragColor = vec4(diffuseColor.rgb, diffuseColor.a);
+    } else if (previewShadingMode > 0.5) {
+      // Anime / cel shading: smooth 2-band terminator from a fixed camera-upper-left
+      // key direction, warm shadow bounce (avoids grey muddy skin), and crisp rim.
+      vec3 keyDir = normalize(vec3(-0.42, 0.58, 0.70));
+      float ndl = dot(nrm, keyDir);
+      float band = smoothstep(-0.14, 0.22, ndl);
+      // Warm-shifted shadow tone so anime skin and cloth keep rich saturation.
+      vec3 shadowColor = diffuseColor.rgb * vec3(0.66, 0.58, 0.62);
+      vec3 litColor = diffuseColor.rgb * 1.06;
+      vec3 cel = mix(shadowColor, litColor, band);
+      // Soft half-Lambert highlight lift on facing curves + crisp silhouette rim.
+      float rim = smoothstep(0.56, 0.90, 1.0 - ndv) * smoothstep(-0.25, 0.45, ndl + 0.35);
+      vec3 rimGlow = mix(diffuseColor.rgb, vec3(0.94, 0.97, 1.0), 0.55) * rim * 0.28;
+      // Blend 18% of PBR specular/IBL so metallic trim & normal detail still read.
+      vec3 pbrSpec = max(reflectedLight.directSpecular + reflectedLight.indirectSpecular, vec3(0.0));
+      gl_FragColor = vec4(cel + rimGlow + pbrSpec * 0.55, diffuseColor.a);
+    } else {
+      // Studio PBR: subtle cool grazing rim so dark leather/stockings separate
+      // cleanly from dark backdrops without bleaching pale surfaces.
+      float fresnel = pow(1.0 - ndv, 3.2);
+      vec3 rimLift = mix(diffuseColor.rgb, vec3(0.75, 0.84, 0.96), 0.45) * fresnel * 0.14;
+      gl_FragColor.rgb += rimLift;
+    }
+  }
+`;
+
+export interface PreviewShaderUniforms {
+  previewShadingMode: { value: number };
+}
+
+export function shadingModeIndex(mode: ShadingMode): number {
+  switch (mode) {
+    case "anime":
+      return 1;
+    case "flat":
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+/** Attach the unified preview shader (recolour + studio/anime/flat shading) to a material. */
+export function applyPreviewShader(
   material: THREE.MeshStandardMaterial,
   spec: RecolorSpec | null,
+  shadingMode: ShadingMode,
 ): void {
+  const modeUniform = { value: shadingModeIndex(shadingMode) };
+  material.userData.previewUniforms = { previewShadingMode: modeUniform } satisfies PreviewShaderUniforms;
+
   material.onBeforeCompile = (shader) => {
     shader.uniforms.previewUseRecolor = { value: spec ? 1 : 0 };
     shader.uniforms.previewRecolorA = {
@@ -106,16 +183,36 @@ export function applyRecolor(
         spec?.highlight[2] ?? 1,
       ),
     };
+    shader.uniforms.previewShadingMode = modeUniform;
 
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", `#include <common>\n${RECOLOR_GLSL}`)
+      .replace("#include <common>", `#include <common>\n${PREVIEW_SHADER_COMMON}`)
       .replace(
         "#include <map_fragment>",
-        `#include <map_fragment>\n  if (previewUseRecolor > 0.5) diffuseColor.rgb = previewRecolored(diffuseColor.rgb);`,
-      );
+        `#include <map_fragment>\n  if (previewUseRecolor > 0.5) diffuseColor.rgb = previewRecoloredLinear(diffuseColor.rgb);`,
+      )
+      .replace("#include <opaque_fragment>", SHADING_POST_FRAGMENT);
   };
 
-  // The injected source is identical for every part, so three can share one
-  // compiled program; only the uniforms differ per material.
-  material.customProgramCacheKey = () => "preview-recolor";
+  // One shared compiled program across all parts and shading modes.
+  material.customProgramCacheKey = () => "preview-material-v2";
+}
+
+/** Update the shading mode uniform in place without recompiling or rebuilding materials. */
+export function updateMaterialShadingMode(
+  material: THREE.MeshStandardMaterial,
+  mode: ShadingMode,
+): void {
+  const uniforms = material.userData.previewUniforms as PreviewShaderUniforms | undefined;
+  if (uniforms) {
+    uniforms.previewShadingMode.value = shadingModeIndex(mode);
+  }
+}
+
+/** Backward-compatible alias for callers expecting `applyRecolor`. */
+export function applyRecolor(
+  material: THREE.MeshStandardMaterial,
+  spec: RecolorSpec | null,
+): void {
+  applyPreviewShader(material, spec, "studio");
 }

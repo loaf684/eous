@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { characterIcon, characterIconFrom } from "@/lib/characterIcons";
 import { cn } from "@/lib/cn";
 import { useBrowseStore } from "@/store/browse";
+import { useSettingsStore } from "@/store/settings";
 
 interface CharacterAvatarProps {
   character: string;
@@ -30,18 +31,21 @@ export function CharacterAvatar({
 }: CharacterAvatarProps) {
   const [failed, setFailed] = useState(false);
   const storedIcons = useBrowseStore((state) => state.characterMap?.icons);
+  const activeGame = useSettingsStore((state) => state.view?.settings.game);
   const categoryIcons = icons ?? storedIcons;
+  const allowBundledZzmiIcon = !activeGame || activeGame.toUpperCase() === "ZZMI";
 
   useEffect(() => {
     setFailed(false);
-  }, [character]);
+  }, [character, activeGame]);
 
   const src = useMemo(
     () =>
       failed
         ? null
-        : characterIcon(character) ?? characterIconFrom(categoryIcons, character),
-    [character, categoryIcons, failed],
+        : (allowBundledZzmiIcon ? characterIcon(character) : null) ??
+          characterIconFrom(categoryIcons, character),
+    [character, categoryIcons, failed, allowBundledZzmiIcon],
   );
 
   return (

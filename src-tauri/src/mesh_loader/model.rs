@@ -107,6 +107,10 @@ pub struct PreviewToggleValue {
 #[serde(rename_all = "camelCase")]
 pub struct MeshPreview {
     pub mod_folder: String,
+    /// Importer id of the game profile this mod belongs to (`ZZMI`, `GIMI`,
+    /// `SRMI`, `WWMI`, `EFMI`, `HIMI`), used by the 3D viewer for engine-native
+    /// normal-map green polarity and default orientation.
+    pub importer: String,
     pub parts: Vec<MeshPart>,
     /// Every decoded texture the parts point at, keyed by [`MeshPart::texture`].
     /// One entry per file, however many parts bind it.

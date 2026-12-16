@@ -118,6 +118,16 @@ export function LoadoutsPanel({ enabled }: LoadoutsPanelProps) {
 
                 <div className="flex items-center gap-1.5">
                   <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busyName !== null || isSaving}
+                    onClick={() => void save(loadout.name)}
+                    title={`Overwrite ${loadout.name} with current enabled mods`}
+                  >
+                    <Save className="h-3.5 w-3.5" aria-hidden />
+                    Overwrite
+                  </Button>
+                  <Button
                     variant="outline"
                     size="sm"
                     loading={busy}

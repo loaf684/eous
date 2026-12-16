@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
+import { useBrowseStore } from "@/store/browse";
+import { useSettingsStore } from "@/store/settings";
 import type { CharacterCategory } from "@/types/mods";
 
 /**
@@ -9,11 +11,16 @@ import type { CharacterCategory } from "@/types/mods";
  * vocabulary: the roster, then the GameBanana names the daily sync saw, then
  * `UI`, `Bangboo Skins` and `Uncategorized`.
  *
- * The command is pure in-memory work, so it is re-read per mount instead of
- * cached: a sync that just added a character shows up on the next open.
+ * Re-reads whenever the active game switches or a fresh character-map sync
+ * arrives so pickers always reflect the current game's vocabulary.
  */
 export function useCharacterCatalog(): CharacterCategory[] {
   const [entries, setEntries] = useState<CharacterCategory[]>([]);
+  const activeGame = useSettingsStore((state) => state.view?.settings.game);
+  const mapVersion = useBrowseStore(
+    (state) =>
+      `${state.characterMap?.game ?? ""}:${state.characterMap?.fetchedAt ?? 0}:${state.characterMap?.subcategories ?? 0}`,
+  );
 
   useEffect(() => {
     let active = true;
@@ -30,7 +37,7 @@ export function useCharacterCatalog(): CharacterCategory[] {
     return () => {
       active = false;
     };
-  }, []);
+  }, [activeGame, mapVersion]);
 
   return entries;
 }

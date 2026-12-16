@@ -44,10 +44,6 @@ const EXIT_SETTLE_MS: u64 = 900;
 /// Re-applications allowed in one rewrite burst.
 pub const REAPPLY_BOUND: u32 = 3;
 
-/// The game executables 3DMigoto/ZZMI runs inside. Compared case-insensitively.
-#[cfg(windows)]
-const GAME_EXECUTABLES: &[&str] = &["ZenlessZoneZero.exe"];
-
 /// One `d3dx_user.ini` line this app is allowed to keep in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedKey {
@@ -188,18 +184,23 @@ pub fn game_running() -> bool {
     false
 }
 
-/// Compare a NUL-terminated UTF-16 process name with [`GAME_EXECUTABLES`]
-/// without allocating per process.
+/// Compare a NUL-terminated UTF-16 process name against every XXMI game
+/// executable (`games::PROFILES`) case-insensitively without allocating per
+/// process.
 #[cfg(windows)]
 fn executable_matches(units: &[u16]) -> bool {
     let len = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
-    GAME_EXECUTABLES.iter().any(|executable| {
-        executable.len() == len
-            && executable
-                .bytes()
-                .zip(units.iter())
-                .all(|(byte, &unit)| unit == u16::from(byte))
-    })
+    crate::games::all()
+        .iter()
+        .flat_map(|profile| profile.exe_names.iter())
+        .any(|executable| {
+            executable.len() == len
+                && executable.bytes().zip(units.iter()).all(|(byte, &unit)| {
+                    u8::try_from(unit)
+                        .map(|u| u.eq_ignore_ascii_case(&byte))
+                        .unwrap_or(false)
+                })
+        })
 }
 
 /// The value the loader's user ini currently holds for one full LHS.

@@ -79,7 +79,7 @@ fn is_ignored_ini_stem(stem: &str) -> bool {
 }
 
 const MAX_INI_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_INI_DEPTH: usize = 4;
+const MAX_INI_DEPTH: usize = 6;
 
 /// Resource files whose *names* can carry a character (`GracebodyA.ib`).
 const RESOURCE_EXTENSIONS: &[&str] = &["ib", "buf", "dds", "png"];
@@ -145,9 +145,15 @@ where
         return Err(AppError::ModsDirMissing(mods_dir.display().to_string()));
     }
 
-    let database = config_dir
-        .map(Database::load_active)
-        .unwrap_or_else(|| Database::bundled().clone());
+    let database = if crate::api::active_game().fixer {
+        Some(
+            config_dir
+                .map(Database::load_active)
+                .unwrap_or_else(|| Database::bundled().clone()),
+        )
+    } else {
+        None
+    };
 
     let mut folders = read_mod_folders(mods_dir)?;
     folders.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
@@ -167,7 +173,7 @@ where
         // A folder with no INI is not a mod: 3DMigoto/ZZMI loads mods from INI
         // files, so a stray directory or a leftover dump would only add a
         // phantom entry to the library (and a wrong character to a group).
-        match inspect_mod(&path, &folder_name, &base_name, enabled, &database) {
+        match inspect_mod(&path, &folder_name, &base_name, enabled, database.as_ref()) {
             Some(scanned_mod) => scanned.push(scanned_mod),
             None => log::debug!("Skipping {folder_name}: no mod INI found"),
         }
@@ -244,7 +250,7 @@ fn inspect_mod(
     folder_name: &str,
     base_name: &str,
     enabled: bool,
-    database: &Database,
+    database: Option<&Database>,
 ) -> Option<ScannedMod> {
     let metadata = metadata::read(path);
     let display_name = display_name(&metadata, base_name);
@@ -263,10 +269,9 @@ fn inspect_mod(
         return None;
     }
 
-    // The hashes inside the INIs are the mod's actual target; names are only
-    // hints. A folder called `1Mod` or `mod_0042` carries no character, and a
-    // generic INI name does not either.
-    let content_character = hash_character(&info.hashes, database);
+    // The hashes inside the INIs are the mod's actual target (ZZZ fixer DB
+    // only; other games have no hash DB yet so their scans skip this).
+    let content_character = database.and_then(|db| hash_character(&info.hashes, db));
 
     // Every source is offered, strongest first: sidecar, UI/Bangboo target,
     // hashes, the folder/INI names, resource file names, then free text.
@@ -333,20 +338,26 @@ fn display_name(metadata: &Option<metadata::ModMetadata>, base_name: &str) -> St
 /// the content names two characters (a shared or mixed mod), which is not a
 /// confident answer; names are then used instead.
 fn hash_character(hashes: &[ScannedHash], database: &Database) -> Option<String> {
+    // Prefer hashes from active INIs; only fall back to disabled backup INIs
+    // when the mod has no active hashes at all.
+    let has_active = hashes.iter().any(|h| h.active);
     let mut votes: HashMap<String, usize> = HashMap::new();
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut total_unique = 0usize;
 
     for scanned in hashes {
+        if has_active && !scanned.active {
+            continue;
+        }
         let hash = scanned.hash.as_str();
         if !seen.insert(hash) {
             continue;
         }
+        total_unique += 1;
 
         let Some(entry) = database.get(hash) else {
             continue;
         };
-        // A module the roster does not name can still be an auto-registered
-        // GameBanana category, so a hash resolves those too.
         let Some(character) = characters::fixer_module_character(&entry.character) else {
             continue;
         };
@@ -375,10 +386,17 @@ fn hash_character(hashes: &[ScannedHash], database: &Database) -> Option<String>
     }
 
     if tied {
-        None
-    } else {
-        best.map(|(character, _)| character)
+        return None;
     }
+
+    // Guard against a single stray/shared hash inside a large mod for a newer
+    // character not yet in the fixer database (e.g. Lindverne Sunbringer)
+    // hijacking an explicit folder/INI name.
+    let (character, count) = best?;
+    if total_unique >= 8 && count == 1 {
+        return None;
+    }
+    Some(character)
 }
 
 /// The confident character of a mod folder that is already on disk, or `None`
@@ -532,6 +550,20 @@ fn collect_ini(path: &Path, root: &Path, info: &mut IniInfo) {
     // on a sub-folder. Without these the roster matcher only ever saw the
     // folder itself and fell back to "Uncategorized".
     info.name_hints.extend(ini_name_hints(path, root));
+    // Promote explicit INI `namespace = ...` (e.g. `namespace = lindverne_lunabelle`)
+    // as a structured name hint alongside the INI filename.
+    for line in text.lines().take(24) {
+        let trimmed = line.split(';').next().unwrap_or("").trim();
+        if let Some((lhs, rhs)) = trimmed.split_once('=') {
+            if lhs.trim().eq_ignore_ascii_case("namespace") {
+                let ns = rhs.trim();
+                if !ns.is_empty() {
+                    info.name_hints.push(ns.to_string());
+                }
+                break;
+            }
+        }
+    }
 
     parse_ini_hashes(&text, &relative, hotkeys_active, &mut info.hashes);
 
@@ -613,24 +645,23 @@ fn is_readme_file(path: &Path) -> bool {
     has_extension(path, README_EXTENSIONS)
 }
 
-/// Character hints one INI contributes: its own name, and — for a nested INI —
-/// the folder holding it.
+/// Character hints one INI contributes: its own stem, plus every intermediate
+/// folder between the mod root and the INI (so `Pack/Ellen/Body/mod.ini` still
+/// sees `Ellen`).
 fn ini_name_hints(path: &Path, root: &Path) -> Vec<String> {
     let mut hints = Vec::new();
 
     if let Some(stem) = path.file_stem() {
         let stem = stem.to_string_lossy();
-        // `desktop.ini`, `d3dx_user.ini` and friends are configuration, not a
-        // character: they must never vote on which group the mod lands in.
         if !stem.trim().is_empty() && !is_ignored_ini_stem(&stem) {
             hints.push(stem.to_string());
         }
     }
 
-    if let Some(parent) = path.parent() {
-        if parent != root {
-            if let Some(folder) = parent.file_name() {
-                let folder = folder.to_string_lossy();
+    if let Ok(relative) = path.strip_prefix(root) {
+        if let Some(parent) = relative.parent() {
+            for component in parent.components() {
+                let folder = component.as_os_str().to_string_lossy();
                 if !folder.trim().is_empty() && !is_noise_name(&folder) {
                     hints.push(folder.to_string());
                 }

@@ -509,13 +509,27 @@ pub fn summarize(record: &RawRecord) -> ModSummary {
     let category = record.root_category.as_ref().and_then(RawCategory::label);
     let sub_category = record.sub_category.as_ref().and_then(RawCategory::label);
 
-    // Only Character Skins leaves are characters. A UI or Bangboo leaf is its
-    // own target, not a roster name, so it must not be reported as one.
+    // Only character-category leaves are characters. A UI, Bangboo or other
+    // non-character root is its own target, not a character name.
+    let active_path = crate::api::active_game().character_path;
     let is_character = category
         .as_deref()
-        .map(|name| name.eq_ignore_ascii_case("Character Skins"))
+        .map(|name| {
+            name.eq_ignore_ascii_case("Character Skins")
+                || active_path
+                    .iter()
+                    .any(|segment| name.eq_ignore_ascii_case(segment))
+        })
         .unwrap_or(false);
-    let resolved = if is_character {
+    let leaf_is_container = sub_category
+        .as_deref()
+        .map(|leaf| {
+            active_path
+                .iter()
+                .any(|segment| leaf.eq_ignore_ascii_case(segment))
+        })
+        .unwrap_or(false);
+    let resolved = if is_character && !leaf_is_container {
         crate::mods::character_map::resolve_subcategory(sub_category.as_deref().unwrap_or_default())
     } else {
         crate::mods::character_map::ResolvedCharacter {

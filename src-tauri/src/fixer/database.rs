@@ -15,7 +15,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
 use serde::Serialize;
 
@@ -106,10 +107,42 @@ impl Database {
 
     /// Load the installed database, falling back to the bundled asset.
     ///
-    /// The installed file is re-validated on every load: activation is not a
-    /// licence for later corruption to become trusted input.
+    /// Caches the validated installed database in memory keyed by `(path, len,
+    /// modified)` so scanning/toggling/renaming doesn't re-parse the ~3.8 MiB
+    /// JSON on every call, while any edit or replacement on disk re-validates
+    /// immediately.
     pub fn load_active(config_dir: &Path) -> Database {
+        static INSTALLED_CACHE: LazyLock<
+            Mutex<Option<(PathBuf, u64, Option<SystemTime>, Database)>>,
+        > = LazyLock::new(|| Mutex::new(None));
+
         let path = path_in(config_dir);
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self::bundled_only();
+            }
+            Err(error) => {
+                log::warn!(
+                    "Could not read the installed fixer database {}: {error}; using the bundled one",
+                    path.display()
+                );
+                return Self::bundled_only();
+            }
+        };
+        let len = meta.len();
+        let modified = meta.modified().ok();
+
+        if let Some((cached_path, cached_len, cached_mod, db)) = INSTALLED_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            if *cached_path == path && *cached_len == len && *cached_mod == modified {
+                return db.clone();
+            }
+        }
+
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -124,10 +157,7 @@ impl Database {
             }
         };
 
-        match schema::validate_document(&bytes) {
-            // A newer app build ships a newer bundled asset. Keeping an older
-            // installed feed would silently mask it, so compare versions the
-            // same way the updater does.
+        let resolved = match schema::validate_document(&bytes) {
             Ok(file) if !version_at_least_bundled(file.database_version) => {
                 let bundled = Database::bundled().version();
                 log::info!(
@@ -147,7 +177,14 @@ impl Database {
                 );
                 Self::bundled_only()
             }
-        }
+        };
+
+        *INSTALLED_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((path, len, modified, resolved.clone()));
+
+        resolved
     }
 
     fn bundled_only() -> Database {

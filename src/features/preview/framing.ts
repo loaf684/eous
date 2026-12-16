@@ -1,25 +1,16 @@
 import * as THREE from "three";
 
-import type { MeshPart } from "@/types/preview";
+import type { CameraPreset, MeshPart } from "@/types/preview";
 
-/** A stage at least this tall is the expanded preview. */
-const EXPANDED_MIN_STAGE_HEIGHT = 600;
-/** The smallest the character may get on screen, in CSS pixels… */
-const MIN_ZOOM_MODEL_PX = 320;
-/** …or as a share of the stage, whichever is larger. */
-const MIN_ZOOM_STAGE_SHARE = 0.4;
+/** Canonical normalized world height of every framed model, resting on y = 0. */
+export const CANONICAL_HEIGHT = 2.0;
 
 /** Vertical field of view of the preview camera, in degrees. */
-export const CAMERA_FOV = 38;
+export const CAMERA_FOV = 36;
 
-/**
- * Depth range, as multiples of the model's bounding radius. The orbit never
- * comes closer than 1.1R, so this clips nothing while keeping enough precision
- * that two surfaces a hair apart do not fight for the same depth.
- */
-export const NEAR_DEPTH_RATIO = 0.1;
-export const FAR_DEPTH_RATIO = 16;
-export const MIN_ORBIT_RATIO = 1.1;
+/** Camera distance bounds in canonical normalized units (model height = 2.0). */
+export const MIN_ORBIT_DISTANCE = 0.32;
+export const MAX_ORBIT_DISTANCE = 8.5;
 
 /** Part with no colour map: a neutral clay, not a grey that reads as "failed". */
 export const CLAY_COLOR = "#c9b19a";
@@ -39,6 +30,8 @@ export function framingParts(parts: MeshPart[]): MeshPart[] {
 }
 
 export interface Bounds {
+  min: THREE.Vector3;
+  max: THREE.Vector3;
   center: THREE.Vector3;
   radius: number;
   /** Extent of the combined mesh on each local axis. */
@@ -47,8 +40,16 @@ export interface Bounds {
 
 /** Bounding box and sphere of a set of parts, ignoring non-finite vertices. */
 export function boundsOf(parts: MeshPart[], positionsOf: (part: MeshPart) => Float32Array): Bounds {
-  const min = new THREE.Vector3(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
-  const max = new THREE.Vector3(Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY);
+  const min = new THREE.Vector3(
+    Number.POSITIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+  );
+  const max = new THREE.Vector3(
+    Number.NEGATIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+  );
 
   for (const part of parts) {
     const positions = positionsOf(part);
@@ -56,8 +57,6 @@ export function boundsOf(parts: MeshPart[], positionsOf: (part: MeshPart) => Flo
       const x = positions[index];
       const y = positions[index + 1];
       const z = positions[index + 2];
-      // A corrupt buffer can carry NaN or infinities; one such vertex would
-      // otherwise blow up the bounds and leave the viewport empty.
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
       if (min.x > x) min.x = x;
       if (min.y > y) min.y = y;
@@ -69,12 +68,18 @@ export function boundsOf(parts: MeshPart[], positionsOf: (part: MeshPart) => Flo
   }
 
   if (!Number.isFinite(min.x) || !Number.isFinite(max.x)) {
-    return { center: new THREE.Vector3(), radius: 1, size: new THREE.Vector3(1, 1, 1) };
+    return {
+      min: new THREE.Vector3(-0.5, 0, -0.5),
+      max: new THREE.Vector3(0.5, 1, 0.5),
+      center: new THREE.Vector3(0, 0.5, 0),
+      radius: 1,
+      size: new THREE.Vector3(1, 1, 1),
+    };
   }
 
   const size = max.clone().sub(min);
   const center = min.clone().add(max).multiplyScalar(0.5);
-  return { center, radius: Math.max(size.length() * 0.5, 0.001), size };
+  return { min, max, center, radius: Math.max(size.length() * 0.5, 0.001), size };
 }
 
 /** Which local axis is the character's height. */
@@ -83,20 +88,48 @@ export type UpAxis = "y" | "z";
 export interface Framing {
   bounds: Bounds;
   upAxis: UpAxis;
+  /** Uniform scale bringing the model's height (or max span) to `CANONICAL_HEIGHT`. */
+  unitScale: number;
+  /** Normalized world-space bounding radius after scaling to canonical height. */
+  worldRadius: number;
+  /** Normalized world-space height (typically `CANONICAL_HEIGHT` = 2.0). */
+  worldHeight: number;
 }
 
 /**
- * Frame the model from the parts that carry it. YZZ/ZZZ buffers are Z-up, but
- * imported Genshin-style mods keep Y-up; pick the axis that is clearly the
- * height, with a margin so a coat or outstretched arm cannot flip a normal
- * Z-up model.
+ * Frame the model uniformly across all XXMI games:
+ * - Unity (ZZZ) and Unreal (WWMI) dump Z-up; Genshin/HSR/HI3/Endfield dump Y-up.
+ * - Bounding-box proportions still override when a third-party export uses the
+ *   opposite up-axis.
+ * - Normalizes every game's coordinate units (Unity meters ~1.6, Unreal cm ~170,
+ *   quantized SNORM16 [-1, 1]) to a canonical 2.0-unit height resting on y = 0.
  */
-export function frameModel(parts: MeshPart[], positionsOf: (part: MeshPart) => Float32Array): Framing {
+export function frameModel(
+  parts: MeshPart[],
+  positionsOf: (part: MeshPart) => Float32Array,
+  importer?: string,
+): Framing {
   const bounds = boundsOf(framingParts(parts), positionsOf);
-  return { bounds, upAxis: bounds.size.y > bounds.size.z * 1.3 ? "y" : "z" };
+  const imp = importer?.toUpperCase();
+  const prefersYUp = imp === "GIMI" || imp === "SRMI" || imp === "HIMI" || imp === "EFMI";
+
+  const upAxis: UpAxis = prefersYUp
+    ? bounds.size.z > bounds.size.y * 1.3
+      ? "z"
+      : "y"
+    : bounds.size.y > bounds.size.z * 1.3
+      ? "y"
+      : "z";
+
+  const rawHeight = upAxis === "y" ? bounds.size.y : bounds.size.z;
+  const dominant = Math.max(rawHeight, bounds.size.x * 0.75, 0.001);
+  const unitScale = CANONICAL_HEIGHT / dominant;
+  const worldRadius = Math.max(bounds.radius * unitScale, 0.25);
+  const worldHeight = Math.max(rawHeight * unitScale, 0.2);
+
+  return { bounds, upAxis, unitScale, worldRadius, worldHeight };
 }
 
-/** Where the group sits in world space once the handedness flip is applied. */
 export interface Orientation {
   rotation: [number, number, number];
   scale: [number, number, number];
@@ -104,37 +137,80 @@ export interface Orientation {
 }
 
 /**
- * ZZZ authors in Unity's left-handed space while three.js is right-handed:
- * drawing the data as-is mirrors the character. Flipping X on the group is the
- * handedness conversion - three.js flips the winding for a negative-determinant
- * object, so the ink and culling stay right - and the translation cancels the
- * mirrored centre.
+ * Compute world transform placing the character upright, un-mirrored (Unity/UE
+ * left-handed → Three.js right-handed via negative X scale), scaled to
+ * canonical height, centered on X/Z = 0, with feet resting on Y = 0.
  */
-export function orientationFor(upAxis: UpAxis, center: THREE.Vector3): Orientation {
-  return upAxis === "y"
-    ? { rotation: [0, 0, 0], scale: [-1, 1, 1], position: [center.x, -center.y, -center.z] }
-    : { rotation: [-Math.PI / 2, 0, 0], scale: [-1, 1, 1], position: [center.x, -center.z, center.y] };
+export function orientationFor(framing: Framing): Orientation {
+  const { bounds, upAxis, unitScale } = framing;
+  const s = unitScale;
+  const { center, min } = bounds;
+
+  if (upAxis === "y") {
+    // World = (-s*x + tx, s*y + ty, s*z + tz); min.y -> 0, center.x/z -> 0
+    return {
+      rotation: [0, 0, 0],
+      scale: [-s, s, s],
+      position: [center.x * s, -min.y * s, -center.z * s],
+    };
+  }
+
+  // Rotation (-PI/2 around X) maps local (x, y, z) -> (x, z, -y);
+  // scale (-s, s, s) maps local -> (-s*x, s*z, -s*y);
+  // min.z -> 0, center.x/y -> 0.
+  return {
+    rotation: [-Math.PI / 2, 0, 0],
+    scale: [-s, s, s],
+    position: [center.x * s, -min.z * s, center.y * s],
+  };
 }
 
-/** Distance at which the camera frames the character on the whole stage. */
-export function framedDistance(radius: number): number {
-  return radius * Math.hypot(1, 0.12);
+export interface CameraPose {
+  position: [number, number, number];
+  target: [number, number, number];
 }
 
-/**
- * Far limit of the orbit dolly: the distance at which the character would shrink
- * to the smallest readable height, never inside the framing distance.
- */
-export function zoomOutLimit(radius: number, modelHeight: number, stageHeight: number): number {
-  const framed = framedDistance(radius);
-  if (stageHeight <= 0 || modelHeight <= 0) return radius * 12;
+/** Default framing distance in canonical units so the full model fills ~76% of the stage. */
+export function framedDistance(framing: Framing): number {
+  const halfFovRad = THREE.MathUtils.degToRad(CAMERA_FOV * 0.5);
+  const byHeight = (framing.worldHeight * 0.5) / Math.tan(halfFovRad) * 1.32;
+  return Math.max(byHeight, framing.worldRadius * 2.35, 1.8);
+}
 
-  const smallest =
-    stageHeight >= EXPANDED_MIN_STAGE_HEIGHT
-      ? Math.max(MIN_ZOOM_MODEL_PX, stageHeight * MIN_ZOOM_STAGE_SHARE)
-      : stageHeight * MIN_ZOOM_STAGE_SHARE;
-  const distance =
-    (modelHeight * stageHeight) / (2 * Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)) * smallest);
+/** Canonical camera poses for quick-view preset buttons. */
+export function cameraPoseFor(preset: CameraPreset, framing: Framing): CameraPose {
+  const d = framedDistance(framing);
+  const midY = framing.worldHeight * 0.52;
 
-  return Math.max(framed, distance);
+  switch (preset) {
+    case "back":
+      return {
+        position: [0, midY + framing.worldHeight * 0.05, -d],
+        target: [0, midY, 0],
+      };
+    case "left":
+      return {
+        position: [-d, midY + framing.worldHeight * 0.04, 0],
+        target: [0, midY, 0],
+      };
+    case "right":
+      return {
+        position: [d, midY + framing.worldHeight * 0.04, 0],
+        target: [0, midY, 0],
+      };
+    case "face": {
+      const headY = framing.worldHeight * 0.83;
+      const closeDist = Math.max(framing.worldHeight * 0.58, 0.9);
+      return {
+        position: [0, headY + 0.03, closeDist],
+        target: [0, headY, 0],
+      };
+    }
+    case "front":
+    default:
+      return {
+        position: [0, midY + framing.worldHeight * 0.05, d],
+        target: [0, midY, 0],
+      };
+  }
 }

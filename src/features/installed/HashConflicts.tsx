@@ -1,18 +1,32 @@
+import { Eye, PowerOff } from "lucide-react";
+
+import { Button } from "@/components/ui/Button";
 import { Panel } from "@/components/ui/Panel";
-import type { HashConflict } from "@/types/mods";
+import type { HashConflict, InstalledMod } from "@/types/mods";
 
 interface HashConflictsProps {
   conflicts: HashConflict[];
+  mods?: InstalledMod[];
+  busyFolder?: string | null;
+  onInspect?: (baseName: string) => void;
+  onDisable?: (folderName: string) => void;
 }
 
-export function HashConflicts({ conflicts }: HashConflictsProps) {
+export function HashConflicts({
+  conflicts,
+  mods = [],
+  busyFolder = null,
+  onInspect,
+  onDisable,
+}: HashConflictsProps) {
   const count = conflicts.length;
+  const modByFolder = new Map(mods.map((mod) => [mod.folderName, mod]));
 
   return (
     <Panel
       eyebrow="Load-order risk"
       title={`${count} hash conflict${count === 1 ? "" : "s"}`}
-      description="Enabled mods below override the same texture hash. 3DMigoto only uses one of them, so textures may be missing or mixed until you disable one."
+      description="Enabled mods below override the same texture or mesh hash. 3DMigoto only applies one of them, so disable the ones you do not want active."
     >
       <div className="max-h-[420px] space-y-1.5 overflow-y-auto pr-1">
         {conflicts.map((conflict) => {
@@ -34,21 +48,53 @@ export function HashConflicts({ conflicts }: HashConflictsProps) {
                 </span>
               </summary>
 
-              <ul className="space-y-1 border-t border-hot-500/15 px-3 py-2">
-                {conflict.mods.map((part) => (
-                  <li
-                    key={`${part.folderName}-${part.file}-${part.section}-${part.line}`}
-                    className="text-[11px] leading-relaxed text-zinc-400"
-                  >
-                    <span className="font-display tracking-wide text-zinc-200">
-                      {part.displayName}
-                    </span>
-                    <span className="text-zinc-600"> — </span>
-                    <span className="font-mono text-[10px] text-zinc-500">
-                      {part.file} · {part.section}:{part.line}
-                    </span>
-                  </li>
-                ))}
+              <ul className="space-y-1.5 border-t border-hot-500/15 px-3 py-2">
+                {conflict.mods.map((part) => {
+                  const mod = modByFolder.get(part.folderName);
+                  const busy = busyFolder === part.folderName;
+                  return (
+                    <li
+                      key={`${part.folderName}-${part.file}-${part.section}-${part.line}`}
+                      className="flex flex-wrap items-center justify-between gap-2 text-[11px] leading-relaxed text-zinc-400"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="font-display tracking-wide text-zinc-200">
+                          {part.displayName}
+                        </span>
+                        <span className="text-zinc-600"> — </span>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          {part.file} · {part.section}:{part.line}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {mod && onInspect ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() => onInspect(mod.baseName)}
+                          >
+                            <Eye className="h-3 w-3" aria-hidden />
+                            Inspect
+                          </Button>
+                        ) : null}
+                        {mod?.enabled && onDisable ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[10px]"
+                            loading={busy}
+                            disabled={busyFolder !== null}
+                            onClick={() => onDisable(part.folderName)}
+                          >
+                            <PowerOff className="h-3 w-3" aria-hidden />
+                            Disable
+                          </Button>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </details>
           );

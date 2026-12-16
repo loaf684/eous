@@ -1,5 +1,6 @@
 export type InstallStage =
   | "extracting"
+  | "copying"
   | "detecting"
   | "installing"
   | "done"

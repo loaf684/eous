@@ -57,6 +57,21 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
     if (installed) await check();
   };
 
+  const updateAll = async () => {
+    for (const item of updates) {
+      if (item.latestFileId === null) continue;
+      await install({
+        modId: item.modId,
+        name: item.name,
+        fileId: item.latestFileId,
+        replaceFolder: item.folderName,
+      });
+    }
+    await check();
+  };
+
+  const anyBusy = Object.keys(jobs).length > 0;
+
   return (
     <Panel
       eyebrow="GameBanana link"
@@ -73,15 +88,28 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
           : "Comparing installed file IDs with GameBanana."
       }
       action={
-        <Button
-          size="sm"
-          variant="outline"
-          loading={isChecking}
-          onClick={() => void check()}
-        >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-          Check again
-        </Button>
+        <div className="flex items-center gap-1.5">
+          {updates.length > 1 ? (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={isChecking || anyBusy}
+              onClick={() => void updateAll()}
+            >
+              <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden />
+              Update all
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            loading={isChecking}
+            onClick={() => void check()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+            Check again
+          </Button>
+        </div>
       }
     >
       {error ? (
@@ -113,49 +141,67 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
             return (
               <li
                 key={item.folderName}
-                className="flex flex-wrap items-center justify-between gap-3 border border-ink-700/80 bg-ink-850/60 px-3 py-2"
+                className="rounded-lg border border-ink-700/80 bg-ink-850/60 px-3 py-2.5"
               >
-                <div className="min-w-0">
-                  <p className="truncate font-display text-xs font-semibold text-zinc-100">
-                    {item.name}
-                  </p>
-                  <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
-                    {item.folderName}
-                  </p>
-                  <p className="mt-0.5 font-mono text-[10px] text-zinc-600">
-                    <span className="text-zinc-400">
-                      {item.installedVersion ?? "installed"}
-                    </span>
-                    {" → "}
-                    <span className="text-acid-300">
-                      {item.latestVersion ?? "latest file"}
-                    </span>
-                  </p>
-                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-xs font-semibold text-zinc-100">
+                      {item.name}
+                    </p>
+                    <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-500">
+                      {item.folderName}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[10px] text-zinc-600">
+                      <span className="text-zinc-400">
+                        {item.installedVersion ?? "installed"}
+                      </span>
+                      {" → "}
+                      <span className="text-acid-300">
+                        {item.latestVersion ?? "latest file"}
+                      </span>
+                    </p>
+                  </div>
 
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={busyHere}
-                    disabled={busyHere || item.latestFileId === null}
-                    onClick={() => void updateOne(item)}
-                  >
-                    <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden />
-                    Update
-                  </Button>
-                  {busyHere ? (
+                  <div className="flex items-center gap-2">
                     <Button
                       size="sm"
-                      variant="ghost"
-                      onClick={() => void cancel(item.modId)}
-                      disabled={job?.cancelling ?? false}
+                      variant="primary"
+                      loading={busyHere}
+                      disabled={busyHere || item.latestFileId === null}
+                      onClick={() => void updateOne(item)}
                     >
-                      <X className="h-3.5 w-3.5" aria-hidden />
-{job?.cancelling ? "Cancelling..." : "Cancel"}
+                      <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden />
+                      Update
                     </Button>
-                  ) : null}
+                    {busyHere ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void cancel(item.modId)}
+                        disabled={job?.cancelling ?? false}
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden />
+                        {job?.cancelling ? "Cancelling..." : "Cancel"}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
+                {job?.progress ? (
+                  <div className="mt-2">
+                    <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                      <span className="truncate">{job.progress.message || "Updating…"}</span>
+                      <span className="font-mono">{job.progress.percent}%</span>
+                    </div>
+                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-ink-800">
+                      <div
+                        className="h-full rounded-full bg-acid-400 transition-[width] duration-150"
+                        style={{
+                          width: `${Math.min(100, Math.max(4, job.progress.percent))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : null}
               </li>
             );
           })}

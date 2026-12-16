@@ -19,7 +19,7 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("Anby Demara", &["anby demara", "anby"]),
     ("Anton Ivanov", &["anton ivanov", "anton"]),
     ("Aria", &["aria"]),
-    ("Asaba Harumasa", &["asaba harumasa", "harumasa"]),
+    ("Asaba Harumasa", &["asaba harumasa", "harumasa asaba", "harumasa"]),
     ("Astra Yao", &["astra yao", "astra"]),
     ("Banyue", &["banyue"]),
     ("Belle", &["belle"]),
@@ -42,16 +42,16 @@ const ROSTER: &[(&str, &[&str])] = &[
     ("Ellen Joe", &["ellen joe", "ellen"]),
     ("Evelyn Chevalier", &["evelyn chevalier", "evelyn"]),
     ("Grace Howard", &["grace howard", "grace"]),
-    ("Hoshimi Miyabi", &["hoshimi miyabi", "miyabi"]),
+    ("Hoshimi Miyabi", &["hoshimi miyabi", "miyabi hoshimi", "miyabi"]),
     ("Hugo Vlad", &["hugo vlad", "hugo"]),
     ("Jane Doe", &["jane doe", "jane"]),
-    ("Ju Fufu", &["ju fufu", "jufufu"]),
+    ("Ju Fufu", &["ju fufu", "jufufu", "fufu"]),
     ("Koleda Belobog", &["koleda belobog", "koleda"]),
-    ("Komano Manato", &["komano manato", "komano", "manato"]),
+    ("Komano Manato", &["komano manato", "manato komano", "komano", "manato"]),
     ("Lighter", &["lighter"]),
     (
         "Lindverne Sunbringer",
-        &["lindverne sunbringer", "lindverne"],
+        &["lindverne sunbringer", "lindverne", "lindbern"],
     ),
     ("Lucia Elowen", &["lucia elowen", "lucia"]),
     (
@@ -59,15 +59,25 @@ const ROSTER: &[(&str, &[&str])] = &[
         &["luciana de montefio", "luciana", "lucy"],
     ),
     ("Nangong Yu", &["nangong yu", "nangong"]),
-    ("Nekomiya Mana", &["nekomiya mana", "nekomiya", "nekomata"]),
+    (
+        "Nekomiya Mana",
+        &["nekomiya mana", "mana nekomiya", "nekomiya", "nekomata"],
+    ),
     ("Nicole Demara", &["nicole demara", "nicole"]),
     ("Norma Hollowell", &["norma hollowell", "norma"]),
     (
         "Orphie Magnusson",
-        &["orphie magnusson", "orphie magus", "orphie"],
+        &[
+            "orphie magnusson",
+            "orphie magus",
+            "orphie and magus",
+            "orphie",
+            "orpheus",
+            "magus",
+        ],
     ),
-    ("Pan Yinhu", &["pan yinhu", "panyinhu"]),
-    ("Phoenix Reffaella", &["phoenix reffaella", "phoenix"]),
+    ("Pan Yinhu", &["pan yinhu", "panyinhu", "yinhu"]),
+    ("Phoenix Reffaella", &["phoenix reffaella", "phoenix", "pheonix"]),
     ("Piper Wheel", &["piper wheel", "piper"]),
     ("Promeia", &["promeia"]),
     ("Pulchra Fellini", &["pulchra fellini", "pulchra"]),
@@ -83,16 +93,25 @@ const ROSTER: &[(&str, &[&str])] = &[
         "Soldier 0 Anby",
         &[
             "soldier 0 anby",
+            "silver soldier anby",
+            "silver anby",
             "soldier 0",
             "s0 anby",
+            "s anby",
+            "sanby",
             "anby s0",
             "anbys0",
+            "anby 0",
+            "anby0",
             "soldier0anby",
         ],
     ),
-    ("Soldier 11", &["soldier 11", "s11"]),
+    ("Soldier 11", &["soldier 11", "soldier11", "s11"]),
     ("Soukaku", &["soukaku"]),
-    ("Starlight Billy", &["starlight billy", "starlightbilly"]),
+    (
+        "Starlight Billy",
+        &["starlight billy", "starlightbilly", "s billy", "sbilly"],
+    ),
     ("Sunna", &["sunna"]),
     ("Trigger", &["trigger"]),
     ("Velina Airgid", &["velina airgid", "velina"]),
@@ -103,10 +122,10 @@ const ROSTER: &[(&str, &[&str])] = &[
         "Yanagi Tsukishiro",
         &["yanagi tsukishiro", "tsukishiro yanagi", "yanagi"],
     ),
-    ("Ye Shunguang", &["ye shunguang", "yeshunguang"]),
+    ("Ye Shunguang", &["ye shunguang", "yeshunguang", "shunguang"]),
     ("Yidhari Murphy", &["yidhari murphy", "yidhari"]),
     ("Yixuan", &["yixuan", "yi xuan"]),
-    ("Yuzuha Ukinami", &["yuzuha ukinami", "yuzuha"]),
+    ("Yuzuha Ukinami", &["yuzuha ukinami", "ukinami yuzuha", "yuzuha"]),
     ("Zhao", &["zhao"]),
     ("Zhu Yuan", &["zhu yuan", "zhuyuan"]),
 ];
@@ -165,12 +184,16 @@ const GENERIC_TAGS: &[&str] = &[
 /// is still anchored at the alias prefix; a token that merely *contains* a
 /// generic word (`database`) names nobody.
 const TOKEN_SUFFIXES: &[&str] = &[
-    "mods", "mod", "merged", "merge", "skins", "skin", "outfits", "outfit", "custom", "zzz",
-    "xxmi", "3dmigoto",
-    "bodies", "body", "hairs", "hair", "faces", "face", "heads", "head", "eyes", "eye", "suits",
-    "suit", "clothes", "cloth", "textures", "texture", "tex", "normals", "normal", "materials",
-    "material", "maps", "map", "diffuse", "lightmap", "light", "shadow", "mask", "coat", "wing",
-    "knife", "glow", "base",
+    "mods", "mod", "merged", "merge", "skins", "skin", "outfits", "outfit", "custom", "recolor",
+    "recolour", "fixed", "fix", "edit", "zzz", "xxmi", "zzmi", "gimi", "srmi", "wwmi", "efmi",
+    "himi", "3dmigoto", "bodies", "body", "hairs", "hair", "faces", "face", "heads", "head",
+    "eyes", "eye", "suits", "suit", "clothes", "cloth", "dress", "skirt", "legs", "leg", "arms",
+    "arm", "hands", "hand", "feet", "foot", "tail", "horns", "horn", "ears", "ear", "wings",
+    "wing", "coat", "knife", "stockings", "stocking", "bikini", "bunny", "maid", "swimsuit",
+    "summer", "casual", "nsfw", "sfw", "textures", "texture", "tex", "normalmap", "normals",
+    "normal", "materialmap", "materials", "material", "metalmap", "lightmap", "light", "maps",
+    "map", "diffuse", "shadow", "mask", "glow", "base", "position", "texcoord", "blend", "mesh",
+    "ib", "vb",
 ];
 
 /// GameBanana's own root-category names for the two non-character targets.
@@ -391,15 +414,27 @@ pub fn guess_with_signals(
     }
 
     // Roster matching runs before any tag prefix so `[NSFW] Ellen Joe` or
-    // `[4K] Zhu Yuan` resolve to the character, not the bracketed tag.
+    // `[4K] Zhu Yuan` resolve to the character, not the bracketed tag. Also
+    // check auto-registered categories for games without a bundled roster so
+    // `Furina Custom Animation` stays with `Furina` rather than jumping to UI.
     let roster = best_roster_match(signals.base_name, signals.display_name, signals.name_hints);
+    let has_named_character = roster.is_some()
+        || (!roster_applies()
+            && matches!(
+                best_candidate(
+                    std::iter::once(signals.base_name)
+                        .chain(std::iter::once(signals.display_name))
+                        .chain(signals.name_hints.iter().map(String::as_str)),
+                ),
+                Candidate::Name(_)
+            ));
 
     // 3. UI and Bangboo mods are not character skins. Only the folder and
     // display name are safe hints: character skins routinely ship a `ui.ini`,
     // so INI names would misclassify them. A UI pack may also contain a
     // character's hashes, so this stays ahead of the content match.
     if let Some(category) =
-        category_target(signals.base_name, signals.display_name, roster.is_some())
+        category_target(signals.base_name, signals.display_name, has_named_character)
     {
         return CharacterGuess::new(category, CharacterSource::Category);
     }
@@ -467,7 +502,17 @@ pub fn fixer_module_character(module: &str) -> Option<String> {
 /// alias-aware, and the longest alias wins (`Soldier 0 Anby` beats `Anby
 /// Demara`). `None` when the category names no roster character yet.
 pub fn category_character(name: &str) -> Option<&'static str> {
-    roster_match(name).map(|(character, _)| character)
+    category_character_for_roster(name, roster_applies())
+}
+
+/// Like [`category_character`], with an explicit flag for whether the bundled
+/// Zenless roster applies (used by background sync tasks that bind their game
+/// profile once instead of re-reading the global active game).
+pub fn category_character_for_roster(name: &str, use_roster: bool) -> Option<&'static str> {
+    if !use_roster {
+        return None;
+    }
+    roster_match_unchecked(name).map(|(character, _)| character)
 }
 
 /// The GameBanana subcategories that matched no roster entry on the last sync.
@@ -541,26 +586,38 @@ fn canonical_label(value: &str) -> Option<&'static str> {
 }
 
 /// Recognize the two non-character targets GameBanana exposes as root
-/// categories. A UI token wins even beside a character name (`UI Reskin
-/// Phoenix` is a UI mod, not a Phoenix skin). A Bangboo token beside a confident
-/// roster name is ambiguous — a skin can simply feature a Bangboo — so the
-/// character is kept there.
+/// categories. Strict UI tokens (`ui`, `hud`, `interface`) win even beside a
+/// character name (`UI Reskin Phoenix` is a UI mod, not a Phoenix skin).
+/// Animation-only tags (`anim`, `animation`) and Bangboo tokens beside a
+/// confident character name are ambiguous — a skin can ship custom animations
+/// or feature a Bangboo — so the character is kept there.
 fn category_target(
     base_name: &str,
     display_name: &str,
     has_character: bool,
 ) -> Option<&'static str> {
+    let mut anim = false;
     let mut bangboo = false;
 
     for name in [base_name, display_name] {
-        if let Some(target) = single_target(name) {
-            if target == UI_CATEGORY {
+        for token in tokenize(name) {
+            if is_strict_ui_token(&token) {
                 return Some(UI_CATEGORY);
             }
-            bangboo = true;
+            if is_anim_token(&token) {
+                anim = true;
+            }
+            if roster_applies()
+                && (token == "bangboos" || token_matches_alias(&token, "bangboo"))
+            {
+                bangboo = true;
+            }
         }
     }
 
+    if anim && !has_character {
+        return Some(UI_CATEGORY);
+    }
     if bangboo && !has_character {
         return Some(BANGBOO_CATEGORY);
     }
@@ -575,10 +632,10 @@ fn single_target(value: &str) -> Option<&'static str> {
     let mut bangboo = false;
 
     for token in tokenize(value) {
-        if is_ui_token(&token) {
+        if is_strict_ui_token(&token) || is_anim_token(&token) {
             return Some(UI_CATEGORY);
         }
-        if token == "bangboos" || token_matches_alias(&token, "bangboo") {
+        if roster_applies() && (token == "bangboos" || token_matches_alias(&token, "bangboo")) {
             bangboo = true;
         }
     }
@@ -590,14 +647,19 @@ fn single_target(value: &str) -> Option<&'static str> {
     }
 }
 
-/// A token that marks a mod as interface work rather than a character skin.
-/// `anim` covers the `[Anim.]` / `animations` folder tags creators use for
-/// animation and UI-drawer mods.
-fn is_ui_token(token: &str) -> bool {
+/// A token that unconditionally marks a mod as interface work rather than a
+/// character skin.
+fn is_strict_ui_token(token: &str) -> bool {
     token_matches_alias(token, "ui")
         || token_matches_alias(token, "hud")
         || token == "interface"
-        || token_matches_alias(token, "anim")
+}
+
+/// Animation tags (`[Anim.]` / `animations`). They land in `UI` when no
+/// character is named, without hijacking a character mod that mentions custom
+/// animations.
+fn is_anim_token(token: &str) -> bool {
+    token_matches_alias(token, "anim")
         || token_matches_alias(token, "animation")
         || token_matches_alias(token, "animations")
 }
@@ -760,7 +822,10 @@ fn roster_match(name: &str) -> Option<(&'static str, usize)> {
     if !roster_applies() {
         return None;
     }
+    roster_match_unchecked(name)
+}
 
+fn roster_match_unchecked(name: &str) -> Option<(&'static str, usize)> {
     let tokens = tokenize(name);
     if tokens.is_empty() {
         return None;
@@ -839,23 +904,6 @@ fn auto_token_index() -> Vec<(String, Vec<String>, usize)> {
         .collect()
 }
 
-/// True when `alias_tokens` occurs in `tokens` as consecutive whole tokens.
-/// Auto-registered GameBanana categories match exactly like this: no
-/// camel-case glue, no generic suffix, no version tail, so a GameBanana name can
-/// only match a label that spells it out.
-fn token_window_matches(tokens: &[String], alias_tokens: &[String]) -> bool {
-    if alias_tokens.is_empty() || alias_tokens.len() > tokens.len() {
-        return false;
-    }
-
-    tokens.windows(alias_tokens.len()).any(|window| {
-        window
-            .iter()
-            .zip(alias_tokens)
-            .all(|(token, alias_token)| token == alias_token)
-    })
-}
-
 /// The single strongest candidate across the prepared labels, drawn from the
 /// roster aliases plus `auto` (empty for the roster-only pass). The longest
 /// match wins; two different names of the same length are ambiguous, never a
@@ -863,6 +911,14 @@ fn token_window_matches(tokens: &[String], alias_tokens: &[String]) -> bool {
 fn best_from(
     labels: &[PreparedLabel],
     auto: &[(String, Vec<String>, usize)],
+) -> Option<Candidate> {
+    best_from_for(labels, auto, roster_applies())
+}
+
+fn best_from_for(
+    labels: &[PreparedLabel],
+    auto: &[(String, Vec<String>, usize)],
+    use_roster: bool,
 ) -> Option<Candidate> {
     let mut best: Option<(String, usize)> = None;
     let mut tied = false;
@@ -892,9 +948,12 @@ fn best_from(
     };
 
     for label in labels {
-        for alias in ALIASES.iter() {
-            if label.first[alias.first as usize] && alias_matches(&label.tokens, &alias.tokens) {
-                record(alias.display, alias.length);
+        if use_roster {
+            for alias in ALIASES.iter() {
+                if label.first[alias.first as usize] && alias_matches(&label.tokens, &alias.tokens)
+                {
+                    record(alias.display, alias.length);
+                }
             }
         }
 
@@ -903,7 +962,7 @@ fn best_from(
                 .first()
                 .and_then(|token| token.bytes().next())
                 .map_or(false, |first| label.first[first as usize])
-                && token_window_matches(&label.tokens, alias_tokens)
+                && alias_matches(&label.tokens, alias_tokens)
             {
                 record(display, *length);
             }
@@ -962,14 +1021,20 @@ fn corroborated<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<String>
         }
     }
 
-    let mut accepted = votes
+    let mut ranked: Vec<(String, usize)> = votes
         .into_iter()
         .filter(|(_, count)| *count >= 2)
-        .map(|(name, _)| name);
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
 
-    let first = accepted.next()?;
-    if accepted.next().is_some() {
-        return None;
+    let (first, top_count) = ranked.first()?.clone();
+    if let Some((_, runner_up)) = ranked.get(1) {
+        // Accept an overwhelming majority (e.g. 24 resources naming the mod's
+        // target vs. 2 shared eyelashes from another character), while still
+        // treating genuinely mixed packs as ambiguous.
+        if top_count < runner_up.saturating_mul(3) {
+            return None;
+        }
     }
 
     Some(first)
@@ -979,13 +1044,31 @@ fn corroborated<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<String>
 /// resemblance (`Ben`, `Aga`, `Seed`).
 const NEAR_MISS_MIN_CHARS: usize = 5;
 
+/// Ordinary English words that happen to be one edit away from a roster alias
+/// (`belly` ↔ `belle`, `paper` ↔ `piper`, `astral` ↔ `astra`, `price` ↔
+/// `pryce`, `wheels` ↔ `wheel`, etc.). They are real words in mod titles, not
+/// misspelled character names, so they must not block content fallback.
+const COMMON_NON_TYPOS: &[&str] = &[
+    "alive", "alike", "slice", "astral", "belly", "bells", "bills", "silly", "grade", "grave",
+    "grape", "graces", "trace", "brace", "lights", "fighter", "tighter", "brighter", "lucid",
+    "lunar", "norms", "paper", "pipes", "price", "pride", "prime", "prize", "sunny", "sauna",
+    "triggers", "wheels", "white", "while", "write", "whole", "wicked", "lower",
+];
+
 /// True when a strong label carries a token that differs from a roster alias by
 /// a single typo. Such a mod is probably for that character, but filling it in
 /// would be a guess: the safe answer is to ask (`Uncategorized`).
 fn has_near_miss(labels: &[&str]) -> bool {
+    if !roster_applies() {
+        return false;
+    }
+
     for label in labels {
         for token in tokenize(label) {
-            if token.chars().count() < NEAR_MISS_MIN_CHARS || is_generic(&token) {
+            if token.chars().count() < NEAR_MISS_MIN_CHARS
+                || is_generic(&token)
+                || COMMON_NON_TYPOS.contains(&token.as_str())
+            {
                 continue;
             }
 
@@ -1078,7 +1161,11 @@ fn token_matches_alias(token: &str, alias: &str) -> bool {
         return false;
     };
 
-    // Peel generic suffixes so `nicolemod`, `roxymod` and `zhuyuanmod` match.
+    // Peel generic suffixes so `nicolemod`, `roxymod`, `zhuyuanmod` and
+    // `gracebodyadiffuse` match. A single part letter (`a`..`d`) is only peeled
+    // after at least one suffix was already stripped so names like `ellena`
+    // never match `ellen`.
+    let mut peeled_any = false;
     loop {
         if rest.is_empty() {
             return true;
@@ -1088,8 +1175,18 @@ fn token_matches_alias(token: &str, alias: &str) -> bool {
         for suffix in TOKEN_SUFFIXES {
             if let Some(next) = rest.strip_prefix(suffix) {
                 rest = next;
+                peeled_any = true;
                 stripped = true;
                 break;
+            }
+        }
+
+        if !stripped && peeled_any {
+            if let Some(first_byte) = rest.as_bytes().first().copied() {
+                if matches!(first_byte, b'a'..=b'd') {
+                    rest = &rest[1..];
+                    stripped = true;
+                }
             }
         }
 
@@ -1732,5 +1829,48 @@ mod tests {
         };
 
         assert_eq!(guess_with_signals(None, &signals).name, UNCATEGORIZED);
+    }
+
+    #[test]
+    fn multi_game_isolation_and_new_aliases() {
+        let _guard = registry_test_lock();
+
+        // New ZZZ aliases resolve cleanly while on ZZMI.
+        assert_eq!(guess(None, "Lindbern - VK Sweater"), "Lindverne Sunbringer");
+        assert_eq!(guess(None, "PheonixMod"), "Phoenix Reffaella");
+        assert_eq!(guess(None, "Sanby Casual Outfit"), "Soldier 0 Anby");
+        assert_eq!(guess(None, "Silver Anby Swimsuit"), "Soldier 0 Anby");
+        assert_eq!(guess(None, "Ellen Custom Animation"), "Ellen Joe");
+
+        // Common English words 1 edit away from a roster name do not block
+        // content fallback.
+        let resources = vec![
+            "GracebodyADiffuse".to_string(),
+            "GracehairBDiffuse".to_string(),
+        ];
+        assert_eq!(
+            guess_with_signals(None, &content_signals("Belly Dance Outfit", &resources, &[])).name,
+            "Grace Howard"
+        );
+
+        // Non-ZZZ profile isolation (`use_roster = false`): ZZZ aliases never
+        // match, while glued auto-registered GameBanana categories do.
+        assert_eq!(category_character_for_roster("Ellen Joe", false), None);
+        set_auto_categories(vec!["Furina".to_string(), "Raiden Shogun".to_string()]);
+        let auto = auto_token_index();
+        assert!(matches!(
+            best_from_for(&[prepare("Trigger Effect").unwrap()], &auto, false),
+            None
+        ));
+        assert!(matches!(
+            best_from_for(&[prepare("furinamod").unwrap()], &auto, false),
+            Some(Candidate::Name(ref name)) if name == "Furina"
+        ));
+        assert!(matches!(
+            best_from_for(&[prepare("RaidenShogunBodyADiffuse").unwrap()], &auto, false),
+            Some(Candidate::Name(ref name)) if name == "Raiden Shogun"
+        ));
+
+        set_auto_categories(Vec::<String>::new());
     }
 }

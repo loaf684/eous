@@ -17,6 +17,7 @@ interface CharacterFixDialogProps {
   busy: boolean;
   onAssign: (character: string) => void;
   onSkip: () => void;
+  onSkipAll?: () => void;
 }
 
 /**
@@ -30,6 +31,7 @@ export function CharacterFixDialog({
   busy,
   onAssign,
   onSkip,
+  onSkipAll,
 }: CharacterFixDialogProps) {
   const [draft, setDraft] = useState("");
   const titleId = useId();
@@ -105,6 +107,16 @@ export function CharacterFixDialog({
             {fix.folderName}
           </span>
           <div className="flex shrink-0 gap-2">
+            {position && position.total > 1 && onSkipAll ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onSkipAll}
+                disabled={busy}
+              >
+                Skip all
+              </Button>
+            ) : null}
             <Button variant="ghost" size="sm" onClick={onSkip} disabled={busy}>
               Skip
             </Button>
@@ -150,6 +162,7 @@ function useCharacterSuggestions(): string[] {
 export function CharacterFixPrompt() {
   const queue = useCharacterFixStore((state) => state.queue);
   const resolve = useCharacterFixStore((state) => state.resolve);
+  const clear = useCharacterFixStore((state) => state.clear);
   const setCharacter = useModsStore((state) => state.setCharacter);
   const suggestions = useCharacterSuggestions();
   const [busy, setBusy] = useState(false);
@@ -170,6 +183,7 @@ export function CharacterFixPrompt() {
         if (saved) resolve(fix.folderName);
       }}
       onSkip={() => resolve(fix.folderName)}
+      onSkipAll={clear}
     />
   );
 }

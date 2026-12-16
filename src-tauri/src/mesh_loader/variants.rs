@@ -69,10 +69,18 @@ impl ToggleState {
 pub struct DrawRange {
     pub count: u32,
     pub start: u32,
+    /// Optional 3rd argument of `drawindexed = count, start, base_vertex`
+    /// (`BaseVertexLocation` in D3D11). Critical for WWMI, EFMI, SRMI and
+    /// merged multi-component VBs that index local 0-based slices with a vertex
+    /// base offset.
+    pub base_vertex: i32,
     /// Resolved colour map resource bound at this draw, if any. `None` means the
     /// draw inherited no diffuse (the game's original texture, or a runtime
     /// capture that has no file on disk).
     pub texture: Option<String>,
+    /// Resolved normal map resource bound at this draw (e.g. `Resource\*\NormalMap`
+    /// or GIMI/SRMI ORFix `ps-t0 = Resource*NormalMap`), if any.
+    pub normal: Option<String>,
     /// Modding Studio recolour pass the draw runs over that colour map, as the
     /// 32-hex id of its `CommandListMSColor_<id>`. The mod applies the transform
     /// to the texture before the game shades it, so a part that carries one is
@@ -112,6 +120,8 @@ pub struct Harvest {
     /// Index-buffer resource → the diffuse texture resolved while that IB was
     /// bound. Split IBs (`Body1A`/`Body1B`) can use different colour maps.
     pub index_texture: HashMap<String, String>,
+    /// Index-buffer resource → the normal map resolved while that IB was bound.
+    pub index_normal: HashMap<String, String>,
     /// Index-buffer resource → the section that supplied `index_texture`.
     /// A section that also draws another mesh can otherwise leak its diffuse
     /// onto the sibling IB (shader dumps draw several components per section).
@@ -139,10 +149,12 @@ pub struct Harvest {
     /// Index resources that appear on an `ib =` binding line at all. An index
     /// buffer that is only declared is never submitted.
     pub bound_indices: HashSet<String>,
-    /// Buffer a mod's own compute shader fills (`[ResourceXxxPosed]`, no file)
-    /// → the file-backed resources the shader reads it from. The draw binds the
-    /// filled buffer, but only the source can be decoded, so both name the same
-    /// geometry (`Sunbringer Lindverne Bunny`'s body).
+    /// Index resources bound inside an active branch.
+    pub active_indices: HashSet<String>,
+    /// Buffer a mod's own compute shader fills (`[ResourceXxxPosed]` or
+    /// `[PoolZZMS_Out_*]`, no file) → the file-backed resources the shader reads
+    /// it from. The draw binds the filled buffer, but only the source can be
+    /// decoded, so both name the same geometry.
     pub compute_sources: BTreeMap<String, Vec<String>>,
     /// Section → the colour a branch the preview cannot evaluate would bind
     /// (`if !$\SlotFix\is_outline_shader && vs != 8940.22`). A dump colours the
@@ -154,6 +166,8 @@ pub struct Harvest {
     /// the index buffer in another), so this is what [`Harvest::share_hash_colours`]
     /// hands to the sections that draw without one.
     pub section_diffuse: HashMap<String, Vec<String>>,
+    /// Section → the normal maps its own lines bound.
+    pub section_normal: HashMap<String, Vec<String>>,
     /// Section → the index buffers it bound.
     pub section_indices: HashMap<String, Vec<String>>,
     /// Position resource → `(slot, resource)` of the vertex buffers a draw
@@ -234,6 +248,12 @@ impl Harvest {
 
     pub fn texture_for_index(&self, index_resource: &str) -> Option<&str> {
         self.index_texture
+            .get(&index_resource.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn normal_for_index(&self, index_resource: &str) -> Option<&str> {
+        self.index_normal
             .get(&index_resource.to_ascii_lowercase())
             .map(String::as_str)
     }
@@ -342,6 +362,7 @@ impl Harvest {
 
     /// Merge another INI's harvest: mods may spread their sections over
     /// several files.
+    #[cfg(test)]
     pub fn absorb(&mut self, other: Harvest) {
         self.active.extend(other.active);
         self.inactive.extend(other.inactive);
@@ -350,6 +371,7 @@ impl Harvest {
         self.links.extend(other.links);
         self.index_position.extend(other.index_position);
         self.index_texture.extend(other.index_texture);
+        self.index_normal.extend(other.index_normal);
         self.index_texture_section
             .extend(other.index_texture_section);
         self.index_first.extend(other.index_first);
@@ -357,6 +379,7 @@ impl Harvest {
         self.bound_positions.extend(other.bound_positions);
         self.active_positions.extend(other.active_positions);
         self.bound_indices.extend(other.bound_indices);
+        self.active_indices.extend(other.active_indices);
         for (name, sources) in other.compute_sources {
             self.compute_sources
                 .entry(name)
@@ -368,6 +391,9 @@ impl Harvest {
         }
         for (section, list) in other.section_diffuse {
             self.section_diffuse.entry(section).or_default().extend(list);
+        }
+        for (section, list) in other.section_normal {
+            self.section_normal.entry(section).or_default().extend(list);
         }
         for (section, list) in other.section_indices {
             self.section_indices.entry(section).or_default().extend(list);
@@ -392,10 +418,11 @@ impl Harvest {
         for (resource, ranges) in other.draws {
             let entry = self.draws.entry(resource.clone()).or_default();
             for range in ranges {
-                let Some(existing) = entry
-                    .iter_mut()
-                    .find(|existing| existing.count == range.count && existing.start == range.start)
-                else {
+                let Some(existing) = entry.iter_mut().find(|existing| {
+                    existing.count == range.count
+                        && existing.start == range.start
+                        && existing.base_vertex == range.base_vertex
+                }) else {
                     entry.push(range);
                     continue;
                 };
@@ -406,7 +433,11 @@ impl Harvest {
                 // must not win: `TextureOverride…` binds the outfit atlas and
                 // the same ranges in `CommandList…` carry nothing.
                 if existing.texture.is_none() && range.texture.is_some() {
-                    *existing = range;
+                    existing.texture = range.texture;
+                    existing.recolor = range.recolor;
+                }
+                if existing.normal.is_none() && range.normal.is_some() {
+                    existing.normal = range.normal;
                 }
             }
         }
@@ -541,21 +572,50 @@ pub fn namespace_of(lines: &[IniLine]) -> Option<String> {
     None
 }
 
+/// Extract a `$variable` declared in `[Constants]`, supporting both initialized
+/// (`global persist $var = 0`) and bare (`global persist $var`) declarations.
+fn parse_constant_declaration(line: &str) -> Option<(String, Option<String>)> {
+    let text = strip_comment(line);
+    if text.is_empty() {
+        return None;
+    }
+    if let Some((lhs, value)) = split_assignment(text) {
+        if !lhs.contains('$') {
+            return None;
+        }
+        let name = normalize_var_name(lhs);
+        if name.is_empty() {
+            return None;
+        }
+        let val = value.trim().trim_matches('"').to_string();
+        return Some((name, (!val.is_empty()).then_some(val)));
+    }
+    if !text.contains('$') {
+        return None;
+    }
+    let name = normalize_var_name(text);
+    let clean: String = name
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some((clean, None))
+    }
+}
+
 /// True when this INI declares `$name` in a `[Constants]` block, i.e. it is the
 /// file whose namespace the loader persists the variable under.
 pub fn declares_constant(lines: &[IniLine], name: &str) -> bool {
-    let wanted = name.trim_start_matches('$').to_ascii_lowercase();
+    let wanted = normalize_var_name(name);
     for section in parser::sections(lines) {
         if !section.name.eq_ignore_ascii_case("constants") {
             continue;
         }
         for index in section.header + 1..section.end {
-            let text = strip_comment(&lines[index].text);
-            let Some((lhs, _)) = split_assignment(&text) else {
-                continue;
-            };
-            if let Some(variable) = lhs.rsplit('$').next() {
-                if lhs.contains('$') && variable.trim().to_ascii_lowercase() == wanted {
+            if let Some((variable, _)) = parse_constant_declaration(&lines[index].text) {
+                if variable == wanted {
                     return true;
                 }
             }
@@ -574,20 +634,7 @@ pub fn declared_constants(lines: &[IniLine]) -> BTreeSet<String> {
             continue;
         }
         for index in section.header + 1..section.end {
-            let text = strip_comment(&lines[index].text);
-            let Some((lhs, _)) = split_assignment(&text) else {
-                continue;
-            };
-            if !lhs.contains('$') {
-                continue;
-            }
-            let name = lhs
-                .rsplit('$')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if !name.is_empty() {
+            if let Some((name, _)) = parse_constant_declaration(&lines[index].text) {
                 names.insert(name);
             }
         }
@@ -670,6 +717,8 @@ pub fn write_user_value(content: &str, key: &str, value: &str) -> Option<String>
 }
 
 /// `[Constants]` declarations: variables and their in-game default values.
+/// Bare `global persist $var` declarations default to `"0"` just as 3DMigoto
+/// initializes them.
 pub fn collect_defaults(lines: &[IniLine], state: &mut ToggleState) {
     for section in parser::sections(lines) {
         if !section.name.eq_ignore_ascii_case("constants") {
@@ -677,29 +726,51 @@ pub fn collect_defaults(lines: &[IniLine], state: &mut ToggleState) {
         }
 
         for index in section.header + 1..section.end {
-            let Some((lhs, value)) = split_assignment(&lines[index].text) else {
+            let Some((name, value)) = parse_constant_declaration(&lines[index].text) else {
                 continue;
             };
-            if !lhs.contains('$') {
-                continue;
-            }
-
-            let name = lhs
-                .rsplit('$')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if name.is_empty() {
-                continue;
-            }
 
             if state.value(&name).is_none() {
-                let value = value.trim().trim_matches('"').to_string();
-                state.insert(name, value);
+                state.insert(name, value.unwrap_or_else(|| "0".to_string()));
             }
         }
     }
+}
+
+/// Discover `$active*` presence flags that `[TextureOverride*]` sections set to
+/// `1` while the character is on screen (`$active0 = 1`, `$active1 = 1`,
+/// `$is_active = 1`) and `[Present]` clears with `post $active0 = 0`. Seeding
+/// them to `"1"` lets `[Present]` and `[TextureOverride*]` branches guarded by
+/// `$active0 == 1` evaluate accurately in the preview.
+pub fn collect_active_flags(lines: &[IniLine]) -> BTreeSet<String> {
+    let mut flags = BTreeSet::new();
+    for section in parser::sections(lines) {
+        let lower = section.name.to_ascii_lowercase();
+        if !lower.starts_with("textureoverride") && !lower.starts_with("shaderoverride") {
+            continue;
+        }
+        for index in section.header + 1..section.end {
+            let text = strip_comment(&lines[index].text);
+            let Some((lhs, rhs)) = split_assignment(text) else {
+                continue;
+            };
+            let lhs = lhs.trim();
+            if !lhs.starts_with('$') {
+                continue;
+            }
+            let name = normalize_var_name(lhs);
+            let val = rhs.trim();
+            if (val == "1" || val == "1.0")
+                && (name == "active"
+                    || name.starts_with("active")
+                    || name.ends_with("active")
+                    || name.contains("_active"))
+            {
+                flags.insert(name);
+            }
+        }
+    }
+    flags
 }
 
 /// Replay the plain assignments in `[Present]`.
@@ -790,12 +861,7 @@ pub fn apply_present_assignments(lines: &[IniLine], state: &mut ToggleState) {
                 continue;
             }
 
-            let name = lhs
-                .rsplit('$')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
+            let name = normalize_var_name(lhs);
             if name.is_empty() {
                 continue;
             }
@@ -883,19 +949,61 @@ pub struct HarvestSource {
     compute_sources: BTreeMap<String, Vec<String>>,
 }
 
-/// True when `key` (already lower-cased) binds an importer-scoped colour slot
-/// (`Resource\ZZMI\Diffuse`, `Resource\GIMI\Diffuse`, `Resource\WWMI\D`, ...).
-fn is_importer_diffuse_slot(key: &str) -> bool {
-    let Some(rest) = key
+/// True when `key` (already lower-cased) binds an importer-scoped slot
+/// (`Resource\ZZMI\Diffuse`, `Resource\GIMI\Diffuse`, `Resource\WWMI\D`,
+/// `Resource\ZZMI\NormalMap`, ...).
+fn importer_slot<'a>(key: &'a str) -> Option<&'a str> {
+    let rest = key
         .strip_prefix("resource\\")
-        .or_else(|| key.strip_prefix("resource/"))
-    else {
+        .or_else(|| key.strip_prefix("resource/"))?;
+    let (namespace, slot) = rest.split_once(['\\', '/'])?;
+    (!namespace.trim().is_empty()).then_some(slot.trim())
+}
+
+fn is_importer_diffuse_slot(key: &str) -> bool {
+    importer_slot(key).is_some_and(|slot| matches!(slot, "diffuse" | "d" | "albedo" | "basecolor"))
+}
+
+fn is_importer_normal_slot(key: &str) -> bool {
+    importer_slot(key).is_some_and(|slot| matches!(slot, "normalmap" | "normal" | "nrm" | "n"))
+}
+
+/// True when a section draws a 2D screen-space UI overlay (`o0 = set_viewport bb`,
+/// `draw = 4, 0`, `topology = triangle_strip` with no mesh/override bindings).
+/// These are in-game toggle panels/help menus (like `k/1.ini` `[CustomShaderDraw]`),
+/// never 3D character geometry, and must not pollute the harvest or leak UI flags
+/// into preview toggles.
+fn is_2d_overlay_section(name: &str, settings: &[String]) -> bool {
+    if name == "present" {
+        return true;
+    }
+    if !name.starts_with("customshader") {
         return false;
-    };
-    let Some((namespace, slot)) = rest.split_once(['\\', '/']) else {
-        return false;
-    };
-    !namespace.trim().is_empty() && matches!(slot.trim(), "diffuse" | "d")
+    }
+    let mut has_viewport_bb = false;
+    let mut has_quad_draw = false;
+    let mut has_mesh_binding = false;
+    for line in settings {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("set_viewport") && lower.contains("bb") {
+            has_viewport_bb = true;
+        }
+        if lower.starts_with("draw") && !lower.starts_with("drawindexed") {
+            if let Some((_, rhs)) = split_assignment(&lower) {
+                let first = rhs.split(',').next().unwrap_or("").trim();
+                if first == "4" || first == "3" || first == "6" {
+                    has_quad_draw = true;
+                }
+            }
+        }
+        if let Some((key, _)) = split_assignment(&lower) {
+            let key = key.trim();
+            if matches!(key, "vb0" | "ib" | "hash") {
+                has_mesh_binding = true;
+            }
+        }
+    }
+    !has_mesh_binding && (has_viewport_bb || has_quad_draw)
 }
 
 fn line_has_render_effect(text: &str) -> bool {
@@ -911,14 +1019,23 @@ fn line_has_render_effect(text: &str) -> bool {
     let key = key.trim().to_ascii_lowercase();
     matches!(key.as_str(), "hash" | "handling" | "this")
         || is_importer_diffuse_slot(&key)
+        || is_importer_normal_slot(&key)
         || slot_kind(&key).is_some()
 }
 
 fn find_render_sections(sections: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     let mut direct: HashSet<&str> = HashSet::new();
     let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let overlay: HashSet<&str> = sections
+        .iter()
+        .filter(|(name, settings)| is_2d_overlay_section(name, settings))
+        .map(|(name, _)| name.as_str())
+        .collect();
 
     for (name, settings) in sections {
+        if overlay.contains(name.as_str()) {
+            continue;
+        }
         for text in settings {
             if line_has_render_effect(text) {
                 direct.insert(name.as_str());
@@ -928,7 +1045,9 @@ fn find_render_sections(sections: &BTreeMap<String, Vec<String>>) -> Vec<String>
                 let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
                 if let Some(target) = command_list_name(rest) {
                     if let Some((callee, _)) = sections.get_key_value(&target) {
-                        callers.entry(callee.as_str()).or_default().push(name.as_str());
+                        if !overlay.contains(callee.as_str()) {
+                            callers.entry(callee.as_str()).or_default().push(name.as_str());
+                        }
                     }
                 }
             }
@@ -936,13 +1055,14 @@ fn find_render_sections(sections: &BTreeMap<String, Vec<String>>) -> Vec<String>
     }
 
     // Propagate backwards along `run = …` edges so any section that can reach a
-    // render line is kept, while pure math/HUD command lists are skipped.
+    // render line is kept, while pure math/HUD command lists and `[Present]` /
+    // 2D UI overlay shaders are skipped.
     let mut reaches_render: HashSet<&str> = direct.iter().copied().collect();
     let mut stack: Vec<&str> = direct.into_iter().collect();
     while let Some(node) = stack.pop() {
         if let Some(parents) = callers.get(node) {
             for &parent in parents {
-                if reaches_render.insert(parent) {
+                if !overlay.contains(parent) && reaches_render.insert(parent) {
                     stack.push(parent);
                 }
             }
@@ -953,8 +1073,10 @@ fn find_render_sections(sections: &BTreeMap<String, Vec<String>>) -> Vec<String>
         .keys()
         .filter(|lower| {
             !lower.starts_with("resource")
+                && !lower.starts_with("pool")
                 && !lower.starts_with("key")
                 && *lower != "constants"
+                && !overlay.contains(lower.as_str())
                 && reaches_render.contains(lower.as_str())
         })
         .cloned()
@@ -962,29 +1084,39 @@ fn find_render_sections(sections: &BTreeMap<String, Vec<String>>) -> Vec<String>
 }
 
 /// Split a file into the sections a harvest walks, once.
+#[cfg(test)]
 pub fn prepare(lines: &[IniLine]) -> HarvestSource {
+    prepare_many(std::slice::from_ref(&lines))
+}
+
+/// Split multiple INI files of one mod into a merged [`HarvestSource`] so
+/// cross-INI `run = CommandList…` calls and cross-INI compute-shader pipelines
+/// resolve cleanly across files.
+pub fn prepare_many(files: &[&[IniLine]]) -> HarvestSource {
     // Every section's stripped setting lines, indexed by lower-cased name, so
     // `run` calls resolve no matter the file order. A BTreeMap keeps the
     // evaluation order deterministic.
     let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for section in parser::sections(lines) {
-        let lower = section.name.to_ascii_lowercase();
-        let mut settings: Vec<String> = Vec::new();
-        for index in section.header + 1..section.end {
-            let raw = &lines[index].text;
-            // `strip_comment` removes `;` and `；` comments but not `#`, so
-            // test the raw line first: a whole-line commented draw must reach
-            // the walker as a marker rather than being dropped or misparsed.
-            if is_disabled_drawindexed(raw) {
-                settings.push(DISABLED_DRAW_MARKER.to_string());
-                continue;
+    for lines in files {
+        for section in parser::sections(lines) {
+            let lower = section.name.to_ascii_lowercase();
+            let mut settings: Vec<String> = Vec::new();
+            for index in section.header + 1..section.end {
+                let raw = &lines[index].text;
+                // `strip_comment` removes `;` and `；` comments but not `#`, so
+                // test the raw line first: a whole-line commented draw must reach
+                // the walker as a marker rather than being dropped or misparsed.
+                if is_disabled_drawindexed(raw) {
+                    settings.push(DISABLED_DRAW_MARKER.to_string());
+                    continue;
+                }
+                let text = strip_comment(raw);
+                if !text.is_empty() {
+                    settings.push(text.to_string());
+                }
             }
-            let text = strip_comment(raw);
-            if !text.is_empty() {
-                settings.push(text.to_string());
-            }
+            sections.entry(lower).or_default().extend(settings);
         }
-        sections.entry(lower).or_default().extend(settings);
     }
 
     let render_sections = find_render_sections(&sections);
@@ -1056,6 +1188,7 @@ pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
 
 /// Harvest a file under a toggle state, preparing it on the way (the entry point
 /// for callers that read a file once).
+#[cfg(test)]
 pub fn harvest(lines: &[IniLine], state: &ToggleState) -> Harvest {
     harvest_with(&prepare(lines), state)
 }
@@ -1173,11 +1306,49 @@ impl Harvest {
             }
         }
     }
+
+    // Share normal maps across a `hash =` group the same way colour maps share,
+    // so split overrides (mesh INI binds IB, sibling INI binds `NormalMap`) keep
+    // their relief.
+    let mut shared_normals: HashMap<String, String> = HashMap::new();
+    for (section, hash) in &self.section_hashes {
+        if let Some(resource) = self.section_normal.get(section).and_then(|list| list.last()) {
+            shared_normals.insert(hash.clone(), resource.clone());
+        }
+    }
+    if !shared_normals.is_empty() {
+        for (section, indices) in &self.section_indices {
+            let Some(hash) = self.section_hashes.get(section) else {
+                continue;
+            };
+            let Some(normal) = shared_normals.get(hash) else {
+                continue;
+            };
+            for index in indices {
+                self.index_normal
+                    .entry(index.clone())
+                    .or_insert_with(|| normal.clone());
+                if let Some(ranges) = self.draws.get_mut(index) {
+                    for range in ranges.iter_mut() {
+                        if range.normal.is_none() {
+                            range.normal = Some(normal.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 }
 
-/// Buffers a mod's own compute shader fills, mapped to the file-backed
-/// resources the shader reads them from.
+/// Buffers a mod's own compute shader fills (`[Resource*Posed]`, `[Pool*Out*]`),
+/// mapped to the file-backed position resources the shader reads them from.
+///
+/// Handles both `= copy Resource...` (pose/morph shaders) and `= ref Pool...[$idx]`
+/// (ZZMS MergedSkeleton compute skinners like `Lindverne Lunabelle 1.0`, WWMI
+/// shapekey/skin compute shaders, etc.). When a shader reads both a Position
+/// buffer and a Blend buffer, only the position buffer(s) are recorded so Blend
+/// files are never misclassified as positions.
 fn compute_written_sources(
     sections: &BTreeMap<String, Vec<String>>,
 ) -> BTreeMap<String, Vec<String>> {
@@ -1187,28 +1358,63 @@ fn compute_written_sources(
             .map(|settings| settings.iter().any(|line| is_setting(line, "filename")))
             .unwrap_or(false)
     };
+    let looks_like_position_file = |name: &str| {
+        let lower_name = name.to_ascii_lowercase();
+        if lower_name.contains("blend") || lower_name.contains("texcoord") || lower_name.contains("index") {
+            return false;
+        }
+        if lower_name.contains("position") || lower_name.contains("pos") {
+            return true;
+        }
+        sections
+            .get(name)
+            .is_some_and(|settings| {
+                settings.iter().any(|line| {
+                    if let Some((k, v)) = split_assignment(line) {
+                        if k.trim().eq_ignore_ascii_case("filename") {
+                            let vl = v.to_ascii_lowercase();
+                            return vl.contains("position") || vl.contains("pos");
+                        }
+                    }
+                    false
+                })
+            })
+    };
 
     let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, _) in sections {
-        // Only a resource with no file of its own is filled by a shader.
-        if !name.starts_with("resource") || file_backed(name) {
+        // Only a resource or pool with no file of its own is filled by a shader.
+        let is_buffer_section = name.starts_with("resource") || name.starts_with("pool");
+        if !is_buffer_section || file_backed(name) {
             continue;
         }
 
         let mut sources: Vec<String> = Vec::new();
         for (writer, settings) in sections {
-            let allocates = settings
-                .iter()
-                .any(|line| copy_source(line).as_deref() == Some(name.as_str()));
-            if writer == name || !allocates {
+            if writer == name {
                 continue;
             }
-            sources.extend(
-                settings
-                    .iter()
-                    .filter_map(|line| copy_source(line))
-                    .filter(|source| source != name && file_backed(source)),
-            );
+            let allocates = settings
+                .iter()
+                .any(|line| compute_ref_or_copy_target(line).as_deref() == Some(name.as_str()));
+            if !allocates {
+                continue;
+            }
+            let writer_inputs: Vec<String> = settings
+                .iter()
+                .filter_map(|line| compute_ref_or_copy_target(line))
+                .filter(|source| source != name && file_backed(source))
+                .collect();
+            let pos_inputs: Vec<String> = writer_inputs
+                .iter()
+                .filter(|source| looks_like_position_file(source))
+                .cloned()
+                .collect();
+            if !pos_inputs.is_empty() {
+                sources.extend(pos_inputs);
+            } else {
+                sources.extend(writer_inputs);
+            }
         }
 
         sources.sort();
@@ -1221,19 +1427,29 @@ fn compute_written_sources(
     aliases
 }
 
-/// The resource a `… = copy <resource>` line reads, lower-cased.
-fn copy_source(line: &str) -> Option<String> {
+/// The resource or pool a `… = copy <target>` or `… = ref <target>[$idx]` line
+/// references, lower-cased and with any `[...]` pool subscript stripped.
+fn compute_ref_or_copy_target(line: &str) -> Option<String> {
     let (_, rhs) = split_assignment(line)?;
     let (word, rest) = split_word(rhs);
-    if !word.eq_ignore_ascii_case("copy") {
+    if !word.eq_ignore_ascii_case("copy") && !word.eq_ignore_ascii_case("ref") {
         return None;
     }
 
-    let token = rest.split_whitespace().next()?.to_ascii_lowercase();
-    if token.is_empty() || token == "null" {
+    let raw = rest.split_whitespace().next()?;
+    let stripped = strip_pool_subscript(raw).to_ascii_lowercase();
+    if stripped.is_empty() || stripped == "null" {
         None
     } else {
-        Some(token)
+        Some(stripped)
+    }
+}
+
+/// Strip a trailing 3DMigoto pool subscript (`PoolZZMS_Out[$o0]` → `PoolZZMS_Out`).
+fn strip_pool_subscript(token: &str) -> &str {
+    match token.find('[') {
+        Some(index) => token[..index].trim(),
+        None => token.trim(),
     }
 }
 
@@ -1247,9 +1463,10 @@ fn is_setting(line: &str, name: &str) -> bool {
 struct SectionRun {
     /// (slot key, resource name, active) for every vb/ib/texture binding.
     mesh: Vec<(String, String, bool)>,
-    /// `Resource\ZZMI\Diffuse` targets resolved through `run` chains, in file
-    /// order — the diffuse decides the colours the game actually paints.
+    /// `Resource\<IMPORTER>\Diffuse` targets resolved through `run` chains.
     diffuse: Vec<String>,
+    /// `Resource\<IMPORTER>\NormalMap` or normal-role `ps-t*` targets.
+    normal: Vec<String>,
     /// One active `drawindexed` line with the buffers/textures bound at that
     /// moment. Ranges must never be attributed to a different IB than the one
     /// the section had bound when it submitted the draw.
@@ -1259,21 +1476,24 @@ struct SectionRun {
     /// active ranges is a part the game submits no geometry for; it must not
     /// fall back to drawing the whole buffer.
     drawn_ibs: std::collections::BTreeSet<String>,
+    /// Fileless backup resources that captured a live game slot earlier in this
+    /// section (`ResourceZZMS_GameVb0 = ref vb0`). Rebinding them at the end of
+    /// the section restores the game's original buffer and must NOT overwrite
+    /// the mod's real `vb0` binding.
+    saved_slot_backups: HashSet<String>,
     current_ib: Option<String>,
     current_position: Option<String>,
-    /// `(slot, resource)` of the `vb1`/`vb2`/`vb3` bindings currently in effect:
-    /// the texcoord the draw uses is one of them (`vb1` by convention).
+    /// `(slot, resource)` of the `vb1`–`vb7` bindings currently in effect.
     current_vertices: Vec<(String, String)>,
     current_diffuse: Option<String>,
+    current_normal: Option<String>,
     /// Diffuse bound inside a branch whose condition the preview cannot
     /// evaluate: the game may take it, so it is used when no deterministic
     /// binding colours the draw (a dump captures the game's own atlas that way).
     weak_diffuse: Option<String>,
     current_ps0: Option<String>,
     /// (slot, resource) of the last active colour binding on a slot other than
-    /// `ps-t0` — in ZZZ that is the `ps-t3` diffuse. Mods that swap the colour
-    /// map between sub-draws (Seed paints the scooter with `che.dds`, then the
-    /// body with `body.dds`) rely on this being captured at the draw itself.
+    /// `ps-t0` — in ZZZ that is `ps-t3`, in GIMI/SRMI ORFix that is `ps-t1`.
     current_color: Option<(String, String)>,
     /// Modding Studio recolour pass currently in effect: the id of the last
     /// `run = CommandListMSColor_<id>` reached. Binding the next diffuse starts a
@@ -1304,22 +1524,75 @@ struct SectionRun {
 struct Draw {
     ib: Option<String>,
     position: Option<String>,
-    /// `(slot, resource)` of the `vb1`/`vb2`/`vb3` bindings in effect. A dump
-    /// names its buffers `b004`/`b005`, so the slot is the only way to tell the
-    /// texcoord from the blend buffer.
+    /// `(slot, resource)` of the `vb1`–`vb7` bindings in effect.
     vertices: Vec<(String, String)>,
     diffuse: Option<String>,
+    normal: Option<String>,
     ps0: Option<String>,
-    /// Colour texture bound to a non-`ps-t0` slot (ZZZ's `ps-t3`) when this
-    /// draw was submitted.
+    /// Colour texture bound to a non-`ps-t0` slot (ZZZ `ps-t3`, GIMI/SRMI ORFix `ps-t1`).
     color: Option<String>,
     /// Modding Studio recolour pass in effect at this draw (see
     /// [`DrawRange::recolor`]).
     recolor: Option<String>,
     count: u32,
     start: u32,
+    base_vertex: i32,
     /// The index slot was explicitly cleared before this draw.
     ib_cleared: bool,
+}
+
+/// Evaluate an `if`/`elif`/`else if` condition during a section walk.
+///
+/// When `state` has `draw_type` seeded (live preview mode), engine-supplied
+/// multi-pass guards behave the way a real frame executes:
+/// - `VERTEX_COUNT == <N>` / `INDEX_COUNT == <N>` / `FIRST_INDEX == <N>`
+///   matches the mesh override it guards (otherwise `DRAW_TYPE == 1 &&
+///   VERTEX_COUNT == 8232` would fail closed and drop `vb0`).
+/// - Pure engine `DRAW_TYPE` pass dispatches (`if DRAW_TYPE == 2 || DRAW_TYPE
+///   == 4` ... `elif DRAW_TYPE == 1 ...`) run in separate passes of the same
+///   frame in ZZZ/XXMI, so both passes execute unless gated by a user `$var`.
+fn evaluate_for_walk(
+    expr: &str,
+    state: &ToggleState,
+    locals: &HashMap<String, String>,
+) -> (Option<bool>, bool) {
+    let preview_mode = state.value("draw_type").is_some();
+    if preview_mode {
+        let tokens = tokenize(expr);
+        let has_user_var = tokens.iter().any(|t| matches!(t, Token::Var(_)));
+        let has_draw_type = tokens
+            .iter()
+            .any(|t| matches!(t, Token::Word(w) if w.eq_ignore_ascii_case("draw_type")));
+        let has_count_guard = tokens.iter().any(|t| {
+            matches!(
+                t,
+                Token::Word(w)
+                    if w.eq_ignore_ascii_case("vertex_count")
+                        || w.eq_ignore_ascii_case("index_count")
+                        || w.eq_ignore_ascii_case("first_index")
+                        || w.eq_ignore_ascii_case("first_vertex")
+                        || w.eq_ignore_ascii_case("instance_count")
+            )
+        });
+        if !has_user_var && has_draw_type {
+            // Pure pass-dispatch (`DRAW_TYPE == 1`, `DRAW_TYPE == 2 || DRAW_TYPE == 4`,
+            // `DRAW_TYPE == 1 && VERTEX_COUNT == 8232`): every draw pass runs during
+            // a frame, so take it and mark it as a pass-dispatch so a sibling `elif
+            // DRAW_TYPE == ...` pass can also run.
+            return (Some(true), true);
+        }
+        if has_count_guard {
+            let mut parser = ExprParser {
+                tokens,
+                index: 0,
+                state,
+                locals: Some(locals),
+                pass_counts_match: true,
+            };
+            return (parser.parse_or(0).ok().flatten(), false);
+        }
+    }
+    (evaluate_with(expr, state, Some(locals)).ok(), false)
 }
 
 /// Evaluate one section's command list under `gate` (the caller's active
@@ -1344,10 +1617,10 @@ fn walk(
 
         match word.to_ascii_lowercase().as_str() {
             "if" => {
-                let evaluation = evaluate_with(rest, state, Some(locals)).ok();
+                let (evaluation, pass_dispatch) = evaluate_for_walk(rest, state, locals);
                 let taken = evaluation.unwrap_or(false);
                 frames.push(Frame {
-                    any_taken: taken,
+                    any_taken: taken && !pass_dispatch,
                     active: taken,
                     unknown: evaluation.is_none(),
                 });
@@ -1355,10 +1628,12 @@ fn walk(
             }
             "elif" => {
                 if let Some(frame) = frames.last_mut() {
-                    let evaluation = evaluate_with(rest, state, Some(locals)).ok();
-                    let taken = !frame.any_taken && evaluation.unwrap_or(false);
+                    let (evaluation, pass_dispatch) = evaluate_for_walk(rest, state, locals);
+                    let taken = (pass_dispatch || !frame.any_taken) && evaluation.unwrap_or(false);
                     frame.active = taken;
-                    frame.any_taken |= taken;
+                    if !pass_dispatch {
+                        frame.any_taken |= taken;
+                    }
                     frame.unknown |= evaluation.is_none();
                 }
                 continue;
@@ -1377,15 +1652,17 @@ fn walk(
                     }
                 };
                 if let Some(frame) = frames.last_mut() {
-                    let taken = !frame.any_taken
-                        && match condition {
-                            Some(condition) => {
-                                evaluate_with(condition, state, Some(locals)).unwrap_or(false)
-                            }
-                            None => true,
-                        };
+                    let (taken, pass_dispatch) = match condition {
+                        Some(condition) => {
+                            let (eval, pd) = evaluate_for_walk(condition, state, locals);
+                            ((pd || !frame.any_taken) && eval.unwrap_or(false), pd)
+                        }
+                        None => (!frame.any_taken, false),
+                    };
                     frame.active = taken;
-                    frame.any_taken |= taken;
+                    if !pass_dispatch {
+                        frame.any_taken |= taken;
+                    }
                 }
                 continue;
             }
@@ -1395,7 +1672,7 @@ fn walk(
             }
             "run" => {
                 let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
-                if depth >= 4 || !active(&frames) {
+                if depth >= 12 || !active(&frames) {
                     continue;
                 }
                 let Some(target) = command_list_name(rest) else {
@@ -1403,13 +1680,14 @@ fn walk(
                 };
                 // `CommandListMSColor_<id>` is Modding Studio's recolour pass:
                 // the mod runs the transform over the bound diffuse before the
-                // draw, so the id marks this material as recoloured. Recorded
-                // before the `visited` guard, which only stops the same command
-                // list being walked twice in one section: the game still calls
-                // it, so the recolour still applies.
+                // draw, so the id marks this material as recoloured.
                 if let Some(id) = ms_color_id(&target) {
                     run.current_recolor = Some(id);
                 }
+                // Cycle guard (active call stack, unwound after return) so a
+                // shared helper command list called multiple times in one
+                // section runs every time instead of being silently skipped
+                // after its first invocation.
                 if !visited.insert(target.clone()) {
                     continue;
                 }
@@ -1426,6 +1704,7 @@ fn walk(
                         out,
                     );
                 }
+                visited.remove(&target);
                 continue;
             }
             DISABLED_DRAW_MARKER => {
@@ -1451,7 +1730,9 @@ fn walk(
                     // skipped hash group that carries one must keep its part.
                     if rest.eq_ignore_ascii_case("auto") {
                         run.auto_draw = true;
-                    } else if let Some((count, start)) = parse_drawindexed(rest, state, locals) {
+                    } else if let Some((count, start, base_vertex)) =
+                        parse_drawindexed(rest, state, locals)
+                    {
                         run.draws.push(Draw {
                             ib: run.current_ib.clone(),
                             position: run.current_position.clone(),
@@ -1460,6 +1741,7 @@ fn walk(
                                 .current_diffuse
                                 .clone()
                                 .or_else(|| run.weak_diffuse.clone()),
+                            normal: run.current_normal.clone(),
                             ps0: run.current_ps0.clone(),
                             color: run
                                 .current_color
@@ -1468,6 +1750,7 @@ fn walk(
                             recolor: run.current_recolor.clone(),
                             count,
                             start,
+                            base_vertex,
                             ib_cleared: run.ib_cleared,
                         });
                     }
@@ -1509,6 +1792,25 @@ fn walk(
                 }
             }
             continue;
+        }
+
+        // Capture of an original game slot into a scratch resource
+        // (`ResourceZZMS_GameVb0 = ref vb0`, `ResourceSavedMatCap = ref ps-t7`):
+        // remember it so restoring `vb0 = ref ResourceZZMS_GameVb0` after draws
+        // never pollutes `bound_positions` or hijacks `index_position`.
+        if key.starts_with("resource") && !key.contains('\\') && !key.contains('/') {
+            let rhs_clean = {
+                let (w, tail) = split_word(value.trim());
+                if w.eq_ignore_ascii_case("ref") || w.eq_ignore_ascii_case("copy") {
+                    tail.trim().to_ascii_lowercase()
+                } else {
+                    value.trim().to_ascii_lowercase()
+                }
+            };
+            if slot_kind(&rhs_clean).is_some() {
+                run.saved_slot_backups.insert(key.clone());
+                continue;
+            }
         }
 
         // `hash =` names the draw call this override replaces; `handling =
@@ -1554,6 +1856,20 @@ fn walk(
             continue;
         }
 
+        // `Resource\<IMPORTER>\NormalMap = ref ResourceBodyNormalMap`
+        if is_importer_normal_slot(&key) {
+            if active(&frames) {
+                if let Some(resource) = resource_name(value) {
+                    if !looks_like_null_texture(&resource) {
+                        run.normal.push(resource.clone());
+                        run.current_normal = Some(resource.clone());
+                        out.active.insert(resource);
+                    }
+                }
+            }
+            continue;
+        }
+
         if key == "match_first_index" {
             if let Ok(first) = value.trim().parse::<u32>() {
                 run.match_first = first;
@@ -1567,7 +1883,16 @@ fn walk(
         if key == "this" {
             if let Some(resource) = resource_name(value) {
                 if active(&frames) {
-                    run.current_ps0 = Some(resource.clone());
+                    match super::roles::role_of_name(&resource) {
+                        Some(super::roles::Role::Normal) => {
+                            run.normal.push(resource.clone());
+                            run.current_normal = Some(resource.clone());
+                        }
+                        Some(super::roles::Role::Data) => {}
+                        _ => {
+                            run.current_ps0 = Some(resource.clone());
+                        }
+                    }
                     out.active.insert(resource);
                 }
             }
@@ -1610,6 +1935,12 @@ fn walk(
             continue;
         };
 
+        // Ignore post-draw restoration of a game slot backup (`vb0 = ref
+        // ResourceZZMS_GameVb0`) so it never displaces the real mesh VB.
+        if run.saved_slot_backups.contains(&resource) {
+            continue;
+        }
+
         let effective = active(&frames);
         if effective {
             out.active.insert(resource.clone());
@@ -1623,20 +1954,36 @@ fn walk(
                     run.current_vertices.retain(|(slot, _)| slot != &key);
                     run.current_vertices.push((key.clone(), resource.clone()));
                 }
-                Some(Slot::Texture) if key == "ps-t0" => run.current_ps0 = Some(resource.clone()),
                 Some(Slot::Texture) => {
-                    if matches!(
-                        super::roles::binding_role(&key, &resource),
-                        Some(super::roles::Role::Data)
-                    ) || looks_like_null_texture(&resource)
-                    {
-                        if run
+                    let role = super::roles::binding_role(&key, &resource);
+                    if matches!(role, Some(super::roles::Role::Normal)) {
+                        if !looks_like_null_texture(&resource) {
+                            run.normal.push(resource.clone());
+                            run.current_normal = Some(resource.clone());
+                        }
+                        if key == "ps-t0" {
+                            run.current_ps0 = None;
+                        } else if run
                             .current_color
                             .as_ref()
                             .is_some_and(|(slot, _)| *slot == key)
                         {
                             run.current_color = None;
                         }
+                    } else if matches!(role, Some(super::roles::Role::Data))
+                        || looks_like_null_texture(&resource)
+                    {
+                        if key == "ps-t0" {
+                            run.current_ps0 = None;
+                        } else if run
+                            .current_color
+                            .as_ref()
+                            .is_some_and(|(slot, _)| *slot == key)
+                        {
+                            run.current_color = None;
+                        }
+                    } else if key == "ps-t0" {
+                        run.current_ps0 = Some(resource.clone());
                     } else {
                         run.current_color = Some((key.clone(), resource.clone()));
                     }
@@ -1676,8 +2023,11 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
             out.active_positions.insert((*resource).to_string());
         }
     }
-    for (resource, _) in &indexes {
+    for (resource, active) in &indexes {
         out.bound_indices.insert((*resource).to_string());
+        if *active {
+            out.active_indices.insert((*resource).to_string());
+        }
     }
 
     // Record the draw-call group (`hash =`) and whether this section suppresses
@@ -1719,8 +2069,9 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
     }
 
     // The texture this section paints itself with. The resolved game diffuse
-    // slot wins (it carries the colour/variant logic), then an explicit
-    // `ps-t0`, then a lone texture binding.
+    // slot wins (it carries the colour/variant logic), then a colour-role
+    // `ps-t0` or `this =`, then the last active non-data texture binding
+    // (`ps-t1` in GIMI/SRMI ORFix, `ps-t3` in ZZZ).
     let texture: Option<String> = run
         .diffuse
         .first()
@@ -1736,31 +2087,39 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
             if bound.is_empty() {
                 return None;
             }
-            if let Some((_, resource)) = bound.iter().find(|(key, _)| *key == "ps-t0") {
+            if let Some((_, resource)) = bound.iter().find(|(key, resource)| {
+                *key == "ps-t0"
+                    && !super::roles::binding_role(key, resource)
+                        .is_some_and(super::roles::Role::is_data)
+                    && !looks_like_null_texture(resource)
+            }) {
                 return Some((*resource).to_string());
             }
-            // The last active binding that is not a data map is the colour the
-            // game paints with: ZZZ shaders put the diffuse on `ps-t3` and
-            // rebind it per sub-draw, so the final active binding wins. A
-            // normal/light/specular map is never a colour source, so a lone
-            // data map still yields no texture.
             bound
                 .iter()
                 .rev()
                 .find(|(slot, resource)| {
-                    !matches!(
-                        super::roles::binding_role(slot, resource),
-                        Some(super::roles::Role::Data)
-                    ) && !looks_like_null_texture(resource)
+                    !super::roles::binding_role(slot, resource)
+                        .is_some_and(super::roles::Role::is_data)
+                        && !looks_like_null_texture(resource)
                 })
                 .map(|(_, resource)| (*resource).to_string())
         })
-        // `ResourceNullTexture` is a 1×1 placeholder that disables a slot; it is
-        // never a colour map. Dropping it here stops a texture-only section in a
-        // second INI from overwriting the real diffuse the mesh INI supplied
-        // (Ye's ponytail A declares its colours in `0.ini` and binds a null
-        // glow slot in `10YE.ini`).
+        .filter(|resource| !looks_like_null_texture(resource) && !is_data_texture_name(resource));
+
+    let section_normal_map: Option<String> = run
+        .normal
+        .last()
+        .cloned()
         .filter(|resource| !looks_like_null_texture(resource));
+    if !run.normal.is_empty() {
+        let entry = out.section_normal.entry(run.section.clone()).or_default();
+        for nrm in &run.normal {
+            if !entry.contains(nrm) {
+                entry.push(nrm.clone());
+            }
+        }
+    }
 
     // A section may draw several IB/VB pairs one after another (Yuzuha draws
     // skin, then swaps to the outfit buffer). Attribute every range to the IB
@@ -1827,28 +2186,38 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
         let Some(ib) = draw.ib.as_deref().or(active_index) else {
             continue;
         };
-        // The colour map bound at this specific draw: an explicit diffuse, the
-        // `this`/`ps-t0` target, then the section's resolved colour. A data map
-        // or null placeholder is never a colour source.
+        // The colour map bound at this specific draw: an explicit diffuse, a
+        // non-data `this`/`ps-t0` target, a non-data `ps-tN` colour binding
+        // (such as GIMI/SRMI ORFix `ps-t1` or ZZZ `ps-t3`), then the section's
+        // resolved colour. Never let a data map on `ps-t0` short-circuit `color`.
+        let is_colour = |resource: &String| {
+            !looks_like_null_texture(resource) && !is_data_texture_name(resource)
+        };
         let draw_texture = draw
             .diffuse
+            .as_ref()
+            .filter(|r| is_colour(r))
+            .or_else(|| draw.ps0.as_ref().filter(|r| is_colour(r)))
+            .or_else(|| draw.color.as_ref().filter(|r| is_colour(r)))
+            .or_else(|| texture.as_ref().filter(|r| is_colour(r)))
+            .cloned();
+        let draw_normal = draw
+            .normal
             .clone()
-            .or_else(|| draw.ps0.clone())
-            .or_else(|| draw.color.clone())
-            .or_else(|| texture.clone())
-            .filter(|resource| {
-                !looks_like_null_texture(resource) && !is_data_texture_name(resource)
-            });
+            .or_else(|| section_normal_map.clone())
+            .filter(|resource| !looks_like_null_texture(resource));
         out.draws
             .entry(ib.to_string())
             .or_default()
             .push(DrawRange {
                 count: draw.count,
                 start: draw.start,
+                base_vertex: draw.base_vertex,
                 texture: draw_texture.clone(),
+                normal: draw_normal.clone(),
                 // The transform applies to the colour map the game shades with,
                 // so it travels with the range only when there is one.
-                recolor: draw_texture.and(draw.recolor.clone()),
+                recolor: draw_texture.as_ref().and(draw.recolor.clone()),
             });
         out.index_first
             .entry(ib.to_string())
@@ -1869,19 +2238,18 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
                 }
             }
         }
-        if let Some(texture) = draw
-            .diffuse
-            .as_deref()
-            .or(draw.ps0.as_deref())
-            .or(draw.color.as_deref())
-            .or(texture.as_deref())
-        {
+        if let Some(texture) = draw_texture.as_deref() {
             out.index_texture
                 .entry(ib.to_string())
                 .or_insert_with(|| texture.to_string());
             out.index_texture_section
                 .entry(ib.to_string())
                 .or_insert_with(|| run.section.clone());
+        }
+        if let Some(normal) = draw_normal.as_deref() {
+            out.index_normal
+                .entry(ib.to_string())
+                .or_insert_with(|| normal.to_string());
         }
     }
 
@@ -1915,6 +2283,11 @@ fn fold(run: &SectionRun, out: &mut Harvest) {
             out.index_texture_section
                 .entry((*resource).to_string())
                 .or_insert_with(|| run.section.clone());
+        }
+        if let Some(normal) = &section_normal_map {
+            out.index_normal
+                .entry((*resource).to_string())
+                .or_insert_with(|| normal.clone());
         }
     }
 
@@ -1969,6 +2342,16 @@ fn looks_like_ui_texture(resource: &str) -> bool {
         "menubg",
         "menu.",
         "renderimage",
+        "imagetorender",
+        "panelicon",
+        "panel_icon",
+        "panelbg",
+        "helpmenu",
+        "helpimage",
+        "overlay",
+        "uipanel",
+        "toggleui",
+        "togglemenu",
         "credit",
         "preview",
         "slotitem",
@@ -1981,14 +2364,10 @@ fn looks_like_ui_texture(resource: &str) -> bool {
     .any(|marker| resource.to_ascii_lowercase().contains(marker))
 }
 
-/// True when a texture name marks it as data, so it is never a colour source.
-/// The vocabulary lives in [`super::roles`], which also reads slot names and the
-/// loader's own slot tables.
+/// True when a texture name marks it as data (normal/light/material/fx/sheen/…),
+/// so it is never a colour source.
 pub(crate) fn is_data_texture_name(name: &str) -> bool {
-    matches!(
-        super::roles::role_of_name(name),
-        Some(super::roles::Role::Data)
-    )
+    super::roles::role_of_name(name).is_some_and(super::roles::Role::is_data)
 }
 
 fn parse_drawindexed_arg(
@@ -2012,14 +2391,35 @@ fn parse_drawindexed_arg(
     trimmed.parse::<u32>().ok()
 }
 
-/// `drawindexed = 7173, 0, 0` or `drawindexed = $ms_opacity_count, $ms_opacity_first, 0`
-/// → `Some((7173, 0))` as (count, start). Lines like `drawindexed = auto` do
+fn parse_drawindexed_signed_arg(
+    token: &str,
+    state: &ToggleState,
+    locals: &HashMap<String, String>,
+) -> Option<i32> {
+    let trimmed = token.trim();
+    if let Some(rest) = trimmed.strip_prefix('$') {
+        let name = normalize_var_name(rest);
+        let raw = lookup_var(&name, state, Some(locals))?;
+        return raw.trim().parse::<i32>().ok().or_else(|| {
+            let number = raw.trim().parse::<f64>().ok()?;
+            (number.is_finite()
+                && number.fract() == 0.0
+                && number >= i32::MIN as f64
+                && number <= i32::MAX as f64)
+                .then_some(number as i32)
+        });
+    }
+    trimmed.parse::<i32>().ok()
+}
+
+/// `drawindexed = 7173, 0, 0` or `drawindexed = $ms_opacity_count, $ms_opacity_first, 60000`
+/// → `Some((count, start, base_vertex))`. Lines like `drawindexed = auto` do
 /// not parse and are ignored.
 fn parse_drawindexed(
     rest: &str,
     state: &ToggleState,
     locals: &HashMap<String, String>,
-) -> Option<(u32, u32)> {
+) -> Option<(u32, u32, i32)> {
     let mut parts = rest.split(',');
     let count = parse_drawindexed_arg(parts.next()?, state, locals)?;
     if count == 0 {
@@ -2029,8 +2429,12 @@ fn parse_drawindexed(
         .next()
         .and_then(|value| parse_drawindexed_arg(value, state, locals))
         .unwrap_or(0);
+    let base_vertex = parts
+        .next()
+        .and_then(|value| parse_drawindexed_signed_arg(value, state, locals))
+        .unwrap_or(0);
 
-    Some((count, start))
+    Some((count, start, base_vertex))
 }
 
 /// `run = CommandListBodyADiffuse` → `commandlistbodyadiffuse`. `null` clears
@@ -2073,12 +2477,13 @@ enum Slot {
     Texture,
 }
 
-/// Classify a binding key: `vb0` positions the mesh, `vb1`-`vb3` carry skin /
-/// texcoord / blend data, `ib` indexes it, texture slots paint it.
+/// Classify a binding key: `vb0` positions the mesh, `vb1`-`vb7` carry
+/// normal/tangent/texcoord/color/blend data (WWMI uses `vb4` for texcoords),
+/// `ib` indexes it, texture slots paint it.
 fn slot_kind(key: &str) -> Option<Slot> {
     match key {
         "vb0" => Some(Slot::Position),
-        "vb1" | "vb2" | "vb3" => Some(Slot::Vertex),
+        "vb1" | "vb2" | "vb3" | "vb4" | "vb5" | "vb6" | "vb7" => Some(Slot::Vertex),
         "ib" => Some(Slot::Index),
         key if key.starts_with("ps-t") || key.starts_with("vs-t") => Some(Slot::Texture),
         _ => None,
@@ -2161,9 +2566,10 @@ fn clears_binding(value: &str) -> bool {
     last.eq_ignore_ascii_case("null")
 }
 
-/// `vb0 = ResourceEllenHair` or `ps-t0 = ref ResourceBody.Base` →
-/// `ellenhair` / `resourcebody.base`: a leading `ref`/`copy` transfer prefix
-/// is stripped before reading the target.
+/// `vb0 = ResourceEllenHair`, `ps-t0 = ref ResourceBody.Base`, or
+/// `vb0 = ref PoolZZMS_Out_c0975bbf[$zzms_o0]` → normalized lower-case section
+/// name: a leading `ref`/`copy` prefix and trailing `[...]` pool subscript are
+/// stripped before reading the target.
 fn resource_name(value: &str) -> Option<String> {
     let mut name = value.trim();
     let (word, tail) = split_word(name);
@@ -2176,21 +2582,23 @@ fn resource_name(value: &str) -> Option<String> {
         .map(str::trim)
         .filter(|segment| !segment.is_empty())
         .collect();
-    let last = *segments.last()?;
+    let last = strip_pool_subscript(segments.last()?);
 
     if last.is_empty() || last.eq_ignore_ascii_case("null") {
         return None;
     }
 
+    let lower = last.to_ascii_lowercase();
     let is_resource = segments
         .iter()
-        .any(|segment| segment.eq_ignore_ascii_case("resource"))
-        || last.to_ascii_lowercase().starts_with("resource");
+        .any(|segment| segment.eq_ignore_ascii_case("resource") || segment.eq_ignore_ascii_case("pool"))
+        || lower.starts_with("resource")
+        || lower.starts_with("pool");
     if !is_resource {
         return None;
     }
 
-    Some(last.to_ascii_lowercase())
+    Some(lower)
 }
 
 #[derive(Debug, Clone)]
@@ -2352,6 +2760,7 @@ fn evaluate_with(
         index: 0,
         state,
         locals,
+        pass_counts_match: false,
     };
     parser.parse_or(0)?.ok_or(ConditionError::Undecided)
 }
@@ -2361,6 +2770,10 @@ struct ExprParser<'a> {
     index: usize,
     state: &'a ToggleState,
     locals: Option<&'a HashMap<String, String>>,
+    /// True during section walks in preview mode: engine draw-call counters
+    /// (`VERTEX_COUNT`, `INDEX_COUNT`, `FIRST_INDEX`, `FIRST_VERTEX`,
+    /// `INSTANCE_COUNT`) match their numeric guards instead of failing closed.
+    pass_counts_match: bool,
 }
 
 impl ExprParser<'_> {
@@ -2435,6 +2848,29 @@ impl ExprParser<'_> {
     }
 
     fn parse_comparison(&mut self) -> Result<Option<bool>, ConditionError> {
+        let is_count_word = |token: Option<&Token>| {
+            matches!(
+                token,
+                Some(Token::Word(w))
+                    if w.eq_ignore_ascii_case("vertex_count")
+                        || w.eq_ignore_ascii_case("index_count")
+                        || w.eq_ignore_ascii_case("first_index")
+                        || w.eq_ignore_ascii_case("first_vertex")
+                        || w.eq_ignore_ascii_case("instance_count")
+            )
+        };
+        if self.pass_counts_match && is_count_word(self.peek()) {
+            self.index += 1;
+            if let Some(Token::Op(op)) = self.peek().cloned() {
+                if ["==", "!=", ">=", "<=", ">", "<"].contains(&op.as_str()) {
+                    self.index += 1;
+                    let _ = self.parse_operand()?;
+                    return Ok(Some(true));
+                }
+            }
+            return Ok(Some(true));
+        }
+
         let Some(left) = self.parse_operand()? else {
             return Ok(None);
         };
@@ -2447,6 +2883,10 @@ impl ExprParser<'_> {
         }
 
         self.index += 1;
+        if self.pass_counts_match && is_count_word(self.peek()) {
+            self.index += 1;
+            return Ok(Some(true));
+        }
         let Some(right) = self.parse_operand()? else {
             return Ok(None);
         };
@@ -2510,26 +2950,59 @@ impl ExprParser<'_> {
     }
 }
 
+/// True when a `[Key*]` section binds a mouse button (`LBUTTON`, `RBUTTON`,
+/// `MBUTTON`, `VK_LBUTTON`, …) used for dragging/clicking 2D overlay panels,
+/// rather than a keyboard mod toggle.
+fn is_mouse_button_key_section(lines: &[IniLine], section: &parser::SectionSpan) -> bool {
+    for index in section.header + 1..section.end {
+        let Some((lhs, rhs)) = split_assignment(strip_comment(&lines[index].text)) else {
+            continue;
+        };
+        if !lhs.trim().eq_ignore_ascii_case("key") {
+            continue;
+        }
+        let upper = rhs.trim().to_ascii_uppercase();
+        if upper.split_whitespace().any(|tok| {
+            matches!(
+                tok,
+                "LBUTTON"
+                    | "RBUTTON"
+                    | "MBUTTON"
+                    | "VK_LBUTTON"
+                    | "VK_RBUTTON"
+                    | "VK_MBUTTON"
+                    | "XBUTTON1"
+                    | "XBUTTON2"
+                    | "VK_XBUTTON1"
+                    | "VK_XBUTTON2"
+            )
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Variables a `[Key*]` section binds to a key: the `$name = ...` option list
 /// written inside the section (or any assignment 3DMigoto key types use).
-///
-/// This is the user-facing definition of a toggle. A `global persist $name` in
-/// `[Constants]`, assignments in `[Present]` / command lists, or condition-only
-/// flags are internal state, even when they change the rendered mesh.
+/// Mouse-capture keys (`LBUTTON` etc. for 2D UI panels) are excluded.
 pub fn key_toggle_variables(lines: &[IniLine]) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for section in parser::sections(lines) {
         if !section.name.to_ascii_lowercase().starts_with("key") {
             continue;
         }
+        if is_mouse_button_key_section(lines, &section) {
+            continue;
+        }
         for index in section.header + 1..section.end {
             let Some((lhs, _)) = split_assignment(&lines[index].text) else {
                 continue;
             };
-            let Some(variable) = lhs.trim().strip_prefix('$') else {
+            if !lhs.trim().starts_with('$') {
                 continue;
-            };
-            let variable = variable.trim().to_ascii_lowercase();
+            }
+            let variable = normalize_var_name(lhs);
             if !variable.is_empty() {
                 names.insert(variable);
             }
@@ -2540,29 +3013,30 @@ pub fn key_toggle_variables(lines: &[IniLine]) -> BTreeSet<String> {
 
 /// Variables a mod's own slot menu drives, which no `[Key*]` section mentions:
 /// an assignment whose right-hand side reads the variable it assigns
-/// (`$jacket = 1 - $jacket`, `$page = $page + 1`). That idiom only makes sense
-/// for a control a user flips; a flag the mod derives from game state is
-/// assigned a literal or another variable's value, so it stays out of the
-/// preview's controls.
+/// (`$jacket = 1 - $jacket`, `$page = $page + 1`).
+///
+/// `[Present]` is deliberately skipped here: per-frame animation timers and
+/// fade counters (`$fade = $fade + 1`, `$minimizeAnim = $minimizeAnim + 1`,
+/// `$clickAge = $clickAge + 1`) live in `[Present]`, whereas actual menu click
+/// handlers live in `[CommandList*]` sections (`CommandListClick`,
+/// `CommandListClickedSlot`).
 pub fn self_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for section in parser::sections(lines) {
+        if section.name.eq_ignore_ascii_case("present") {
+            continue;
+        }
         for index in section.header + 1..section.end {
             let text = strip_comment(&lines[index].text);
             let Some((lhs, rhs)) = split_assignment(&text) else {
                 continue;
             };
             // `[Constants]` writes `global persist $var = ...` under any number
-            // of leading keywords; the tail after the last `$` is the name.
+            // of leading keywords; the tail after the last `$` / `\` is the name.
             if !lhs.contains('$') {
                 continue;
             }
-            let variable = lhs
-                .rsplit('$')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
+            let variable = normalize_var_name(lhs);
             if variable.is_empty() {
                 continue;
             }
@@ -2574,31 +3048,35 @@ pub fn self_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
     names
 }
 
-/// Variables the user's own keys flip: every `[Key*]` section, plus every
-/// command list those keys `run` (transitively), anywhere they assign a
-/// `$variable`.
-///
-/// A mod can flip a value in two shapes — `$x = 0, 1` written in the key, or a
-/// literal a command list the key runs writes (`[KeySwap] run =
-/// CommandListCycle` → `$sleeve = 1`) — and the preview must offer the control
-/// either way. A flag the mod derives from game state is written by `[Present]`
-/// or by a command list no key reaches, so it stays out of the controls.
+/// Variables the user's own keys flip: every non-mouse `[Key*]` section, plus
+/// every command list those keys `run` (transitively), across one or more INIs.
+#[cfg(test)]
 pub fn key_run_variables(lines: &[IniLine]) -> BTreeSet<String> {
+    key_run_variables_many(std::slice::from_ref(&lines))
+}
+
+pub fn key_run_variables_many(files: &[&[IniLine]]) -> BTreeSet<String> {
     let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for section in parser::sections(lines) {
-        let lower = section.name.to_ascii_lowercase();
-        let settings: Vec<String> = (section.header + 1..section.end)
-            .map(|index| strip_comment(&lines[index].text).to_string())
-            .filter(|text| !text.is_empty())
-            .collect();
-        sections.entry(lower).or_default().extend(settings);
+    let mut key_roots: Vec<String> = Vec::new();
+    for lines in files {
+        for section in parser::sections(lines) {
+            let lower = section.name.to_ascii_lowercase();
+            let is_key = lower.starts_with("key");
+            if is_key && is_mouse_button_key_section(lines, &section) {
+                continue;
+            }
+            let settings: Vec<String> = (section.header + 1..section.end)
+                .map(|index| strip_comment(&lines[index].text).to_string())
+                .filter(|text| !text.is_empty())
+                .collect();
+            sections.entry(lower.clone()).or_default().extend(settings);
+            if is_key {
+                key_roots.push(lower);
+            }
+        }
     }
 
-    let mut pending: Vec<String> = sections
-        .keys()
-        .filter(|name| name.starts_with("key"))
-        .cloned()
-        .collect();
+    let mut pending: Vec<String> = key_roots;
     let mut visited: HashSet<String> = HashSet::new();
     let mut names: BTreeSet<String> = BTreeSet::new();
 
@@ -2628,12 +3106,7 @@ pub fn key_run_variables(lines: &[IniLine]) -> BTreeSet<String> {
                 continue;
             }
 
-            let variable = lhs
-                .rsplit('$')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
+            let variable = normalize_var_name(lhs);
             if !variable.is_empty() {
                 names.insert(variable);
             }
@@ -2643,26 +3116,13 @@ pub fn key_run_variables(lines: &[IniLine]) -> BTreeSet<String> {
     names
 }
 
-/// True when `expression` reads `$name` as a whole variable rather than as the
-/// prefix of a longer one (`$page` must not match `$pagecount`).
+/// True when `expression` reads `$name` (with or without a `\namespace\` prefix)
+/// as a whole variable rather than as the prefix of a longer one (`$page` must
+/// not match `$pagecount`).
 fn reads_variable(expression: &str, name: &str) -> bool {
-    let lower = expression.to_ascii_lowercase();
-    let needle = format!("${name}");
-    let mut from = 0;
-
-    while let Some(found) = lower[from..].find(&needle) {
-        let after = from + found + needle.len();
-        let is_whole = lower[after..]
-            .chars()
-            .next()
-            .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'));
-        if is_whole {
-            return true;
-        }
-        from = after;
-    }
-
-    false
+    tokenize(expression)
+        .into_iter()
+        .any(|token| matches!(token, Token::Var(var) if var == name))
 }
 
 /// Variable names used as operands inside `if` / `elif` / `else if`
@@ -2734,12 +3194,7 @@ pub fn candidate_values(lines: &[IniLine], name: &str) -> BTreeSet<String> {
                     if !lhs.contains('$') {
                         continue;
                     }
-                    let variable = lhs
-                        .rsplit('$')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase();
+                    let variable = normalize_var_name(lhs);
                     if variable == name {
                         // `[Key*]` option lists write `$var = 0, 1, 2`; a
                         // single assignment writes just the one value.
@@ -2760,11 +3215,79 @@ fn collect_compared_values(expr: &str, name: &str, out: &mut BTreeSet<String>) {
     let tokens = tokenize(expr);
     for window in tokens.windows(3) {
         if let [Token::Var(variable), Token::Op(op), Token::Number(number)] = window {
-            if variable == name && (op == "==" || op == "!=") {
+            if variable == name && matches!(op.as_str(), "==" | "!=" | ">=" | "<=" | ">" | "<") {
                 out.insert(format_number(*number));
             }
         }
     }
+}
+
+/// Harvest human-readable toggle labels written in comment headers directly
+/// above click-handler or `[Key*]` blocks — e.g. `k/1.ini`'s
+/// `; Row 1: alt 5 - panties variant` right above `$\lindverne_lunabelle\swapkey0`.
+pub fn comment_toggle_labels(lines: &[IniLine]) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    let mut pending_label: Option<(usize, String)> = None;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.text.trim();
+        if trimmed.is_empty() {
+            pending_label = None;
+            continue;
+        }
+        if let Some(body) = trimmed.strip_prefix(';').or_else(|| trimmed.strip_prefix('#')) {
+            let body = body.trim();
+            // Match `; Row 1: alt 5 - panties variant` or `; alt 5 - skirt`
+            if let Some((_, desc)) = body.rsplit_once(" - ") {
+                let desc = desc.trim();
+                if !desc.is_empty() && desc.len() <= 40 && !desc.contains('=') && !desc.contains('$') {
+                    pending_label = Some((idx, title_case_label(desc)));
+                }
+            }
+            continue;
+        }
+
+        if let Some((comment_idx, ref label)) = pending_label {
+            if idx.saturating_sub(comment_idx) > 8 {
+                pending_label = None;
+                continue;
+            }
+            let code = strip_comment(trimmed).trim();
+            let lower = code.to_ascii_lowercase();
+            if lower.starts_with("if ")
+                || lower.starts_with("elif ")
+                || lower.starts_with("else")
+                || lower.starts_with("endif")
+            {
+                continue;
+            }
+            if let Some((lhs, rhs)) = split_assignment(code) {
+                let lhs = lhs.trim();
+                if lhs.starts_with('$') && !rhs.trim().is_empty() {
+                    let var = normalize_var_name(lhs);
+                    if !var.is_empty() && !var.starts_with("rowstate") && var != "cy" {
+                        labels.entry(var).or_insert_with(|| label.clone());
+                        pending_label = None;
+                    }
+                }
+            }
+        }
+    }
+
+    labels
+}
+
+fn title_case_label(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `1.0` / `"1"` → `Some("1")`; anything non-numeric → `None`.
@@ -2788,18 +3311,32 @@ fn format_number(number: f64) -> String {
 }
 
 /// Canonical fingerprint of everything a toggle can change about the rendered
-/// model: which renderable resources are bound on an active path, the colour
-/// map resolved for each part and index buffer, and the draw ranges the game
-/// submits (with the colour map of each range).
+/// 3D model: active position/index buffers, resolved colour maps, and active
+/// `drawindexed` ranges (with their colour map and recolour pass).
 ///
-/// Data maps (normal / light / specular / mask / glow / ...) and 1×1 null
-/// placeholders are deliberately excluded: the viewer never renders them and
-/// the loader never uses them as a colour source, so a toggle that only
-/// rebinds one of those slots cannot change the preview and must not earn a
-/// control. Two toggle states with the same fingerprint render the same model.
+/// Data maps (normal / light / material / fx / sheen / mask / glow / …), 1×1
+/// null placeholders, 2D UI panel art, and non-visual `vb1`/`vb2`/`vb3`
+/// blend/skinning-only swaps are excluded so ONLY toggles that visibly change
+/// the 3D model earn a preview control.
+#[cfg(test)]
 pub fn harvest_signature(harvest: &Harvest) -> Vec<String> {
+    harvest_signature_for_resources(harvest, None)
+}
+
+/// Like [`harvest_signature`], optionally restricting position/index/texture
+/// names to resources that actually exist as file-backed (or compute-sourced)
+/// mesh/texture resources in the mod.
+pub fn harvest_signature_for_resources(
+    harvest: &Harvest,
+    known_resources: Option<&HashSet<String>>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(
-        harvest.active.len() + harvest.textures.len() + harvest.index_texture.len() + harvest.draws.len(),
+        harvest.active_positions.len()
+            + harvest.active_indices.len()
+            + harvest.textures.len()
+            + harvest.index_texture.len()
+            + harvest.named_textures.len()
+            + harvest.draws.len(),
     );
 
     let hidden = |resource: &str| {
@@ -2807,41 +3344,57 @@ pub fn harvest_signature(harvest: &Harvest) -> Vec<String> {
             || looks_like_null_texture(resource)
             || looks_like_ui_texture(resource)
     };
-
-    for name in &harvest.active {
-        if hidden(name) {
-            continue;
+    let is_known = |resource: &str| match known_resources {
+        Some(set) => {
+            set.contains(resource)
+                || harvest
+                    .compute_sources
+                    .get(resource)
+                    .is_some_and(|sources| sources.iter().any(|s| set.contains(s)))
         }
-        out.push(format!("a:{name}"));
+        None => true,
+    };
+
+    for pos in &harvest.active_positions {
+        if !hidden(pos) && is_known(pos) {
+            out.push(format!("p:{pos}"));
+        }
+    }
+    for ib in &harvest.active_indices {
+        if !hidden(ib) && is_known(ib) {
+            out.push(format!("ib:{ib}"));
+        }
     }
     for (position, texture) in &harvest.textures {
-        if hidden(texture) {
-            continue;
+        if !hidden(texture) && is_known(texture) {
+            out.push(format!("t:{position}:{texture}"));
         }
-        out.push(format!("t:{position}:{texture}"));
     }
     for (index, texture) in &harvest.index_texture {
-        if hidden(texture) {
-            continue;
+        if !hidden(texture) && is_known(texture) {
+            out.push(format!("i:{index}:{texture}"));
         }
-        out.push(format!("i:{index}:{texture}"));
+    }
+    for (section, texture) in &harvest.named_textures {
+        if !hidden(texture) && is_known(texture) {
+            out.push(format!("n:{section}:{texture}"));
+        }
     }
     for (index, ranges) in &harvest.draws {
+        if !is_known(index) {
+            continue;
+        }
         for range in ranges {
-            // The geometry of a draw is always part of the fingerprint; only the
-            // colour map is dropped when it is menu art, so a flag that merely
-            // switches the mod's on-screen menu cannot look like a mesh change.
             let texture = range
                 .texture
                 .as_deref()
-                .filter(|texture| !hidden(texture))
+                .filter(|texture| !hidden(texture) && is_known(texture))
                 .unwrap_or("");
-            // The recolour a range runs is part of what it renders: two states
-            // that pick different passes over the same atlas do not look alike.
             out.push(format!(
-                "d:{index}:{}:{}:{texture}:{}",
+                "d:{index}:{}:{}:{}:{texture}:{}",
                 range.count,
                 range.start,
+                range.base_vertex,
                 range.recolor.as_deref().unwrap_or("")
             ));
         }
@@ -3065,7 +3618,9 @@ mod tests {
         DrawRange {
             count,
             start,
+            base_vertex: 0,
             texture: None,
+            normal: None,
             recolor: None,
         }
     }

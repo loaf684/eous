@@ -437,10 +437,18 @@ pub async fn rails(cache_dir: &Path, nsfw: Option<String>) -> AppResult<Vec<Brow
             .push(item);
     }
 
+    let character_root = crate::api::active_game()
+        .character_path
+        .first()
+        .map(|segment| segment.to_lowercase());
     let character = groups
         .into_iter()
         .filter(|(key, (_, items))| {
-            key.contains(CHARACTER_CATEGORY) && items.len() >= SHELF_MIN_ITEMS
+            let matches_root = key.contains(CHARACTER_CATEGORY)
+                || character_root
+                    .as_deref()
+                    .map_or(false, |root| key == root);
+            matches_root && items.len() >= SHELF_MIN_ITEMS
         })
         .max_by_key(|(_, (_, items))| items.len());
 
@@ -478,14 +486,23 @@ pub async fn rails(cache_dir: &Path, nsfw: Option<String>) -> AppResult<Vec<Brow
 /// apiv11 endpoint for the subcategory tree, so characters are matched by name
 /// against each record's subcategory instead.
 pub async fn categories(cache_dir: &Path) -> AppResult<Vec<CategoryChip>> {
-    let key = format!("categories|game-{}|game-roots", game_id());
+    categories_for_game(cache_dir, game_id()).await
+}
+
+/// Root mod categories for a specific GameBanana game id, pinned for the caller
+/// so a mid-flight game switch cannot cross-pollinate category trees.
+pub async fn categories_for_game(
+    cache_dir: &Path,
+    target_game_id: u64,
+) -> AppResult<Vec<CategoryChip>> {
+    let key = format!("categories|game-{target_game_id}|game-roots");
 
     if let Some(chips) = cache::read::<Vec<CategoryChip>>(cache_dir, &key, CATEGORY_TTL) {
         return Ok(chips);
     }
 
     let raw: RawGameProfile =
-        get_json(&format!("{BASE}/Game/{}/ProfilePage", game_id())).await?;
+        get_json(&format!("{BASE}/Game/{target_game_id}/ProfilePage")).await?;
 
     let chips: Vec<CategoryChip> = raw
         .root_categories

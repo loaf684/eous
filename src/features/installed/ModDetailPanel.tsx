@@ -3,9 +3,7 @@ import {
   lazy,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -22,11 +20,17 @@ import {
   HardDrive,
   Image as ImageIcon,
   Keyboard,
+  Layers,
   Loader2,
   Maximize2,
   Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Search,
   Tag,
   Trash2,
   Undo2,
@@ -55,8 +59,17 @@ import { formatBytes, formatIsoDate } from "@/lib/format";
 import { useHotkeysStore } from "@/store/hotkeys";
 import { useModsStore } from "@/store/mods";
 import { usePreviewStore } from "@/store/preview";
+import { useSettingsStore } from "@/store/settings";
 import type { InstalledMod, ModHotkey } from "@/types/mods";
-import type { MeshPart, PreviewToggle, PreviewToggleSave, PreviewToggleSync } from "@/types/preview";
+import type {
+  CameraPreset,
+  MeshPart,
+  PreviewToggle,
+  PreviewToggleSave,
+  PreviewToggleSync,
+  ShadingMode,
+  StageBackdrop,
+} from "@/types/preview";
 import { describeHotkey } from "./hotkeyLabels";
 
 interface ModDetailPanelProps {
@@ -67,7 +80,28 @@ interface ModDetailPanelProps {
   onOpen: () => void;
   onDelete: () => void;
   onRenamed: (baseName: string) => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  position?: { index: number; total: number };
 }
+
+const SHADING_OPTIONS: { value: ShadingMode; label: string; title: string }[] = [
+  { value: "studio", label: "Studio", title: "3-point studio PBR lighting + subtle rim" },
+  { value: "anime", label: "Anime", title: "Stylized warm-shadow cel shading + rim" },
+  { value: "flat", label: "Flat", title: "Unlit diffuse texture view" },
+];
+
+const BACKDROP_OPTIONS: { value: StageBackdrop; label: string; swatch: string }[] = [
+  { value: "dark", label: "Dark studio backdrop", swatch: "bg-[#1a212c]" },
+  { value: "neutral", label: "Neutral mid-grey backdrop", swatch: "bg-[#434a56]" },
+  { value: "light", label: "Light studio backdrop", swatch: "bg-[#dde2eb]" },
+];
+
+const CAMERA_PRESETS: { value: CameraPreset; label: string }[] = [
+  { value: "front", label: "Front" },
+  { value: "back", label: "Back" },
+  { value: "face", label: "Face" },
+];
 
 type ViewerMode = "image" | "3d";
 
@@ -87,14 +121,9 @@ function hotkeyKey(hotkey: ModHotkey): string {
 }
 
 /**
- * Width of one value in a preview toggle. The rail is as wide as its values;
- * it steps onto further lines only when they do not fit the row at all.
- */
-const OPTION_WIDTH = 20;
-
-/**
  * The option buttons for one preview toggle. Kept apart from the label so the
- * compact strip and the many-toggle grid can lay them out differently.
+ * compact strip and the many-toggle grid can lay them out cleanly with organic
+ * pill widths (never clipping multi-digit indices or On/Off text).
  */
 export function ToggleOptions({
   toggle,
@@ -107,11 +136,6 @@ export function ToggleOptions({
   selected: string;
   busy: boolean;
   onSelect: (value: string) => void;
-  /**
-   * `rail` traces the row's leftover width, so a set too wide for it steps onto
-   * further lines instead of squeezing the buttons. The compact strip and the
-   * grid keep one line.
-   */
   layout?: "inline" | "rail";
 }) {
   // A plain 0/1 pair reads better as Off/On than as two bare numbers.
@@ -122,86 +146,39 @@ export function ToggleOptions({
 
   const renderOption = (option: string) => {
     const active = selected === option;
+    const display = binary ? (option === "1" ? "On" : "Off") : option;
 
     return (
       <button
         key={option}
         type="button"
         disabled={busy}
-        // Choosing the value already in effect is not a change: no state update,
-        // no preview rebuild, no dirty flag, no save attempt.
         onClick={active ? undefined : () => onSelect(option)}
         aria-pressed={active}
-        aria-label={`${toggle.label}: ${option}`}
-        title={active ? "Already selected" : undefined}
+        aria-label={`${toggle.label}: ${display}`}
+        title={active ? "Selected" : `Switch ${toggle.label} to ${display}`}
         className={cn(
-          "rounded-full py-0.5 text-center text-[10px] font-medium transition-colors disabled:opacity-40",
+          "min-w-[24px] rounded-full px-1.5 py-0.5 text-center text-[10px] font-medium transition-colors disabled:opacity-40",
           active
-            ? "cursor-default bg-acid-400/15 text-acid-300"
-            : "text-zinc-500 hover:text-zinc-200",
+            ? "cursor-default bg-acid-400/20 text-acid-300 shadow-[inset_0_0_0_1px_rgba(202,255,66,0.28)]"
+            : "text-zinc-500 hover:bg-white/5 hover:text-zinc-200",
         )}
-        style={{ width: OPTION_WIDTH }}
       >
-        {binary ? (option === "1" ? "On" : "Off") : option}
+        {display}
       </button>
     );
   };
 
-  const boxRef = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    if (layout !== "rail") return;
-
-    const box = boxRef.current;
-    if (!box) return;
-
-    const fitToLongestLine = () => {
-      // Measure at the row's natural width so the wrapping is the real one, then
-      // set the width to the widest line.
-      box.style.width = "";
-      const boxRect = box.getBoundingClientRect();
-      const lines = new Map<number, number>();
-      for (const child of Array.from(box.children)) {
-        const rect = child.getBoundingClientRect();
-        const line = Math.round(rect.top - boxRect.top);
-        lines.set(line, Math.max(lines.get(line) ?? 0, rect.right - boxRect.left));
-      }
-      const widest = Math.max(0, ...lines.values());
-      // The widest line is measured from the border box, so the right padding and
-      // border still have to be added back before it becomes the box's width, and
-      // a pixel of slack absorbs fractional layout rounding.
-      const styles = getComputedStyle(box);
-      const inset =
-        Number.parseFloat(styles.paddingRight || "0") +
-        Number.parseFloat(styles.borderRightWidth || "0");
-      box.style.width = widest > 0 ? `${Math.ceil(widest + inset) + 1}px` : "";
-    };
-
-    fitToLongestLine();
-
-    // A wider or narrower rail changes where the values wrap.
-    const observer = new ResizeObserver(fitToLongestLine);
-    observer.observe(box.parentElement ?? box);
-    return () => observer.disconnect();
-  }, [layout, toggle.options, selected, busy]);
-
   if (layout !== "rail") {
     return (
-      <div className="inline-flex max-w-full rounded-full border border-ink-700 bg-ink-950/40 p-0.5">
+      <div className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full border border-ink-700 bg-ink-950/50 p-0.5">
         {toggle.options.map(renderOption)}
       </div>
     );
   }
 
-  // One box that runs from the label to the rail's right edge: values sit on
-  // one line and only move under when that width runs out. The cap leaves the
-  // box wider than the line that ends up on top, so it is then narrowed to the
-  // longest line: no dead space on the right, nothing shifted on the left.
   return (
-    <div
-      ref={boxRef}
-      className="flex max-w-full flex-wrap items-center justify-start rounded-2xl border border-ink-700 bg-ink-950/40 px-0.5 py-0.5"
-    >
+    <div className="inline-flex max-w-full flex-wrap items-center justify-end gap-0.5 rounded-xl border border-ink-700/90 bg-ink-950/50 p-0.5">
       {toggle.options.map(renderOption)}
     </div>
   );
@@ -351,9 +328,9 @@ export function ToggleActions({
           onClick={onDiscard}
           disabled={busy}
           className="rounded-full px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-zinc-300 transition-colors hover:text-zinc-50 disabled:opacity-40"
-          title="Drop the staged values and put the preview back on the values the game loads"
+          title="Discard unsaved preview toggles and revert to saved values"
         >
-          Reset
+          Discard
         </button>
       ) : null}
     </div>
@@ -364,10 +341,11 @@ interface PartChipsProps {
   parts: MeshPart[];
   hiddenParts: string[];
   onToggle: (name: string) => void;
+  onSolo: (name: string) => void;
 }
 
-/** Part visibility chips: one per draw range, off ones dimmed. */
-function PartChips({ parts, hiddenParts, onToggle }: PartChipsProps) {
+/** Part visibility chips: click to toggle, Alt+click to solo one part. */
+function PartChips({ parts, hiddenParts, onToggle, onSolo }: PartChipsProps) {
   return (
     <>
       {parts.map((part) => {
@@ -376,7 +354,10 @@ function PartChips({ parts, hiddenParts, onToggle }: PartChipsProps) {
           <button
             key={part.name}
             type="button"
-            onClick={() => onToggle(part.name)}
+            onClick={(event) => {
+              if (event.altKey || event.shiftKey) onSolo(part.name);
+              else onToggle(part.name);
+            }}
             aria-pressed={visible}
             className={cn(
               "rounded-full border px-2 py-0.5 text-[10px] transition-colors",
@@ -384,7 +365,7 @@ function PartChips({ parts, hiddenParts, onToggle }: PartChipsProps) {
                 ? "border-acid-400/40 bg-acid-400/10 text-acid-300"
                 : "border-ink-700 text-zinc-600 hover:text-zinc-400",
             )}
-            title={`${part.triangleCount.toLocaleString()} triangles`}
+            title={`${part.triangleCount.toLocaleString()} triangles · Click to toggle · Alt+click to solo`}
           >
             {part.name}
           </button>
@@ -402,7 +383,13 @@ export function ModDetailPanel({
   onOpen,
   onDelete,
   onRenamed,
+  onPrev,
+  onNext,
+  position,
 }: ModDetailPanelProps) {
+  const activeGame = useSettingsStore(
+    (state) => state.view?.games.find((game) => game.active) ?? null,
+  );
   const details = useModsStore((state) => state.details[mod.folderName]);
   const detailLoading = useModsStore(
     (state) => state.detailLoading === mod.folderName,
@@ -438,17 +425,33 @@ export function ModDetailPanel({
   const hiddenParts = usePreviewStore((state) => state.hiddenParts);
   const wireframe = usePreviewStore((state) => state.wireframe);
   const outline = usePreviewStore((state) => state.outline);
+  const shadingMode = usePreviewStore((state) => state.shadingMode);
+  const backdrop = usePreviewStore((state) => state.backdrop);
+  const turntable = usePreviewStore((state) => state.turntable);
+  const showFloor = usePreviewStore((state) => state.showFloor);
+  const yawOffset = usePreviewStore((state) => state.yawOffset);
+  const cameraPreset = usePreviewStore((state) => state.cameraPreset);
   const toggleValues = usePreviewStore((state) => state.toggleValues);
   const savedValues = usePreviewStore((state) => state.savedValues);
   const toggleSave = usePreviewStore((state) => state.toggleSave);
   const toggleSync = usePreviewStore((state) => state.toggleSync);
   const togglePart = usePreviewStore((state) => state.togglePart);
+  const setAllPartsVisible = usePreviewStore((state) => state.setAllPartsVisible);
   const resetParts = usePreviewStore((state) => state.resetParts);
   const setWireframe = usePreviewStore((state) => state.setWireframe);
   const setOutline = usePreviewStore((state) => state.setOutline);
+  const setShadingMode = usePreviewStore((state) => state.setShadingMode);
+  const setBackdrop = usePreviewStore((state) => state.setBackdrop);
+  const setTurntable = usePreviewStore((state) => state.setTurntable);
+  const setShowFloor = usePreviewStore((state) => state.setShowFloor);
+  const rotateYaw90 = usePreviewStore((state) => state.rotateYaw90);
+  const triggerCameraPreset = usePreviewStore((state) => state.triggerCameraPreset);
   const setToggle = usePreviewStore((state) => state.setToggle);
   const saveToggles = usePreviewStore((state) => state.saveToggles);
   const discardToggles = usePreviewStore((state) => state.discardToggles);
+
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [toggleSearch, setToggleSearch] = useState("");
 
   const [activeImage, setActiveImage] = useState(0);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
@@ -513,6 +516,7 @@ export function ModDetailPanel({
     setEditingCharacter(false);
     setCapturingHotkey(null);
     setHotkeyDrafts({});
+    setToggleSearch("");
     setDismissedDetailError(null);
     setDismissedHotkeyError(null);
   }, [mod.folderName]);
@@ -641,7 +645,63 @@ export function ModDetailPanel({
     }
     return false;
   }, [toggleValues, savedValues, previewForMod]);
-  const toggleActions = (
+  const showToggleActions =
+    togglesOverridden || Boolean(toggleSave) || hasSavedToggles;
+
+  const filteredToggles = useMemo(() => {
+    const all = previewForMod?.toggles ?? [];
+    const term = toggleSearch.trim().toLowerCase();
+    if (!term) return all;
+    return all.filter(
+      (toggle) =>
+        toggle.label.toLowerCase().includes(term) ||
+        toggle.name.toLowerCase().includes(term),
+    );
+  }, [previewForMod?.toggles, toggleSearch]);
+
+  const soloPart = useCallback(
+    (name: string) => {
+      const parts = previewForMod?.parts ?? [];
+      if (parts.length <= 1) return;
+      const others = parts.filter((part) => part.name !== name).map((part) => part.name);
+      const alreadySolo =
+        hiddenParts.length === others.length &&
+        others.every((other) => hiddenParts.includes(other));
+      if (alreadySolo) {
+        setAllPartsVisible(true);
+      } else {
+        setAllPartsVisible(true);
+        for (const other of others) togglePart(other);
+      }
+    },
+    [previewForMod?.parts, hiddenParts, setAllPartsVisible, togglePart],
+  );
+
+  // Keyboard shortcuts: Escape closes expanded stage/panel; Left/Right arrows
+  // step through preview images when viewing the image carousel.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (!typing && viewerMode === "image" && images.length > 1) {
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          setActiveImage((current) =>
+            current === 0 ? images.length - 1 : current - 1,
+          );
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault();
+          setActiveImage((current) =>
+            current === images.length - 1 ? 0 : current + 1,
+          );
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewerMode, images.length]);
+
+  const toggleActions = showToggleActions ? (
     <ToggleActions
       staged={togglesOverridden}
       dirty={togglesDirty}
@@ -652,7 +712,7 @@ export function ModDetailPanel({
       onSave={() => void saveToggles()}
       onDiscard={() => void discardToggles()}
     />
-  );
+  ) : null;
 
   // The expanded stage belongs to the 3D viewer only; switching to the image
   // carousel or losing the mesh docks it back into the panel. A preview with no
@@ -858,9 +918,36 @@ export function ModDetailPanel({
             </div>
           </div>
 
-          <IconButton label="Close details" onClick={onClose} className="shrink-0">
-            <X className="h-4 w-4" aria-hidden />
-          </IconButton>
+          <div className="flex shrink-0 items-center gap-1">
+            {onPrev || onNext ? (
+              <div className="mr-1 flex items-center gap-0.5 rounded-lg border border-ink-800 bg-ink-900/70 p-0.5">
+                <IconButton
+                  label="Previous mod"
+                  onClick={onPrev}
+                  disabled={!onPrev}
+                  className="h-6 w-6"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
+                </IconButton>
+                {position ? (
+                  <span className="px-1.5 font-mono text-[10px] text-zinc-500">
+                    {position.index}/{position.total}
+                  </span>
+                ) : null}
+                <IconButton
+                  label="Next mod"
+                  onClick={onNext}
+                  disabled={!onNext}
+                  className="h-6 w-6"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+                </IconButton>
+              </div>
+            ) : null}
+            <IconButton label="Close details" onClick={onClose} className="shrink-0">
+              <X className="h-4 w-4" aria-hidden />
+            </IconButton>
+          </div>
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -910,6 +997,13 @@ export function ModDetailPanel({
                         hiddenParts={hiddenParts}
                         wireframe={wireframe}
                         outline={outline}
+                        shadingMode={shadingMode}
+                        backdrop={backdrop}
+                        turntable={turntable}
+                        showFloor={showFloor}
+                        yawOffset={yawOffset}
+                        cameraPreset={cameraPreset}
+                        importer={previewForMod.importer}
                         frameKey={mod.folderName}
                         className="h-full w-full border-0"
                       />
@@ -984,9 +1078,118 @@ export function ModDetailPanel({
                 </div>
               ) : null}
 
+              {viewerMode === "3d" && previewBusy && previewForMod ? (
+                <div className="pointer-events-none absolute left-1/2 top-12 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-acid-400/30 bg-ink-950/85 px-3 py-1 text-[10px] font-medium text-acid-300 shadow-pop backdrop-blur">
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+                  Updating mesh…
+                </div>
+              ) : null}
+
+              {viewerMode === "3d" && previewForMod && hasPreviewParts ? (
+                <div
+                  className={cn(
+                    "absolute bottom-3 left-1/2 z-10 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-ink-950/80 px-2 py-1 shadow-pop backdrop-blur",
+                    stageExpanded && !railCollapsed && "left-[calc(50%+138px)]",
+                  )}
+                >
+                  <div className="flex items-center gap-0.5" role="group" aria-label="Shading mode">
+                    {SHADING_OPTIONS.map((option) => (
+                      <StageToggle
+                        key={option.value}
+                        active={shadingMode === option.value}
+                        label={option.label}
+                        title={option.title}
+                        onClick={() => setShadingMode(option.value)}
+                      />
+                    ))}
+                  </div>
+                  <span aria-hidden className="mx-0.5 h-3.5 w-px bg-white/10" />
+                  <div className="flex items-center gap-1 px-0.5" role="group" aria-label="Backdrop">
+                    {BACKDROP_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setBackdrop(option.value)}
+                        aria-label={option.label}
+                        aria-pressed={backdrop === option.value}
+                        title={option.label}
+                        className={cn(
+                          "h-3.5 w-3.5 rounded-full border transition-transform",
+                          option.swatch,
+                          backdrop === option.value
+                            ? "scale-110 border-acid-400 ring-1 ring-acid-400/50"
+                            : "border-white/25 hover:scale-105",
+                        )}
+                      />
+                    ))}
+                  </div>
+                  <span aria-hidden className="mx-0.5 h-3.5 w-px bg-white/10" />
+                  <div className="flex items-center gap-0.5" role="group" aria-label="Camera angle">
+                    {CAMERA_PRESETS.map((preset) => (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => triggerCameraPreset(preset.value)}
+                        title={`Move camera to ${preset.label.toLowerCase()} view`}
+                        className="rounded-full px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.1em] text-zinc-400 transition-colors hover:bg-white/5 hover:text-zinc-100"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => triggerCameraPreset("front")}
+                      title="Reset camera framing"
+                      aria-label="Reset camera framing"
+                      className="rounded-full p-1 text-zinc-400 transition-colors hover:bg-white/5 hover:text-zinc-100"
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden />
+                    </button>
+                  </div>
+                  <span aria-hidden className="mx-0.5 h-3.5 w-px bg-white/10" />
+                  <button
+                    type="button"
+                    onClick={() => setTurntable(!turntable)}
+                    aria-pressed={turntable}
+                    title={turntable ? "Stop turntable spin" : "Spin model slowly (turntable)"}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.1em] transition-colors",
+                      turntable
+                        ? "bg-acid-400/15 text-acid-300"
+                        : "text-zinc-400 hover:bg-white/5 hover:text-zinc-100",
+                    )}
+                  >
+                    <RotateCw className={cn("h-3 w-3", turntable && "animate-spin")} aria-hidden />
+                    {stageExpanded ? <span>Spin</span> : null}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={rotateYaw90}
+                    title="Rotate model 90° (for sideways exports)"
+                    className="rounded-full px-1.5 py-0.5 font-mono text-[9px] text-zinc-400 transition-colors hover:bg-white/5 hover:text-zinc-100"
+                  >
+                    90°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFloor(!showFloor)}
+                    aria-pressed={showFloor}
+                    title={showFloor ? "Hide studio floor & contact shadow" : "Show studio floor & contact shadow"}
+                    className={cn(
+                      "rounded-full p-1 transition-colors",
+                      showFloor
+                        ? "bg-acid-400/15 text-acid-300"
+                        : "text-zinc-500 hover:bg-white/5 hover:text-zinc-200",
+                    )}
+                  >
+                    <Layers className="h-3 w-3" aria-hidden />
+                  </button>
+                </div>
+              ) : null}
+
               {viewerMode === "3d" && mispairedParts.length > 0 ? (
                 <p
-                  className="absolute bottom-3 right-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
+                  className="absolute bottom-14 right-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
                   title={mispairedParts.join("\n")}
                 >
                   {`${mispairedParts.length} part${
@@ -997,7 +1200,7 @@ export function ModDetailPanel({
 
               {viewerMode === "3d" && undecodedTextures.length > 0 ? (
                 <p
-                  className="absolute bottom-3 left-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
+                  className="absolute bottom-14 left-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
                   title={undecodedTextures.join("\n")}
                 >
                   {`${undecodedTextures.length} texture${
@@ -1192,75 +1395,147 @@ export function ModDetailPanel({
             (previewForMod.toggles.length > 0 ||
               (stageExpanded && previewForMod.parts.length > 1)) ? (
               stageExpanded ? (
-                // Expanded, the stage has the whole window: the switches run down
-                // its left edge as one column, where a list of a dozen is read
-                // top to bottom instead of spread across the frame.
-                <aside className="absolute bottom-3 left-3 top-3 z-10 flex w-[264px] flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-950/80 backdrop-blur">
-                  <div className="flex items-center justify-between gap-2 border-b border-white/5 px-3 py-2">
-                    <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-500">
-                      In-game toggles
-                    </span>
-                    <span className="font-mono text-[10px] text-zinc-600">
-                      {toggleCount}
-                    </span>
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto px-3 py-1">
-                    {previewForMod.toggles.map((toggle) => (
-                      <div
-                        key={toggle.name}
-                        className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-white/5 py-1.5 last:border-b-0"
-                        title={`$${toggle.name}`}
-                      >
-                        {/* The name grows into whatever the rail leaves and
-                            wraps onto further lines rather than being cut to an
-                            ellipsis: it is the only thing naming the switch. A
-                            generated `$ms_toggle_<hash>` leaves the rail no
-                            room at all; the rail then drops onto the next line,
-                            still against the row's right edge (`ml-auto` takes
-                            the free space of whichever line it lands on),
-                            instead of stacking its values in a narrow column. */}
-                        <span className="min-w-0 grow break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-400">
-                          {toggle.label}
+                railCollapsed ? (
+                  <button
+                    type="button"
+                    onClick={() => setRailCollapsed(false)}
+                    className="absolute left-3 top-3 z-10 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-ink-950/80 px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-300 shadow-pop backdrop-blur transition-colors hover:border-acid-400/40 hover:text-zinc-50"
+                    title="Show toggles & parts sidebar"
+                  >
+                    <PanelLeftOpen className="h-3.5 w-3.5 text-acid-300" aria-hidden />
+                    {toggleCount > 0 ? `Toggles (${toggleCount})` : "Parts"}
+                  </button>
+                ) : (
+                  <aside className="absolute bottom-3 left-3 top-3 z-10 flex w-[276px] flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-950/85 shadow-pop backdrop-blur">
+                    <div className="flex items-center justify-between gap-2 border-b border-white/5 px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-400">
+                          {toggleCount > 0 ? "In-game toggles" : "Parts"}
                         </span>
-                        <div className="ml-auto flex min-w-0">
-                          <ToggleOptions
-                            toggle={toggle}
-                            layout="rail"
-                            selected={toggleValues[toggle.name] ?? toggle.value}
-                            busy={previewBusy}
-                            onSelect={(value) =>
-                              void setToggle(toggle.name, value)
-                            }
+                        <span className="font-mono text-[10px] text-zinc-600">
+                          {toggleCount > 0 ? toggleCount : previewForMod.parts.length}
+                        </span>
+                      </div>
+                      <IconButton
+                        label="Collapse sidebar"
+                        onClick={() => setRailCollapsed(true)}
+                        className="h-6 w-6"
+                      >
+                        <PanelLeftClose className="h-3.5 w-3.5" aria-hidden />
+                      </IconButton>
+                    </div>
+                    {toggleCount > 8 ? (
+                      <div className="border-b border-white/5 px-3 py-1.5">
+                        <label className="flex h-7 items-center gap-1.5 rounded-lg border border-white/10 bg-ink-900/70 px-2">
+                          <Search className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden />
+                          <input
+                            type="search"
+                            value={toggleSearch}
+                            onChange={(event) => setToggleSearch(event.target.value)}
+                            placeholder="Filter toggles…"
+                            aria-label="Filter in-game toggles"
+                            className="h-full w-full bg-transparent text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+                          />
+                          {toggleSearch ? (
+                            <button
+                              type="button"
+                              onClick={() => setToggleSearch("")}
+                              aria-label="Clear toggle filter"
+                              className="text-zinc-500 hover:text-zinc-200"
+                            >
+                              <X className="h-3 w-3" aria-hidden />
+                            </button>
+                          ) : null}
+                        </label>
+                      </div>
+                    ) : null}
+                    {toggleCount > 0 ? (
+                      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-1">
+                        {filteredToggles.map((toggle) => {
+                          const currentVal = toggleValues[toggle.name] ?? toggle.value;
+                          const rowDirty =
+                            toggleValues[toggle.name] !== undefined &&
+                            toggleValues[toggle.name] !== (savedValues[toggle.name] ?? "");
+                          return (
+                            <div
+                              key={toggle.name}
+                              className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-white/5 py-1.5 last:border-b-0"
+                              title={`$${toggle.name}`}
+                            >
+                              <span className="flex min-w-0 grow items-center gap-1.5 break-words text-[10px] font-medium uppercase leading-snug tracking-[0.1em] text-zinc-300">
+                                {rowDirty ? (
+                                  <span
+                                    aria-hidden
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300"
+                                    title="Modified (not saved)"
+                                  />
+                                ) : null}
+                                {toggle.label}
+                              </span>
+                              <div className="ml-auto flex min-w-0">
+                                <ToggleOptions
+                                  toggle={toggle}
+                                  layout="rail"
+                                  selected={currentVal}
+                                  busy={previewBusy}
+                                  onSelect={(value) =>
+                                    void setToggle(toggle.name, value)
+                                  }
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {filteredToggles.length === 0 ? (
+                          <p className="py-4 text-center text-[11px] text-zinc-500">
+                            No toggles match “{toggleSearch}”.
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {previewForMod.parts.length > 1 ? (
+                      <div
+                        className={cn(
+                          "px-3 py-2",
+                          toggleCount > 0 && "border-t border-white/5",
+                        )}
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-500">
+                            Parts
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {hiddenParts.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => setAllPartsVisible(true)}
+                                className="text-[9px] uppercase tracking-[0.1em] text-acid-300 hover:text-acid-200"
+                              >
+                                Show all
+                              </button>
+                            ) : null}
+                            <span className="font-mono text-[10px] text-zinc-600">
+                              {previewForMod.parts.length}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                          <PartChips
+                            parts={previewForMod.parts}
+                            hiddenParts={hiddenParts}
+                            onToggle={togglePart}
+                            onSolo={soloPart}
                           />
                         </div>
                       </div>
-                    ))}
-                  </div>
-                  {previewForMod.parts.length > 1 ? (
-                    <div className="border-t border-white/5 px-3 py-2">
-                      <div className="mb-1.5 flex items-center justify-between">
-                        <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-500">
-                          Parts
-                        </span>
-                        <span className="font-mono text-[10px] text-zinc-600">
-                          {previewForMod.parts.length}
-                        </span>
+                    ) : null}
+                    {toggleActions ? (
+                      <div className="border-t border-white/5 px-3 py-2">
+                        {toggleActions}
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <PartChips
-                          parts={previewForMod.parts}
-                          hiddenParts={hiddenParts}
-                          onToggle={togglePart}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
-                  {toggleActions ? (
-                    <div className="border-t border-white/5 px-3 py-2">
-                      {toggleActions}
-                    </div>
-                  ) : null}
-                </aside>
+                    ) : null}
+                  </aside>
+                )
               ) : compactToggles ? (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-ink-800/80 px-6 py-2.5">
                   <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-600">
@@ -1269,61 +1544,96 @@ export function ModDetailPanel({
                   <span className="font-mono text-[10px] text-zinc-600">
                     {toggleCount}
                   </span>
-                  {previewForMod.toggles.map((toggle) => (
-                    <div
-                      key={toggle.name}
-                      className="flex items-center gap-1.5"
-                      title={`$${toggle.name}`}
-                    >
-                      <span className="text-[10px] uppercase tracking-[0.12em] text-zinc-500">
-                        {toggle.label}
-                      </span>
-                      <ToggleOptions
-                        toggle={toggle}
-                        selected={toggleValues[toggle.name] ?? toggle.value}
-                        busy={previewBusy}
-                        onSelect={(value) => void setToggle(toggle.name, value)}
-                      />
-                    </div>
-                  ))}
+                  {previewForMod.toggles.map((toggle) => {
+                    const rowDirty =
+                      toggleValues[toggle.name] !== undefined &&
+                      toggleValues[toggle.name] !== (savedValues[toggle.name] ?? "");
+                    return (
+                      <div
+                        key={toggle.name}
+                        className="flex items-center gap-1.5"
+                        title={`$${toggle.name}`}
+                      >
+                        <span className="flex items-center gap-1 text-[10px] uppercase tracking-[0.12em] text-zinc-400">
+                          {rowDirty ? (
+                            <span
+                              aria-hidden
+                              className="h-1.5 w-1.5 rounded-full bg-amber-300"
+                            />
+                          ) : null}
+                          {toggle.label}
+                        </span>
+                        <ToggleOptions
+                          toggle={toggle}
+                          selected={toggleValues[toggle.name] ?? toggle.value}
+                          busy={previewBusy}
+                          onSelect={(value) => void setToggle(toggle.name, value)}
+                        />
+                      </div>
+                    );
+                  })}
                   {toggleActions}
                 </div>
               ) : (
                 <div className="border-b border-ink-800/80 px-6 py-2.5">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[10px] uppercase tracking-[0.14em] text-zinc-600">
                       In-game toggles
                     </span>
                     <span className="font-mono text-[10px] text-zinc-600">
                       {toggleCount}
                     </span>
+                    <label className="ml-1 flex h-6 w-36 items-center gap-1 rounded-md border border-ink-800 bg-ink-900/70 px-2">
+                      <Search className="h-2.5 w-2.5 shrink-0 text-zinc-600" aria-hidden />
+                      <input
+                        type="search"
+                        value={toggleSearch}
+                        onChange={(event) => setToggleSearch(event.target.value)}
+                        placeholder="Filter…"
+                        aria-label="Filter in-game toggles"
+                        className="h-full w-full bg-transparent text-[10px] text-zinc-300 placeholder:text-zinc-600 focus:outline-none"
+                      />
+                    </label>
                     {toggleActions}
                   </div>
-                  <div className="mt-2 grid max-h-44 grid-cols-1 gap-x-6 gap-y-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
-                    {previewForMod.toggles.map((toggle) => (
-                      <div
-                        key={toggle.name}
-                        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
-                        title={`$${toggle.name}`}
-                      >
-                        <span className="min-w-0 grow break-words text-[10px] uppercase leading-snug tracking-[0.12em] text-zinc-500">
-                          {toggle.label}
-                        </span>
-                        {/* Same as the expanded rail: the values keep the
-                            row's right edge when the name pushes them onto
-                            their own line. */}
-                        <div className="ml-auto">
-                          <ToggleOptions
-                            toggle={toggle}
-                            selected={toggleValues[toggle.name] ?? toggle.value}
-                            busy={previewBusy}
-                            onSelect={(value) =>
-                              void setToggle(toggle.name, value)
-                            }
-                          />
+                  <div className="mt-2 grid max-h-48 grid-cols-1 gap-x-6 gap-y-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                    {filteredToggles.map((toggle) => {
+                      const rowDirty =
+                        toggleValues[toggle.name] !== undefined &&
+                        toggleValues[toggle.name] !== (savedValues[toggle.name] ?? "");
+                      return (
+                        <div
+                          key={toggle.name}
+                          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+                          title={`$${toggle.name}`}
+                        >
+                          <span className="flex min-w-0 grow items-center gap-1.5 break-words text-[10px] uppercase leading-snug tracking-[0.1em] text-zinc-400">
+                            {rowDirty ? (
+                              <span
+                                aria-hidden
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300"
+                              />
+                            ) : null}
+                            {toggle.label}
+                          </span>
+                          <div className="ml-auto">
+                            <ToggleOptions
+                              toggle={toggle}
+                              selected={toggleValues[toggle.name] ?? toggle.value}
+                              busy={previewBusy}
+                              onSelect={(value) =>
+                                void setToggle(toggle.name, value)
+                              }
+                            />
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
+                    {filteredToggles.length === 0 ? (
+                      <p className="col-span-full py-2 text-[11px] text-zinc-500">
+                        No toggles match “{toggleSearch}”.
+                      </p>
+                    ) : null}
                   </div>
                 </div>
               )
@@ -1336,7 +1646,7 @@ export function ModDetailPanel({
               <div className="flex flex-wrap items-center gap-1.5 border-b border-ink-800/80 px-6 py-2.5">
                 <span
                   className="mr-1 text-[10px] uppercase tracking-[0.14em] text-zinc-600"
-                  title="Click a part chip to show or hide that part"
+                  title="Click a part chip to toggle · Alt+click to solo"
                 >
                   Parts
                 </span>
@@ -1344,7 +1654,17 @@ export function ModDetailPanel({
                   parts={previewForMod.parts}
                   hiddenParts={hiddenParts}
                   onToggle={togglePart}
+                  onSolo={soloPart}
                 />
+                {hiddenParts.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setAllPartsVisible(true)}
+                    className="ml-auto text-[10px] uppercase tracking-[0.12em] text-acid-300 hover:text-acid-200"
+                  >
+                    Show all
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </section>
@@ -1361,7 +1681,9 @@ export function ModDetailPanel({
                   />
                   <div className="min-w-0">
                     <p className="text-[12px] font-medium text-zinc-200">
-                      {mod.enabled ? "Enabled in ZZMI" : "Disabled in ZZMI"}
+                      {mod.enabled
+                        ? `Enabled in ${activeGame?.id ?? "XXMI"}`
+                        : `Disabled in ${activeGame?.id ?? "XXMI"}`}
                     </p>
                     <p className="truncate text-[10px] text-zinc-500">
                       {mod.enabled
@@ -1788,15 +2110,23 @@ export function ModDetailPanel({
                                           actionType: event.target.value,
                                         })
                                       }
-                                      className="h-5 rounded border border-ink-700 bg-ink-950/80 px-1 font-mono text-[9px] uppercase tracking-[0.1em] text-zinc-400 transition-colors hover:border-ink-600 focus:border-acid-400/60 focus:outline-none disabled:opacity-50"
+                                      className="h-5 rounded border border-ink-700 bg-ink-900 px-1 font-mono text-[9px] uppercase tracking-[0.1em] text-zinc-300 transition-colors hover:border-ink-600 focus:border-acid-400/60 focus:outline-none disabled:opacity-50"
                                     >
                                       {HOTKEY_TYPES.map((type) => (
-                                        <option key={type} value={type}>
+                                        <option
+                                          key={type}
+                                          value={type}
+                                          className="bg-ink-900 text-zinc-200"
+                                        >
                                           {type}
                                         </option>
                                       ))}
                                       {draft.actionType === "custom" ? (
-                                        <option value="custom" disabled>
+                                        <option
+                                          value="custom"
+                                          disabled
+                                          className="bg-ink-900 text-zinc-500"
+                                        >
                                           custom
                                         </option>
                                       ) : null}
