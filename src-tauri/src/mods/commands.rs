@@ -3,11 +3,9 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::error::{AppError, AppResult};
-use crate::mods::health::{self, LibraryHealthReport};
 use crate::mods::loadouts::{self, LoadoutApplyResult, LoadoutSummary};
 use crate::mods::model::{
     ApplyModStatesResult, BulkActionResult, ModDetails, ModScanResult, ModStateUpdate,
-    SetModEnabledResult,
 };
 use crate::mods::catalog::CategoryEntry;
 use crate::mods::{actions, asset_scope, catalog, scanner};
@@ -61,30 +59,13 @@ pub async fn set_mod_enabled(
     state: State<'_, AppState>,
     folder_name: String,
     enabled: bool,
-) -> AppResult<SetModEnabledResult> {
-    let (dir, auto_disable_conflicts) = {
-        let settings = state.settings.read().map_err(|_| AppError::StateLock)?;
-        let dir = settings
-            .mods_dir
-            .clone()
-            .map(PathBuf::from)
-            .ok_or(AppError::NoModsDir)?;
-        (dir, settings.auto_disable_conflicts)
-    };
+) -> AppResult<ModScanResult> {
+    let dir = mods_dir(&state)?;
     let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let auto_disabled = if enabled && auto_disable_conflicts {
-            actions::disable_conflicting_enabled(&dir, &folder_name)?
-        } else {
-            Vec::new()
-        };
         actions::set_enabled(&dir, &folder_name, enabled)?;
-        let scan = scan_with_progress(&app, &dir, &config_dir)?;
-        Ok(SetModEnabledResult {
-            scan,
-            auto_disabled,
-        })
+        scan_with_progress(&app, &dir, &config_dir)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
@@ -227,16 +208,6 @@ pub async fn save_loadout_from_selection(
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
-}
-
-#[tauri::command]
-pub async fn scan_library_health(state: State<'_, AppState>) -> AppResult<LibraryHealthReport> {
-    let dir = mods_dir(&state)?;
-    let config_dir = state.paths.config_dir.clone();
-
-    tauri::async_runtime::spawn_blocking(move || health::scan_health(&dir, Some(&config_dir)))
-        .await
-        .map_err(|error| AppError::Task(error.to_string()))?
 }
 
 #[tauri::command]

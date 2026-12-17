@@ -331,62 +331,6 @@ pub fn add_tag(mods_dir: &Path, folder_name: &str, tag: &str) -> AppResult<Vec<S
     Ok(normalized)
 }
 
-/// Disable any other currently enabled mod in `mods_dir` that overrides at
-/// least one of the same active `[TextureOverride*]` hashes as `folder_name`.
-/// Returns the display/base names of the conflicting mods that were disabled.
-pub fn disable_conflicting_enabled(mods_dir: &Path, folder_name: &str) -> AppResult<Vec<String>> {
-    let target_dir = mod_dir(mods_dir, folder_name)?;
-    let (_, target_base) = split_disabled(folder_name);
-    let target_hashes: std::collections::HashSet<String> =
-        crate::mods::scanner::active_hashes_in_mod(&target_dir)
-            .into_iter()
-            .collect();
-
-    if target_hashes.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let entries = fs::read_dir(mods_dir)?;
-    let mut disabled = Vec::new();
-
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
-        }
-        let sibling_name = entry.file_name().to_string_lossy().to_string();
-        let (is_disabled, sibling_base) = split_disabled(&sibling_name);
-        if is_disabled
-            || sibling_base.trim().is_empty()
-            || sibling_base.eq_ignore_ascii_case(&target_base)
-        {
-            continue;
-        }
-
-        let sibling_hashes = crate::mods::scanner::active_hashes_in_mod(&entry.path());
-        if !sibling_hashes
-            .iter()
-            .any(|hash| target_hashes.contains(hash))
-        {
-            continue;
-        }
-
-        match set_enabled(mods_dir, &sibling_name, false) {
-            Ok(()) => disabled.push(sibling_base),
-            Err(error) => {
-                log::warn!(
-                    "Could not auto-disable conflicting mod {sibling_name}: {error}"
-                );
-            }
-        }
-    }
-
-    disabled.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
-    Ok(disabled)
-}
-
 pub fn bulk_delete(
     mods_dir: &Path,
     folders: &[String],
@@ -884,38 +828,6 @@ mod tests {
         set_preview_bytes(&root, "FavMod", &png).expect("save png");
         assert!(!mod_dir.join("preview.jpg").exists());
         assert_eq!(fs::read(mod_dir.join("preview.png")).expect("read png"), png);
-
-        fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn auto_disables_only_conflicting_enabled_mods() {
-        let root = temp_dir();
-        fs::create_dir_all(root.join("SkinA")).expect("SkinA");
-        fs::write(
-            root.join("SkinA/mod.ini"),
-            "[TextureOverrideBody]\nhash = deadbeef\n",
-        )
-        .expect("SkinA ini");
-
-        fs::create_dir_all(root.join("SkinB")).expect("SkinB");
-        fs::write(
-            root.join("SkinB/mod.ini"),
-            "[TextureOverrideOther]\nhash = 12345678\n",
-        )
-        .expect("SkinB ini");
-
-        fs::create_dir_all(root.join("DISABLED_SkinC")).expect("SkinC");
-        fs::write(
-            root.join("DISABLED_SkinC/mod.ini"),
-            "[TextureOverrideBody]\nhash = deadbeef\n",
-        )
-        .expect("SkinC ini");
-
-        let disabled = disable_conflicting_enabled(&root, "DISABLED_SkinC").expect("auto-disable");
-        assert_eq!(disabled, vec!["SkinA".to_string()]);
-        assert!(root.join("DISABLED_SkinA").is_dir());
-        assert!(root.join("SkinB").is_dir());
 
         fs::remove_dir_all(&root).ok();
     }

@@ -5,7 +5,6 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Notice } from "@/components/ui/Notice";
 import { Panel } from "@/components/ui/Panel";
-import { Switch } from "@/components/ui/Switch";
 import { api } from "@/lib/api";
 import { toUserMessage } from "@/lib/errors";
 import { useSettingsStore } from "@/store/settings";
@@ -158,7 +157,6 @@ export function SettingsPage() {
         modsDir: null,
         modsDirs: {},
         fixerAutoUpdate: true,
-        autoDisableConflicts: false,
       }),
       modsDir: value,
     });
@@ -210,45 +208,6 @@ export function SettingsPage() {
             onSave={() => void handleSave()}
             onDetect={() => void runDetection()}
           />
-
-          <Panel
-            eyebrow="Behavior"
-            title="Skin conflict handling"
-            description="Control what happens when you enable a mod that overrides the same mesh or texture hash as another enabled mod."
-          >
-            <div className="flex items-center justify-between gap-4 rounded-xl border border-ink-800/80 bg-ink-900/50 px-4 py-3">
-              <div className="min-w-0">
-                <p className="text-[13px] font-medium text-zinc-100">
-                  Auto-swap conflicting skins on enable
-                </p>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-                  Automatically disable any currently enabled mod that shares an active hash before enabling the selected mod.
-                </p>
-              </div>
-              <Switch
-                checked={view.settings.autoDisableConflicts}
-                disabled={isSaving}
-                label="Auto-swap conflicting skins on enable"
-                onCheckedChange={(checked) => {
-                  void save({
-                    ...view.settings,
-                    autoDisableConflicts: checked,
-                  }).then((ok) => {
-                    if (ok) {
-                      toast.success(
-                        checked
-                          ? "Auto-swap enabled"
-                          : "Auto-swap disabled",
-                        checked
-                          ? "Enabling a skin will disable conflicting skins automatically."
-                          : "Conflicting skins will stay enabled side by side.",
-                      );
-                    }
-                  });
-                }}
-              />
-            </div>
-          </Panel>
 
           <StorageSection paths={view.paths} />
 

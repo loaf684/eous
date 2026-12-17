@@ -3,13 +3,11 @@ import type {
   ApplyModStatesResult,
   BulkActionResult,
   CharacterCategory,
-  LibraryHealthReport,
   LoadoutApplyResult,
   LoadoutSummary,
   ModDetails,
   ModScanResult,
   ModStateUpdate,
-  SetModEnabledResult,
 } from "@/types/mods";
 
 export const modsApi = {
@@ -17,8 +15,8 @@ export const modsApi = {
     return call<ModScanResult>("scan_mods");
   },
 
-  setEnabled(folderName: string, enabled: boolean): Promise<SetModEnabledResult> {
-    return call<SetModEnabledResult>("set_mod_enabled", { folderName, enabled });
+  setEnabled(folderName: string, enabled: boolean): Promise<ModScanResult> {
+    return call<ModScanResult>("set_mod_enabled", { folderName, enabled });
   },
 
   setFavorite(folderName: string, favorite: boolean): Promise<ModScanResult> {
@@ -118,9 +116,5 @@ export const modsApi = {
 
   applyLoadout(name: string): Promise<LoadoutApplyResult> {
     return call<LoadoutApplyResult>("apply_loadout", { name });
-  },
-
-  scanHealth(): Promise<LibraryHealthReport> {
-    return call<LibraryHealthReport>("scan_library_health");
   },
 };

@@ -143,7 +143,6 @@ pub fn run() {
             mods::commands::save_loadout_from_selection,
             mods::commands::delete_loadout,
             mods::commands::apply_loadout,
-            mods::commands::scan_library_health,
             installer::commands::install_archives,
             installer::commands::pick_mod_folders,
             installer::commands::pick_mod_archives,

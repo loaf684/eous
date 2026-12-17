@@ -106,15 +106,6 @@ pub struct ApplyModStatesResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetModEnabledResult {
-    pub scan: ModScanResult,
-    /// Conflicting mods that were automatically disabled when enabling this mod
-    /// (empty unless `settings.auto_disable_conflicts` is enabled).
-    pub auto_disabled: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BulkActionResult {
     pub scan: ModScanResult,
     pub changed: Vec<String>,

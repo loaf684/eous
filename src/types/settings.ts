@@ -13,8 +13,6 @@ export interface Settings {
   modsDirs: Record<string, string>;
   /** Check/install signed fixer-database updates on launch. Menu actions still work when off. */
   fixerAutoUpdate: boolean;
-  /** Automatically disable conflicting enabled mods sharing active hashes when enabling a mod. */
-  autoDisableConflicts: boolean;
 }
 
 /** One game in the profile switcher. */

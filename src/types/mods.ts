@@ -131,45 +131,10 @@ export interface ApplyModStatesResult {
   backupFile: string | null;
 }
 
-export interface SetModEnabledResult {
-  scan: ModScanResult;
-  autoDisabled: string[];
-}
-
 export interface BulkActionResult {
   scan: ModScanResult;
   changed: string[];
   failed: ModStateFailure[];
-}
-
-export type HealthSeverity = "error" | "warning" | "info";
-export type HealthKind =
-  | "missingFile"
-  | "hashConflict"
-  | "fixerNeeded"
-  | "emptyFolder"
-  | "nestedWrapper"
-  | "duplicateMod";
-
-export interface HealthIssue {
-  id: string;
-  kind: HealthKind;
-  severity: HealthSeverity;
-  folderName: string;
-  baseName: string;
-  displayName: string;
-  enabled: boolean;
-  title: string;
-  detail: string;
-  relatedFolders: string[];
-}
-
-export interface LibraryHealthReport {
-  scannedMods: number;
-  errorCount: number;
-  warningCount: number;
-  infoCount: number;
-  issues: HealthIssue[];
 }
 
 export interface LoadoutSummary {

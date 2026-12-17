@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  Activity,
   AlertTriangle,
   ArchiveRestore,
   ArrowDownToLine,
@@ -50,7 +49,6 @@ import { useUpdatesStore } from "@/store/updates";
 import type { InstalledMod, ModScanProgress } from "@/types/mods";
 import { BulkActionBar } from "./BulkActionBar";
 import { HashConflicts } from "./HashConflicts";
-import { HealthPanel } from "./HealthPanel";
 import { LoadoutsPanel } from "./LoadoutsPanel";
 import { ModCard, ModRow } from "./ModCard";
 import { ModDetailPanel } from "./ModDetailPanel";
@@ -64,7 +62,7 @@ interface CharacterGroup {
 type ViewMode = "grid" | "list";
 type ModFilter = "all" | "enabled" | "disabled";
 type SortMode = "character" | "favorite" | "name" | "enabled" | "hotkeys";
-type ToolTab = "conflicts" | "updates" | "loadouts" | "health";
+type ToolTab = "conflicts" | "updates" | "loadouts";
 
 const VIEW_KEY = "zzmm.installed.view";
 const SIZE_KEY = "zzmm.installed.cardSize";
@@ -970,17 +968,6 @@ export function InstalledPage() {
                 <ArchiveRestore className="h-3.5 w-3.5" aria-hidden />
                 Loadouts
               </ToolTabButton>
-              <ToolTabButton
-                active={tool === "health"}
-                onClick={() =>
-                  setTool((current) =>
-                    current === "health" ? null : "health",
-                  )
-                }
-              >
-                <Activity className="h-3.5 w-3.5" aria-hidden />
-                Health
-              </ToolTabButton>
               {conflictCount > 0 ? (
                 <ToolTabButton
                   active={tool === "conflicts"}
@@ -1120,17 +1107,6 @@ export function InstalledPage() {
               <div className={cn("mt-3", tool === "loadouts" ? "" : "hidden")}>
                 <LoadoutsPanel enabled={folderValid} />
               </div>
-              {tool === "health" ? (
-                <div className="mt-3">
-                  <HealthPanel
-                    enabled={folderValid}
-                    busyFolder={busyFolder}
-                    onInspect={(baseName) => setSelectedBaseName(baseName)}
-                    onDisable={(folderName) => setModEnabled(folderName, false)}
-                    onOpenFolder={(folderName) => void openModFolder(folderName)}
-                  />
-                </div>
-              ) : null}
               {conflictCount > 0 ? (
                 <div
                   className={cn(

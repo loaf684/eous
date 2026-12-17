@@ -105,22 +105,14 @@ export const useModsStore = create<ModsStore>((set, get) => ({
     set({ busyFolder: folderName });
 
     try {
-      const { scan, autoDisabled } = await api.mods.setEnabled(folderName, enabled);
-      set({ result: scan, busyFolder: null, progress: null });
-      if (enabled && autoDisabled.length > 0) {
-        const swapped =
-          autoDisabled.length === 1
-            ? `Auto-disabled conflicting mod "${autoDisabled[0]}".`
-            : `Auto-disabled ${autoDisabled.length} conflicting mods (${autoDisabled.slice(0, 2).join(", ")}${autoDisabled.length > 2 ? "…" : ""}).`;
-        toast.success("Mod enabled", swapped);
-      } else {
-        toast.success(
-          enabled ? "Mod enabled" : "Mod disabled",
-          enabled
-            ? "The DISABLED_ prefix was removed."
-            : "The folder was renamed with the DISABLED_ prefix.",
-        );
-      }
+      const result = await api.mods.setEnabled(folderName, enabled);
+      set({ result, busyFolder: null, progress: null });
+      toast.success(
+        enabled ? "Mod enabled" : "Mod disabled",
+        enabled
+          ? "The DISABLED_ prefix was removed."
+          : "The folder was renamed with the DISABLED_ prefix.",
+      );
       remindReload();
     } catch (error) {
       set({ busyFolder: null, progress: null });
