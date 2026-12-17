@@ -1,12 +1,15 @@
 import { call } from "@/lib/api/client";
 import type {
   ApplyModStatesResult,
+  BulkActionResult,
   CharacterCategory,
+  LibraryHealthReport,
   LoadoutApplyResult,
   LoadoutSummary,
   ModDetails,
   ModScanResult,
   ModStateUpdate,
+  SetModEnabledResult,
 } from "@/types/mods";
 
 export const modsApi = {
@@ -14,8 +17,38 @@ export const modsApi = {
     return call<ModScanResult>("scan_mods");
   },
 
-  setEnabled(folderName: string, enabled: boolean): Promise<ModScanResult> {
-    return call<ModScanResult>("set_mod_enabled", { folderName, enabled });
+  setEnabled(folderName: string, enabled: boolean): Promise<SetModEnabledResult> {
+    return call<SetModEnabledResult>("set_mod_enabled", { folderName, enabled });
+  },
+
+  setFavorite(folderName: string, favorite: boolean): Promise<ModScanResult> {
+    return call<ModScanResult>("set_mod_favorite", { folderName, favorite });
+  },
+
+  setTags(folderName: string, tags: string[]): Promise<ModScanResult> {
+    return call<ModScanResult>("set_mod_tags", { folderName, tags });
+  },
+
+  savePreviewBytes(folderName: string, bytes: Uint8Array): Promise<ModScanResult> {
+    return call<ModScanResult>("save_mod_preview_bytes", {
+      folderName,
+      bytes: Array.from(bytes),
+    });
+  },
+
+  bulkDelete(folders: string[]): Promise<BulkActionResult> {
+    return call<BulkActionResult>("bulk_delete_mods", { folders });
+  },
+
+  bulkSetCharacter(
+    folders: string[],
+    character: string | null,
+  ): Promise<BulkActionResult> {
+    return call<BulkActionResult>("bulk_set_mod_character", { folders, character });
+  },
+
+  bulkAddTag(folders: string[], tag: string): Promise<BulkActionResult> {
+    return call<BulkActionResult>("bulk_add_mod_tag", { folders, tag });
   },
 
   remove(folderName: string): Promise<ModScanResult> {
@@ -72,11 +105,22 @@ export const modsApi = {
     return call<LoadoutSummary>("save_loadout", { name });
   },
 
+  saveLoadoutFromSelection(
+    name: string,
+    folders: string[],
+  ): Promise<LoadoutSummary> {
+    return call<LoadoutSummary>("save_loadout_from_selection", { name, folders });
+  },
+
   deleteLoadout(name: string): Promise<void> {
     return call<void>("delete_loadout", { name });
   },
 
   applyLoadout(name: string): Promise<LoadoutApplyResult> {
     return call<LoadoutApplyResult>("apply_loadout", { name });
+  },
+
+  scanHealth(): Promise<LibraryHealthReport> {
+    return call<LibraryHealthReport>("scan_library_health");
   },
 };

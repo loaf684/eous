@@ -5,6 +5,9 @@ import type { LucideIcon } from "lucide-react";
 import {
   Compass,
   Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
   FolderPlus,
   Layers,
   Loader2,
@@ -31,12 +34,15 @@ import { ToastViewport } from "@/components/ui/Toast";
 import { CharacterFixPrompt } from "@/features/installed/CharacterFixDialog";
 import { UpdateBanner } from "@/features/updates/UpdateBanner";
 import { cn } from "@/lib/cn";
+import { parseGameBananaModUrl } from "@/lib/gamebananaUrl";
 import { compareModCategories } from "@/lib/modCategoryOrder";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
+import { usePrivacyStore } from "@/store/privacy";
 import { useSettingsStore } from "@/store/settings";
 import { toast } from "@/store/toasts";
 
+import { DownloadQueue } from "./DownloadQueue";
 import { GameSwitcher } from "./GameSwitcher";
 
 interface NavItem {
@@ -67,6 +73,8 @@ const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
 
 function TitleBar({ activeGameLabel }: { activeGameLabel?: string }) {
   const appWindow = getCurrentWindow();
+  const blurPreviews = usePrivacyStore((state) => state.blurPreviews);
+  const toggleBlurPreviews = usePrivacyStore((state) => state.toggleBlurPreviews);
 
   const control =
     "flex h-6 w-8 items-center justify-center rounded text-zinc-500 transition-colors";
@@ -89,6 +97,30 @@ function TitleBar({ activeGameLabel }: { activeGameLabel?: string }) {
         ) : null}
       </div>
       <div className="flex items-center gap-0.5">
+        <button
+          type="button"
+          aria-pressed={blurPreviews}
+          aria-label={blurPreviews ? "Disable SFW preview blur" : "Enable SFW preview blur"}
+          title={
+            blurPreviews
+              ? "SFW preview blur active (Ctrl+Shift+B)"
+              : "Blur mod previews for privacy (Ctrl+Shift+B)"
+          }
+          onClick={toggleBlurPreviews}
+          className={cn(
+            "mr-1 flex h-6 items-center gap-1 rounded px-2 text-[10px] font-medium transition-colors",
+            blurPreviews
+              ? "bg-acid-400/15 text-acid-300 hover:bg-acid-400/25"
+              : "text-zinc-500 hover:bg-ink-800 hover:text-zinc-200",
+          )}
+        >
+          {blurPreviews ? (
+            <EyeOff className="h-3 w-3" aria-hidden />
+          ) : (
+            <Eye className="h-3 w-3" aria-hidden />
+          )}
+          <span>{blurPreviews ? "SFW" : "Blur"}</span>
+        </button>
         <button
           type="button"
           aria-label="Minimize"
@@ -202,6 +234,10 @@ export function AppShell() {
   const status: StatusFilter =
     statusParam === "enabled" || statusParam === "disabled" ? statusParam : "all";
   const [searchInput, setSearchInput] = useState(query);
+  const pastedGbId = useMemo(
+    () => parseGameBananaModUrl(searchInput),
+    [searchInput],
+  );
 
   useEffect(() => {
     setSearchInput(query);
@@ -224,7 +260,7 @@ export function AppShell() {
     return `/installed${queryString ? `?${queryString}` : ""}`;
   };
 
-  // Ctrl+K focuses the library search bar from anywhere in the shell.
+  // Global shortcuts: Ctrl+K focuses library search; Ctrl+Shift+B toggles SFW blur.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -233,11 +269,49 @@ export function AppShell() {
           navigate("/installed");
         }
         requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
+
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "b"
+      ) {
+        event.preventDefault();
+        usePrivacyStore.getState().toggleBlurPreviews();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [location.pathname, navigate]);
+
+  // Global paste listener: pasting a GameBanana mod URL anywhere outside an
+  // editable field opens that mod directly in Browse.
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const text = event.clipboardData?.getData("text") ?? "";
+      const modId = parseGameBananaModUrl(text);
+      if (modId === null) return;
+
+      event.preventDefault();
+      navigate(`/browse/${modId}`);
+      toast.info(`Opening GameBanana mod #${modId}`);
+    };
+
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [navigate]);
 
   // Drag-and-drop is global: mod folders and archives can be dropped on any
   // page and are installed into the active game's Mods folder.
@@ -365,6 +439,25 @@ export function AppShell() {
                       setSearchInput(value);
                       updateInstalledParams({ q: value || null });
                     }}
+                    onPaste={(event) => {
+                      const text = event.clipboardData?.getData("text") ?? "";
+                      const modId = parseGameBananaModUrl(text);
+                      if (modId !== null) {
+                        event.preventDefault();
+                        setSearchInput("");
+                        updateInstalledParams({ q: null });
+                        navigate(`/browse/${modId}`);
+                        toast.info(`Opening GameBanana mod #${modId}`);
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && pastedGbId !== null) {
+                        event.preventDefault();
+                        setSearchInput("");
+                        updateInstalledParams({ q: null });
+                        navigate(`/browse/${pastedGbId}`);
+                      }
+                    }}
                     placeholder="Search library… (Ctrl+K)"
                     aria-label="Search installed mods"
                     className="h-full w-full bg-transparent text-[12px] text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
@@ -383,6 +476,21 @@ export function AppShell() {
                     </button>
                   ) : null}
                 </label>
+
+                {pastedGbId !== null ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput("");
+                      updateInstalledParams({ q: null });
+                      navigate(`/browse/${pastedGbId}`);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-acid-400/40 bg-acid-400/10 px-2.5 py-1.5 text-[11px] font-medium text-acid-300 transition-colors hover:bg-acid-400/20"
+                  >
+                    <span className="truncate">Open GameBanana #{pastedGbId}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0" aria-hidden />
+                  </button>
+                ) : null}
 
                 <div className="flex items-center rounded-lg border border-ink-700 bg-ink-900 p-0.5">
                   {STATUS_OPTIONS.map((option) => (
@@ -553,50 +661,54 @@ export function AppShell() {
         </div>
       ) : null}
 
-      {isInstalling ? (
-        <div className="fixed bottom-5 left-[276px] z-50 w-[340px] max-w-[calc(100vw-19rem)] animate-toast-in rounded-xl border border-ink-700 bg-ink-900/95 p-3.5 shadow-pop backdrop-blur">
-          <div className="flex items-center justify-between gap-3">
-            <span className="flex items-center gap-2 text-[12px] font-medium text-zinc-100">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-acid-400" aria-hidden />
-              {installProgress?.stage === "copying"
-                ? "Installing folder"
-                : "Installing mod"}
-            </span>
-            <span className="font-mono text-[10px] text-zinc-500">
-              {installProgress?.percent ?? 0}%
-            </span>
-          </div>
-          <p
-            className="mt-1.5 truncate font-mono text-[10px] text-zinc-500"
-            title={installProgress?.archive}
-          >
-            {installProgress?.archive || "Preparing installation…"}
-          </p>
-          <div className="mt-2 h-1 overflow-hidden rounded-full bg-ink-800">
-            <div
-              className="h-full rounded-full bg-acid-400 transition-[width] duration-150"
-              style={{
-                width: `${Math.min(100, Math.max(2, installProgress?.percent ?? 2))}%`,
-              }}
-            />
-          </div>
-          <div className="mt-1.5 flex items-center justify-between gap-2">
-            <p className="min-w-0 flex-1 truncate text-[10px] text-zinc-500">
-              {installProgress?.message ?? "Working…"}
-            </p>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 shrink-0 px-2 text-[10px]"
-              onClick={() => void cancelInstall()}
-              disabled={cancelling}
+      <div className="pointer-events-none fixed bottom-5 left-[276px] z-50 flex flex-col items-start gap-2">
+        <DownloadQueue />
+
+        {isInstalling ? (
+          <div className="pointer-events-auto w-[340px] max-w-[calc(100vw-19rem)] animate-toast-in rounded-xl border border-ink-700 bg-ink-900/95 p-3.5 shadow-pop backdrop-blur">
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2 text-[12px] font-medium text-zinc-100">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-acid-400" aria-hidden />
+                {installProgress?.stage === "copying"
+                  ? "Installing folder"
+                  : "Installing mod"}
+              </span>
+              <span className="font-mono text-[10px] text-zinc-500">
+                {installProgress?.percent ?? 0}%
+              </span>
+            </div>
+            <p
+              className="mt-1.5 truncate font-mono text-[10px] text-zinc-500"
+              title={installProgress?.archive}
             >
-              <X className="h-3 w-3" aria-hidden />
-              {cancelling ? "Cancelling…" : "Cancel"}
-            </Button>
+              {installProgress?.archive || "Preparing installation…"}
+            </p>
+            <div className="mt-2 h-1 overflow-hidden rounded-full bg-ink-800">
+              <div
+                className="h-full rounded-full bg-acid-400 transition-[width] duration-150"
+                style={{
+                  width: `${Math.min(100, Math.max(2, installProgress?.percent ?? 2))}%`,
+                }}
+              />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <p className="min-w-0 flex-1 truncate text-[10px] text-zinc-500">
+                {installProgress?.message ?? "Working…"}
+              </p>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 shrink-0 px-2 text-[10px]"
+                onClick={() => void cancelInstall()}
+                disabled={cancelling}
+              >
+                <X className="h-3 w-3" aria-hidden />
+                {cancelling ? "Cancelling…" : "Cancel"}
+              </Button>
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   Compass,
+  ExternalLink,
   LayoutGrid,
   List,
   Loader2,
@@ -16,11 +17,13 @@ import { Notice } from "@/components/ui/Notice";
 import { Panel } from "@/components/ui/Panel";
 import { SuggestionInput } from "@/components/ui/SuggestionInput";
 import { cn } from "@/lib/cn";
+import { parseGameBananaModUrl } from "@/lib/gamebananaUrl";
 import { useBrowseStore } from "@/store/browse";
 import { useDownloadStore } from "@/store/download";
 import { useInstallerStore } from "@/store/installer";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
+import { toast } from "@/store/toasts";
 import { useUpdatesStore } from "@/store/updates";
 import type { BrowseSort, NsfwFilter } from "@/types/gamebanana";
 import { BrowseCard, BrowseCardSkeleton } from "./BrowseCard";
@@ -205,11 +208,18 @@ export function BrowsePage() {
     if (categories.length > 0 || categoryError !== null) void loadRails();
   }, [categories.length, categoryError, loadRails]);
 
+  const pastedGbId = useMemo(
+    () => parseGameBananaModUrl(searchInput),
+    [searchInput],
+  );
+
   // Debounce typing so every keystroke does not hit the API.
+  // Skip searching when the user typed/pasted a direct GameBanana mod URL.
   useEffect(() => {
+    if (pastedGbId !== null) return;
     const handle = setTimeout(() => setSearch(searchInput), 350);
     return () => clearTimeout(handle);
-  }, [searchInput, setSearch]);
+  }, [searchInput, pastedGbId, setSearch]);
 
   useEffect(() => {
     setCharacterInput(filters.character);
@@ -484,10 +494,43 @@ export function BrowsePage() {
             ref={searchRef}
             value={searchInput}
             onChange={(event) => setSearchInput(event.target.value)}
-            placeholder="Search mods, authors, tags..."
+            onPaste={(event) => {
+              const text = event.clipboardData?.getData("text") ?? "";
+              const modId = parseGameBananaModUrl(text);
+              if (modId !== null) {
+                event.preventDefault();
+                setSearchInput("");
+                navigate(`/browse/${modId}`);
+                toast.info(`Opening GameBanana mod #${modId}`);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && pastedGbId !== null) {
+                event.preventDefault();
+                setSearchInput("");
+                navigate(`/browse/${pastedGbId}`);
+              }
+            }}
+            placeholder="Search mods, authors, tags, or paste a GameBanana URL..."
             aria-label="Search GameBanana"
-            className="h-10 w-full rounded-lg border border-ink-700 bg-ink-900/70 pl-9 pr-9 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-acid-400/60 focus:outline-none"
+            className={cn(
+              "h-10 w-full rounded-lg border border-ink-700 bg-ink-900/70 pl-9 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-acid-400/60 focus:outline-none",
+              pastedGbId !== null ? "pr-36" : "pr-9",
+            )}
           />
+          {pastedGbId !== null ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput("");
+                navigate(`/browse/${pastedGbId}`);
+              }}
+              className="absolute right-8 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-md border border-acid-400/40 bg-acid-400/15 px-2 py-1 text-[10px] font-medium text-acid-300 transition-colors hover:bg-acid-400/25"
+            >
+              Open #{pastedGbId}
+              <ExternalLink className="h-3 w-3" aria-hidden />
+            </button>
+          ) : null}
           {searchInput ? (
             <button
               type="button"

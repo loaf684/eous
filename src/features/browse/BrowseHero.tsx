@@ -10,7 +10,9 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/format";
+import { usePrivacyStore } from "@/store/privacy";
 import type {
   GameBananaSegment,
   ModDetail,
@@ -98,6 +100,7 @@ export function BrowseHero({
   onOpen,
   onBrowseStore,
 }: BrowseHeroProps) {
+  const blurPreviews = usePrivacyStore((state) => state.blurPreviews);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   // The ~800px gallery image carries the banner; the 220px list thumbnail is
@@ -140,7 +143,10 @@ export function BrowseHero({
             <img
               src={heroImage ?? ""}
               alt=""
-              className="absolute inset-0 h-full w-full object-cover"
+              className={cn(
+                "absolute inset-0 h-full w-full object-cover transition-[filter] duration-200",
+                blurPreviews && "scale-105 blur-2xl",
+              )}
               onError={() => setFailedSrc(heroImage)}
             />
           ) : (

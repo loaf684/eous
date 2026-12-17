@@ -6,9 +6,11 @@ import {
   useRef,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArchiveRestore,
   ArrowDownToLine,
@@ -23,6 +25,8 @@ import {
   Loader2,
   RefreshCw,
   Rows3,
+  Star,
+  Tag,
   Users,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -32,14 +36,21 @@ import { CharacterAvatar } from "@/components/ui/CharacterAvatar";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Notice } from "@/components/ui/Notice";
 import { Panel } from "@/components/ui/Panel";
+import { api } from "@/lib/api";
+import { useCharacterCatalog } from "@/lib/characterCatalog";
 import { cn } from "@/lib/cn";
+import { toUserMessage } from "@/lib/errors";
 import { compareModCategories } from "@/lib/modCategoryOrder";
 import { useInstallerStore } from "@/store/installer";
+import { useLoadoutsStore } from "@/store/loadouts";
 import { useModsStore } from "@/store/mods";
 import { useSettingsStore } from "@/store/settings";
+import { toast } from "@/store/toasts";
 import { useUpdatesStore } from "@/store/updates";
 import type { InstalledMod, ModScanProgress } from "@/types/mods";
+import { BulkActionBar } from "./BulkActionBar";
 import { HashConflicts } from "./HashConflicts";
+import { HealthPanel } from "./HealthPanel";
 import { LoadoutsPanel } from "./LoadoutsPanel";
 import { ModCard, ModRow } from "./ModCard";
 import { ModDetailPanel } from "./ModDetailPanel";
@@ -52,8 +63,8 @@ interface CharacterGroup {
 
 type ViewMode = "grid" | "list";
 type ModFilter = "all" | "enabled" | "disabled";
-type SortMode = "character" | "name" | "enabled" | "hotkeys";
-type ToolTab = "conflicts" | "updates" | "loadouts";
+type SortMode = "character" | "favorite" | "name" | "enabled" | "hotkeys";
+type ToolTab = "conflicts" | "updates" | "loadouts" | "health";
 
 const VIEW_KEY = "zzmm.installed.view";
 const SIZE_KEY = "zzmm.installed.cardSize";
@@ -69,6 +80,7 @@ function readSortMode(): SortMode {
     const stored = localStorage.getItem(SORT_KEY);
     if (
       stored === "character" ||
+      stored === "favorite" ||
       stored === "name" ||
       stored === "enabled" ||
       stored === "hotkeys"
@@ -195,7 +207,10 @@ function ModCollection({
   layout,
   busyFolder,
   selectedBaseName,
+  checkedFolders,
   onSelect,
+  onCheckToggle,
+  onToggleFavorite,
   onToggle,
   onOpen,
   onDelete,
@@ -204,11 +219,16 @@ function ModCollection({
   layout: ViewMode;
   busyFolder: string | null;
   selectedBaseName: string | null;
-  onSelect: (mod: InstalledMod) => void;
+  checkedFolders: Set<string>;
+  onSelect: (mod: InstalledMod, event: MouseEvent<HTMLElement>) => void;
+  onCheckToggle: (mod: InstalledMod, event: MouseEvent<HTMLButtonElement>) => void;
+  onToggleFavorite: (mod: InstalledMod) => void;
   onToggle: (mod: InstalledMod, enabled: boolean) => void;
   onOpen: (mod: InstalledMod) => void;
   onDelete: (mod: InstalledMod) => void;
 }) {
+  const selectionActive = checkedFolders.size > 0;
+
   if (layout === "grid") {
     return (
       <div
@@ -227,7 +247,11 @@ function ModCollection({
             mod={mod}
             busy={busyFolder === mod.folderName}
             selected={selectedBaseName === mod.baseName}
-            onSelect={() => onSelect(mod)}
+            checked={checkedFolders.has(mod.folderName)}
+            selectionActive={selectionActive}
+            onSelect={(event) => onSelect(mod, event)}
+            onCheckToggle={(event) => onCheckToggle(mod, event)}
+            onToggleFavorite={() => onToggleFavorite(mod)}
             onToggle={(enabled) => onToggle(mod, enabled)}
             onOpen={() => onOpen(mod)}
             onDelete={() => onDelete(mod)}
@@ -245,7 +269,11 @@ function ModCollection({
           mod={mod}
           busy={busyFolder === mod.folderName}
           selected={selectedBaseName === mod.baseName}
-          onSelect={() => onSelect(mod)}
+          checked={checkedFolders.has(mod.folderName)}
+          selectionActive={selectionActive}
+          onSelect={(event) => onSelect(mod, event)}
+          onCheckToggle={(event) => onCheckToggle(mod, event)}
+          onToggleFavorite={() => onToggleFavorite(mod)}
           onToggle={(enabled) => onToggle(mod, enabled)}
           onOpen={() => onOpen(mod)}
           onDelete={() => onDelete(mod)}
@@ -303,19 +331,31 @@ export function InstalledPage() {
   const busyFolder = useModsStore((state) => state.busyFolder);
   const scan = useModsStore((state) => state.scan);
   const setModEnabled = useModsStore((state) => state.setEnabled);
+  const setModFavorite = useModsStore((state) => state.setFavorite);
+  const applyStates = useModsStore((state) => state.applyStates);
+  const bulkDelete = useModsStore((state) => state.bulkDelete);
+  const bulkSetCharacter = useModsStore((state) => state.bulkSetCharacter);
+  const bulkAddTag = useModsStore((state) => state.bulkAddTag);
   const removeMod = useModsStore((state) => state.remove);
   const openModFolder = useModsStore((state) => state.openFolder);
+  const loadLoadouts = useLoadoutsStore((state) => state.load);
+  const catalog = useCharacterCatalog();
 
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [pendingDelete, setPendingDelete] = useState<InstalledMod | null>(null);
+  const [pendingBulkDelete, setPendingBulkDelete] = useState<string[] | null>(null);
   const [selectedBaseName, setSelectedBaseName] = useState<string | null>(null);
+  const [checkedFolders, setCheckedFolders] = useState<Set<string>>(() => new Set());
+  const lastCheckedRef = useRef<string | null>(null);
   const [dismissedScanError, setDismissedScanError] = useState<string | null>(
     null,
   );
   const [characterFilter, setCharacterFilter] = useState(
     searchParams.get("character") ?? "all",
   );
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [tagFilter, setTagFilter] = useState<string>("all");
   const [hotkeysOnly, setHotkeysOnly] = useState(false);
   const [conflictsOnly, setConflictsOnly] = useState(false);
   const [uncategorizedOnly, setUncategorizedOnly] = useState(false);
@@ -415,6 +455,13 @@ export function InstalledPage() {
       ) {
         return false;
       }
+      if (favoritesOnly && !mod.favorite) return false;
+      if (
+        tagFilter !== "all" &&
+        !mod.tags.some((t) => t.toLowerCase() === tagFilter.toLowerCase())
+      ) {
+        return false;
+      }
       if (hotkeysOnly && mod.hotkeyCount === 0) return false;
       if (conflictsOnly && !mod.hasConflict) return false;
       if (
@@ -427,16 +474,19 @@ export function InstalledPage() {
       return (
         mod.displayName.toLowerCase().includes(needle) ||
         mod.folderName.toLowerCase().includes(needle) ||
-        mod.character.toLowerCase().includes(needle)
+        mod.character.toLowerCase().includes(needle) ||
+        mod.tags.some((tag) => tag.toLowerCase().includes(needle))
       );
     });
   }, [
     allMods,
     characterFilter,
     conflictsOnly,
+    favoritesOnly,
     filter,
     hotkeysOnly,
     query,
+    tagFilter,
     uncategorizedOnly,
   ]);
 
@@ -448,6 +498,36 @@ export function InstalledPage() {
 
     return [...seen].sort(compareModCategories);
   }, [allMods]);
+
+  const favoriteMods = useMemo(
+    () => allMods.filter((mod) => mod.favorite).length,
+    [allMods],
+  );
+  const availableTags = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const mod of allMods) {
+      for (const tag of mod.tags) {
+        const key = tag.toLowerCase();
+        if (!seen.has(key)) seen.set(key, tag);
+      }
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }, [allMods]);
+  const characterOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    const add = (value: string) => {
+      const trimmed = value.trim();
+      if (!trimmed || trimmed === "Uncategorized" || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      names.push(trimmed);
+    };
+    for (const entry of catalog) {
+      if (entry.kind !== "system") add(entry.name);
+    }
+    for (const item of allMods) add(item.character);
+    return names.sort(compareModCategories);
+  }, [allMods, catalog]);
 
   const hotkeyMods = useMemo(
     () => allMods.filter((mod) => mod.hotkeyCount > 0).length,
@@ -477,6 +557,10 @@ export function InstalledPage() {
   const flatMods = useMemo(
     () =>
       [...filteredMods].sort((a, b) => {
+        if (sortMode === "favorite") {
+          if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+          return a.displayName.localeCompare(b.displayName);
+        }
         if (sortMode === "name") {
           return a.displayName.localeCompare(b.displayName);
         }
@@ -514,10 +598,78 @@ export function InstalledPage() {
     if (!characters.includes(characterFilter)) chooseCharacter("all");
   }, [allMods.length, characterFilter, characters, chooseCharacter]);
 
+  // Prune stale bulk selections after rescans/renames/deletes.
+  useEffect(() => {
+    setCheckedFolders((current) => {
+      if (current.size === 0) return current;
+      const present = new Set(allMods.map((mod) => mod.folderName));
+      const next = new Set<string>();
+      for (const folder of current) {
+        if (present.has(folder)) next.add(folder);
+      }
+      return next.size === current.size ? current : next;
+    });
+  }, [allMods]);
+
+  // Escape clears active multi-select when detail panel is closed.
+  useEffect(() => {
+    if (checkedFolders.size === 0 || selectedBaseName !== null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setCheckedFolders(new Set());
+        lastCheckedRef.current = null;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [checkedFolders.size, selectedBaseName]);
+
+  const toggleBulkFolder = useCallback(
+    (mod: InstalledMod, shiftKey: boolean) => {
+      setCheckedFolders((current) => {
+        const next = new Set(current);
+        if (shiftKey && lastCheckedRef.current) {
+          const anchor = orderedVisibleMods.findIndex(
+            (item) => item.folderName === lastCheckedRef.current,
+          );
+          const target = orderedVisibleMods.findIndex(
+            (item) => item.folderName === mod.folderName,
+          );
+          if (anchor >= 0 && target >= 0) {
+            const [lo, hi] = anchor < target ? [anchor, target] : [target, anchor];
+            for (let i = lo; i <= hi; i += 1) {
+              next.add(orderedVisibleMods[i].folderName);
+            }
+            return next;
+          }
+        }
+        if (next.has(mod.folderName)) next.delete(mod.folderName);
+        else next.add(mod.folderName);
+        lastCheckedRef.current = mod.folderName;
+        return next;
+      });
+    },
+    [orderedVisibleMods],
+  );
+
+  const handleCardSelect = useCallback(
+    (mod: InstalledMod, event: MouseEvent<HTMLElement>) => {
+      if (event.shiftKey || event.ctrlKey || event.metaKey || checkedFolders.size > 0) {
+        event.preventDefault();
+        toggleBulkFolder(mod, event.shiftKey);
+        return;
+      }
+      setSelectedBaseName(mod.baseName);
+    },
+    [checkedFolders.size, toggleBulkFolder],
+  );
+
   const hasActiveFilters =
     query.trim().length > 0 ||
     filter !== "all" ||
     characterFilter !== "all" ||
+    favoritesOnly ||
+    tagFilter !== "all" ||
     hotkeysOnly ||
     conflictsOnly ||
     uncategorizedOnly;
@@ -528,6 +680,8 @@ export function InstalledPage() {
     next.delete("state");
     next.delete("character");
     setSearchParams(next, { replace: true });
+    setFavoritesOnly(false);
+    setTagFilter("all");
     setHotkeysOnly(false);
     setConflictsOnly(false);
     setUncategorizedOnly(false);
@@ -592,6 +746,8 @@ export function InstalledPage() {
                     ? "enabled only"
                     : "disabled only",
                 characterFilter !== "all" ? characterFilter : null,
+                favoritesOnly ? "favorites" : null,
+                tagFilter !== "all" ? `tag:${tagFilter}` : null,
                 hotkeysOnly ? "with hotkeys" : null,
                 conflictsOnly ? "with conflicts" : null,
                 uncategorizedOnly ? "uncategorized" : null,
@@ -700,6 +856,43 @@ export function InstalledPage() {
         <>
           <div className="sticky top-0 z-20 -mx-8 mt-4 border-b border-ink-800/70 bg-ink-950/90 px-8 py-2 backdrop-blur">
             <div className="flex flex-wrap items-center gap-1.5">
+              {favoriteMods > 0 || favoritesOnly ? (
+                <FilterChip
+                  active={favoritesOnly}
+                  label="Favorites"
+                  count={favoriteMods}
+                  hint="Show pinned favorite mods"
+                  onClick={() => setFavoritesOnly((current) => !current)}
+                >
+                  <Star
+                    className={cn(
+                      "h-3.5 w-3.5",
+                      favoritesOnly && "fill-amber-300 text-amber-300",
+                    )}
+                    aria-hidden
+                  />
+                </FilterChip>
+              ) : null}
+
+              {availableTags.length > 0 ? (
+                <label className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[11px] text-zinc-400">
+                  <Tag className="h-3.5 w-3.5 text-zinc-500" aria-hidden />
+                  <select
+                    aria-label="Filter by tag"
+                    value={tagFilter}
+                    onChange={(event) => setTagFilter(event.target.value)}
+                    className="cursor-pointer bg-ink-900 text-[11px] text-zinc-300 focus:outline-none"
+                  >
+                    <option value="all">All tags</option>
+                    {availableTags.map((tag) => (
+                      <option key={tag} value={tag}>
+                        {tag}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+
               <FilterChip
                 active={hotkeysOnly}
                 label="Hotkeys"
@@ -777,6 +970,17 @@ export function InstalledPage() {
                 <ArchiveRestore className="h-3.5 w-3.5" aria-hidden />
                 Loadouts
               </ToolTabButton>
+              <ToolTabButton
+                active={tool === "health"}
+                onClick={() =>
+                  setTool((current) =>
+                    current === "health" ? null : "health",
+                  )
+                }
+              >
+                <Activity className="h-3.5 w-3.5" aria-hidden />
+                Health
+              </ToolTabButton>
               {conflictCount > 0 ? (
                 <ToolTabButton
                   active={tool === "conflicts"}
@@ -808,6 +1012,7 @@ export function InstalledPage() {
                       className="cursor-pointer bg-ink-900 text-[11px] text-zinc-300 focus:outline-none"
                     >
                       <option value="character">Character</option>
+                      <option value="favorite">Favorites first</option>
                       <option value="name">Name A–Z</option>
                       <option value="enabled">Enabled first</option>
                       <option value="hotkeys">Most hotkeys</option>
@@ -915,6 +1120,17 @@ export function InstalledPage() {
               <div className={cn("mt-3", tool === "loadouts" ? "" : "hidden")}>
                 <LoadoutsPanel enabled={folderValid} />
               </div>
+              {tool === "health" ? (
+                <div className="mt-3">
+                  <HealthPanel
+                    enabled={folderValid}
+                    busyFolder={busyFolder}
+                    onInspect={(baseName) => setSelectedBaseName(baseName)}
+                    onDisable={(folderName) => setModEnabled(folderName, false)}
+                    onOpenFolder={(folderName) => void openModFolder(folderName)}
+                  />
+                </div>
+              ) : null}
               {conflictCount > 0 ? (
                 <div
                   className={cn(
@@ -927,7 +1143,7 @@ export function InstalledPage() {
                     mods={allMods}
                     busyFolder={busyFolder}
                     onInspect={(baseName) => setSelectedBaseName(baseName)}
-                    onDisable={(folderName) => void setModEnabled(folderName, false)}
+                    onDisable={(folderName) => setModEnabled(folderName, false)}
                   />
                 </div>
               ) : null}
@@ -1015,8 +1231,13 @@ export function InstalledPage() {
                             layout={viewMode}
                             busyFolder={busyFolder}
                             selectedBaseName={selectedBaseName}
-                            onSelect={(mod) =>
-                              setSelectedBaseName(mod.baseName)
+                            checkedFolders={checkedFolders}
+                            onSelect={handleCardSelect}
+                            onCheckToggle={(mod, event) =>
+                              toggleBulkFolder(mod, event.shiftKey)
+                            }
+                            onToggleFavorite={(mod) =>
+                              void setModFavorite(mod.folderName, !mod.favorite)
                             }
                             onToggle={(mod, enabled) =>
                               void setModEnabled(mod.folderName, enabled)
@@ -1033,7 +1254,14 @@ export function InstalledPage() {
                       layout={viewMode}
                       busyFolder={busyFolder}
                       selectedBaseName={selectedBaseName}
-                      onSelect={(mod) => setSelectedBaseName(mod.baseName)}
+                      checkedFolders={checkedFolders}
+                      onSelect={handleCardSelect}
+                      onCheckToggle={(mod, event) =>
+                        toggleBulkFolder(mod, event.shiftKey)
+                      }
+                      onToggleFavorite={(mod) =>
+                        void setModFavorite(mod.folderName, !mod.favorite)
+                      }
                       onToggle={(mod, enabled) =>
                         void setModEnabled(mod.folderName, enabled)
                       }
@@ -1094,6 +1322,75 @@ export function InstalledPage() {
           />
         );
       })() : null}
+
+      <BulkActionBar
+        selectedCount={checkedFolders.size}
+        visibleCount={orderedVisibleMods.length}
+        busy={Boolean(busyFolder)}
+        characterOptions={characterOptions}
+        availableTags={availableTags}
+        onSelectAllVisible={() =>
+          setCheckedFolders(new Set(orderedVisibleMods.map((mod) => mod.folderName)))
+        }
+        onClear={() => {
+          setCheckedFolders(new Set());
+          lastCheckedRef.current = null;
+        }}
+        onEnable={() => {
+          const updates = [...checkedFolders].map((folderName) => ({
+            folderName,
+            enabled: true,
+          }));
+          void applyStates(updates).then(() => setCheckedFolders(new Set()));
+        }}
+        onDisable={() => {
+          const updates = [...checkedFolders].map((folderName) => ({
+            folderName,
+            enabled: false,
+          }));
+          void applyStates(updates).then(() => setCheckedFolders(new Set()));
+        }}
+        onAssignCharacter={async (character) => {
+          const ok = await bulkSetCharacter([...checkedFolders], character);
+          if (ok) setCheckedFolders(new Set());
+        }}
+        onAddTag={async (tag) => {
+          const ok = await bulkAddTag([...checkedFolders], tag);
+          if (ok) setCheckedFolders(new Set());
+        }}
+        onSaveLoadout={async (name) => {
+          try {
+            const summary = await api.mods.saveLoadoutFromSelection(name, [
+              ...checkedFolders,
+            ]);
+            await loadLoadouts();
+            toast.success(
+              `Loadout “${summary.name}” saved`,
+              `${summary.enabledCount} selected mod${summary.enabledCount === 1 ? "" : "s"} enabled in loadout.`,
+            );
+            setCheckedFolders(new Set());
+          } catch (error) {
+            toast.error("Could not save loadout", toUserMessage(error));
+          }
+        }}
+        onDelete={() => setPendingBulkDelete([...checkedFolders])}
+      />
+
+      <ConfirmDialog
+        open={pendingBulkDelete !== null}
+        title={`Delete ${pendingBulkDelete?.length ?? 0} selected mods?`}
+        description={`All ${pendingBulkDelete?.length ?? 0} selected mod folders will be permanently deleted from ${modsDir ?? "the Mods folder"}. This cannot be undone.`}
+        confirmLabel={`Delete ${pendingBulkDelete?.length ?? 0} folders`}
+        destructive
+        onCancel={() => setPendingBulkDelete(null)}
+        onConfirm={() => {
+          const targets = pendingBulkDelete;
+          setPendingBulkDelete(null);
+          if (targets && targets.length > 0) {
+            void bulkDelete(targets).then(() => setCheckedFolders(new Set()));
+          }
+        }}
+      />
 
       <ConfirmDialog
         open={pendingDelete !== null}

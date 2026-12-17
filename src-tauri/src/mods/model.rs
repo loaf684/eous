@@ -32,6 +32,8 @@ pub struct InstalledMod {
     /// Active `[Key*]` bindings found in non-disabled INI files.
     pub hotkey_count: u32,
     pub has_conflict: bool,
+    pub favorite: bool,
+    pub tags: Vec<String>,
     pub metadata: Option<ModMetadata>,
 }
 
@@ -100,6 +102,23 @@ pub struct ApplyModStatesResult {
     pub failed: Vec<ModStateFailure>,
     /// Absolute path of the safety snapshot written before the batch, if any.
     pub backup_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetModEnabledResult {
+    pub scan: ModScanResult,
+    /// Conflicting mods that were automatically disabled when enabling this mod
+    /// (empty unless `settings.auto_disable_conflicts` is enabled).
+    pub auto_disabled: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkActionResult {
+    pub scan: ModScanResult,
+    pub changed: Vec<String>,
+    pub failed: Vec<ModStateFailure>,
 }
 
 /// Extra per-mod data loaded only when the detail panel opens: local preview

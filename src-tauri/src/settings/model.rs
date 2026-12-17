@@ -33,6 +33,11 @@ pub struct Settings {
     /// still work.
     #[serde(default = "default_true")]
     pub fixer_auto_update: bool,
+
+    /// When enabling a mod, automatically disable any other currently enabled
+    /// mod that overrides one of the same active texture/mesh hashes.
+    #[serde(default)]
+    pub auto_disable_conflicts: bool,
 }
 
 fn default_game() -> String {
@@ -55,6 +60,7 @@ impl Default for Settings {
             mods_dir: None,
             mods_dirs: BTreeMap::new(),
             fixer_auto_update: true,
+            auto_disable_conflicts: false,
         }
     }
 }

@@ -604,10 +604,15 @@ pub async fn updates(cache_dir: &Path, mods_dir: &Path) -> AppResult<UpdateCheck
             }),
             installed_file_id: meta.game_banana_file_id,
             latest_file_id: None,
+            latest_file_name: None,
+            latest_file_size: None,
+            latest_file_description: None,
+            latest_changelog: None,
             installed_version: meta.version.clone(),
             latest_version: None,
             latest_file_date: None,
             thumbnail_url: meta.thumbnail_url.clone(),
+            files: Vec::new(),
             has_update: false,
             error: None,
         };
@@ -620,11 +625,30 @@ pub async fn updates(cache_dir: &Path, mods_dir: &Path) -> AppResult<UpdateCheck
                     .version
                     .clone()
                     .or_else(|| latest.and_then(|file| file.version.clone()));
+                let latest_changelog = detail.updates.first().and_then(|entry| {
+                    let mut lines = Vec::new();
+                    if let Some(title) = entry.title.as_deref() {
+                        lines.push(title.to_string());
+                    }
+                    for change in &entry.changes {
+                        lines.push(format!("• {change}"));
+                    }
+                    if lines.is_empty() {
+                        entry.text.clone()
+                    } else {
+                        Some(lines.join("\n"))
+                    }
+                });
 
                 updates.push(UpdateInfo {
                     latest_file_id,
+                    latest_file_name: latest.map(|file| file.name.clone()),
+                    latest_file_size: latest.map(|file| file.size),
+                    latest_file_description: latest.and_then(|file| file.description.clone()),
+                    latest_changelog,
                     latest_version: latest_version.clone(),
-                    latest_file_date: detail.files.first().map(|file| file.date),
+                    latest_file_date: latest.map(|file| file.date),
+                    files: detail.files.clone(),
                     has_update: has_update(&meta, latest_file_id, latest_version.as_deref()),
                     ..base
                 });

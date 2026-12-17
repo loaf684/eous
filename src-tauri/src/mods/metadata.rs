@@ -36,6 +36,44 @@ pub struct ModMetadata {
     /// Free-form user notes, edited from the mod detail panel.
     #[serde(default)]
     pub notes: Option<String>,
+    /// User-pinned favorite marker.
+    #[serde(default)]
+    pub favorite: bool,
+    /// User-defined tags (e.g. `NSFW`, `Alt`, `WIP`), stored normalized.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+const MAX_TAG_LENGTH: usize = 32;
+const MAX_TAGS_PER_MOD: usize = 20;
+
+/// Trim, strip control characters, cap length/count, and deduplicate tags
+/// case-insensitively while preserving the first-seen casing.
+pub fn normalize_tags(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for tag in raw {
+        let cleaned: String = tag
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(MAX_TAG_LENGTH)
+            .collect();
+        let cleaned = cleaned.trim().to_string();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        if seen.insert(lower) {
+            out.push(cleaned);
+            if out.len() >= MAX_TAGS_PER_MOD {
+                break;
+            }
+        }
+    }
+
+    out
 }
 
 /// Write the sidecar file atomically so an interrupted install cannot leave a

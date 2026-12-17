@@ -320,6 +320,70 @@ pub fn save(
     })
 }
 
+/// Save a loadout where only the listed folders (matched by base name,
+/// case-insensitively) are enabled and every other current mod is disabled.
+pub fn save_from_selection(
+    config_dir: &Path,
+    game_id: &str,
+    mods_dir: &Path,
+    name: &str,
+    selected_folders: &[String],
+) -> AppResult<LoadoutSummary> {
+    let name = validate_name(name)?;
+    let selected_bases: std::collections::HashSet<String> = selected_folders
+        .iter()
+        .map(|folder| split_disabled(folder).1.to_ascii_lowercase())
+        .collect();
+
+    let states = snapshot(mods_dir)?;
+    let entries: Vec<LoadoutEntry> = states
+        .into_iter()
+        .map(|state| {
+            let enabled = selected_bases.contains(&state.base_name.to_ascii_lowercase());
+            LoadoutEntry {
+                base_name: state.base_name,
+                enabled,
+            }
+        })
+        .collect();
+
+    let mut file = read(config_dir, game_id);
+    let now = iso_utc_now();
+
+    if let Some(existing) = file
+        .loadouts
+        .iter_mut()
+        .find(|loadout| loadout.name.eq_ignore_ascii_case(&name))
+    {
+        existing.name = name.clone();
+        existing.updated_at = now;
+        existing.entries = entries;
+    } else {
+        file.loadouts.push(Loadout {
+            name: name.clone(),
+            created_at: now.clone(),
+            updated_at: now,
+            entries,
+        });
+    }
+
+    write(config_dir, game_id, &file)?;
+
+    let loadout = file
+        .loadouts
+        .into_iter()
+        .find(|loadout| loadout.name == name)
+        .ok_or_else(|| AppError::LoadoutNotFound(name))?;
+
+    Ok(LoadoutSummary {
+        name: loadout.name,
+        entry_count: loadout.entries.len() as u32,
+        enabled_count: loadout.entries.iter().filter(|entry| entry.enabled).count() as u32,
+        created_at: loadout.created_at,
+        updated_at: loadout.updated_at,
+    })
+}
+
 pub fn delete(config_dir: &Path, game_id: &str, name: &str) -> AppResult<()> {
     let name = validate_name(name)?;
     let mut file = read(config_dir, game_id);

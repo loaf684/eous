@@ -18,6 +18,8 @@ export interface ModMetadata {
   installedAt: string | null;
   thumbnailUrl: string | null;
   notes: string | null;
+  favorite?: boolean;
+  tags?: string[];
 }
 
 export interface InstalledMod {
@@ -38,6 +40,8 @@ export interface InstalledMod {
   hashes: string[];
   hotkeyCount: number;
   hasConflict: boolean;
+  favorite: boolean;
+  tags: string[];
   metadata: ModMetadata | null;
 }
 
@@ -125,6 +129,47 @@ export interface ApplyModStatesResult {
   changed: string[];
   failed: ModStateFailure[];
   backupFile: string | null;
+}
+
+export interface SetModEnabledResult {
+  scan: ModScanResult;
+  autoDisabled: string[];
+}
+
+export interface BulkActionResult {
+  scan: ModScanResult;
+  changed: string[];
+  failed: ModStateFailure[];
+}
+
+export type HealthSeverity = "error" | "warning" | "info";
+export type HealthKind =
+  | "missingFile"
+  | "hashConflict"
+  | "fixerNeeded"
+  | "emptyFolder"
+  | "nestedWrapper"
+  | "duplicateMod";
+
+export interface HealthIssue {
+  id: string;
+  kind: HealthKind;
+  severity: HealthSeverity;
+  folderName: string;
+  baseName: string;
+  displayName: string;
+  enabled: boolean;
+  title: string;
+  detail: string;
+  relatedFolders: string[];
+}
+
+export interface LibraryHealthReport {
+  scannedMods: number;
+  errorCount: number;
+  warningCount: number;
+  infoCount: number;
+  issues: HealthIssue[];
 }
 
 export interface LoadoutSummary {

@@ -9,7 +9,9 @@ import {
 } from "lucide-react";
 
 import { IconButton } from "@/components/ui/IconButton";
+import { cn } from "@/lib/cn";
 import { formatCount } from "@/lib/format";
+import { usePrivacyStore } from "@/store/privacy";
 import type { ModSummary } from "@/types/gamebanana";
 
 interface RailCardProps {
@@ -18,6 +20,7 @@ interface RailCardProps {
 }
 
 function RailCard({ mod, onOpen }: RailCardProps) {
+  const blurPreviews = usePrivacyStore((state) => state.blurPreviews);
   const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
@@ -40,7 +43,10 @@ function RailCard({ mod, onOpen }: RailCardProps) {
             alt=""
             loading="lazy"
             decoding="async"
-            className="h-full w-full object-cover transition-transform duration-300 ease-smooth group-hover:scale-[1.04]"
+            className={cn(
+              "h-full w-full object-cover transition-[transform,filter] duration-300 ease-smooth group-hover:scale-[1.04]",
+              blurPreviews && "scale-110 blur-xl",
+            )}
             onError={() => setImageFailed(true)}
           />
         ) : (

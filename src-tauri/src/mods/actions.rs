@@ -268,22 +268,26 @@ pub fn rename(mods_dir: &Path, folder_name: &str, new_name: &str) -> AppResult<S
     Ok(target_name)
 }
 
+/// Read existing sidecar metadata, returning an error if the file exists but
+/// contains invalid JSON so hand-edited metadata is never clobbered.
+fn read_or_init_metadata(dir: &Path) -> AppResult<metadata::ModMetadata> {
+    let existing = metadata::read(dir);
+    let metadata_path = dir.join(metadata::METADATA_FILE);
+
+    match (existing, metadata_path.exists()) {
+        (Some(meta), _) => Ok(meta),
+        (None, true) => Err(AppError::InvalidMetadata(
+            metadata_path.display().to_string(),
+        )),
+        (None, false) => Ok(metadata::ModMetadata::default()),
+    }
+}
+
 /// Persist user notes in the mod's sidecar. Invalid existing JSON is never
 /// overwritten, so hand-edited metadata cannot be lost.
 pub fn set_notes(mods_dir: &Path, folder_name: &str, notes: &str) -> AppResult<()> {
     let dir = mod_dir(mods_dir, folder_name)?;
-    let existing = metadata::read(&dir);
-    let metadata_path = dir.join(metadata::METADATA_FILE);
-
-    let mut meta = match (existing, metadata_path.exists()) {
-        (Some(meta), _) => meta,
-        (None, true) => {
-            return Err(AppError::InvalidMetadata(
-                metadata_path.display().to_string(),
-            ))
-        }
-        (None, false) => metadata::ModMetadata::default(),
-    };
+    let mut meta = read_or_init_metadata(&dir)?;
 
     let trimmed = notes.trim();
     meta.notes = if trimmed.is_empty() {
@@ -294,6 +298,155 @@ pub fn set_notes(mods_dir: &Path, folder_name: &str, notes: &str) -> AppResult<(
 
     metadata::write(&dir, &meta)?;
     Ok(())
+}
+
+/// Persist the favorite pin flag in the mod's sidecar.
+pub fn set_favorite(mods_dir: &Path, folder_name: &str, favorite: bool) -> AppResult<()> {
+    let dir = mod_dir(mods_dir, folder_name)?;
+    let mut meta = read_or_init_metadata(&dir)?;
+    meta.favorite = favorite;
+    metadata::write(&dir, &meta)?;
+    Ok(())
+}
+
+/// Replace the mod's tag list with normalized tags in its sidecar.
+pub fn set_tags(mods_dir: &Path, folder_name: &str, tags: &[String]) -> AppResult<Vec<String>> {
+    let dir = mod_dir(mods_dir, folder_name)?;
+    let mut meta = read_or_init_metadata(&dir)?;
+    let normalized = metadata::normalize_tags(tags);
+    meta.tags = normalized.clone();
+    metadata::write(&dir, &meta)?;
+    Ok(normalized)
+}
+
+/// Append one tag to a mod's sidecar (case-insensitive deduplicated).
+pub fn add_tag(mods_dir: &Path, folder_name: &str, tag: &str) -> AppResult<Vec<String>> {
+    let dir = mod_dir(mods_dir, folder_name)?;
+    let mut meta = read_or_init_metadata(&dir)?;
+    let mut combined = meta.tags.clone();
+    combined.push(tag.to_string());
+    let normalized = metadata::normalize_tags(&combined);
+    meta.tags = normalized.clone();
+    metadata::write(&dir, &meta)?;
+    Ok(normalized)
+}
+
+/// Disable any other currently enabled mod in `mods_dir` that overrides at
+/// least one of the same active `[TextureOverride*]` hashes as `folder_name`.
+/// Returns the display/base names of the conflicting mods that were disabled.
+pub fn disable_conflicting_enabled(mods_dir: &Path, folder_name: &str) -> AppResult<Vec<String>> {
+    let target_dir = mod_dir(mods_dir, folder_name)?;
+    let (_, target_base) = split_disabled(folder_name);
+    let target_hashes: std::collections::HashSet<String> =
+        crate::mods::scanner::active_hashes_in_mod(&target_dir)
+            .into_iter()
+            .collect();
+
+    if target_hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let entries = fs::read_dir(mods_dir)?;
+    let mut disabled = Vec::new();
+
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let sibling_name = entry.file_name().to_string_lossy().to_string();
+        let (is_disabled, sibling_base) = split_disabled(&sibling_name);
+        if is_disabled
+            || sibling_base.trim().is_empty()
+            || sibling_base.eq_ignore_ascii_case(&target_base)
+        {
+            continue;
+        }
+
+        let sibling_hashes = crate::mods::scanner::active_hashes_in_mod(&entry.path());
+        if !sibling_hashes
+            .iter()
+            .any(|hash| target_hashes.contains(hash))
+        {
+            continue;
+        }
+
+        match set_enabled(mods_dir, &sibling_name, false) {
+            Ok(()) => disabled.push(sibling_base),
+            Err(error) => {
+                log::warn!(
+                    "Could not auto-disable conflicting mod {sibling_name}: {error}"
+                );
+            }
+        }
+    }
+
+    disabled.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    Ok(disabled)
+}
+
+pub fn bulk_delete(
+    mods_dir: &Path,
+    folders: &[String],
+) -> (Vec<String>, Vec<ModStateFailure>) {
+    let mut changed = Vec::new();
+    let mut failed = Vec::new();
+
+    for folder in folders {
+        match delete(mods_dir, folder) {
+            Ok(()) => changed.push(folder.clone()),
+            Err(error) => failed.push(ModStateFailure {
+                folder_name: folder.clone(),
+                message: error.to_string(),
+            }),
+        }
+    }
+
+    (changed, failed)
+}
+
+pub fn bulk_set_character(
+    mods_dir: &Path,
+    folders: &[String],
+    character: Option<&str>,
+) -> (Vec<String>, Vec<ModStateFailure>) {
+    let mut changed = Vec::new();
+    let mut failed = Vec::new();
+
+    for folder in folders {
+        match set_character(mods_dir, folder, character) {
+            Ok(()) => changed.push(folder.clone()),
+            Err(error) => failed.push(ModStateFailure {
+                folder_name: folder.clone(),
+                message: error.to_string(),
+            }),
+        }
+    }
+
+    (changed, failed)
+}
+
+pub fn bulk_add_tag(
+    mods_dir: &Path,
+    folders: &[String],
+    tag: &str,
+) -> (Vec<String>, Vec<ModStateFailure>) {
+    let mut changed = Vec::new();
+    let mut failed = Vec::new();
+
+    for folder in folders {
+        match add_tag(mods_dir, folder, tag) {
+            Ok(_) => changed.push(folder.clone()),
+            Err(error) => failed.push(ModStateFailure {
+                folder_name: folder.clone(),
+                message: error.to_string(),
+            }),
+        }
+    }
+
+    (changed, failed)
 }
 
 /// Persist a user-chosen character name in the mod's sidecar and mark it
@@ -430,6 +583,53 @@ pub fn set_preview(mods_dir: &Path, folder_name: &str, source_path: &str) -> App
 
     fs::rename(&temp, &target)?;
     log::info!("Updated preview for {folder_name}");
+    Ok(())
+}
+
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+/// Save PNG bytes captured from the 3D preview canvas into the mod folder as
+/// `preview.png`, replacing any prior `preview.*` image atomically.
+pub fn set_preview_bytes(mods_dir: &Path, folder_name: &str, bytes: &[u8]) -> AppResult<()> {
+    let dir = mod_dir(mods_dir, folder_name)?;
+
+    if bytes.len() < PNG_MAGIC.len() || &bytes[..8] != PNG_MAGIC {
+        return Err(AppError::InvalidPreview(
+            "Captured preview must be a valid PNG image.".to_string(),
+        ));
+    }
+    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+        return Err(AppError::InvalidPreview(
+            "Preview images must be 20 MB or smaller.".to_string(),
+        ));
+    }
+
+    let target = dir.join("preview.png");
+    let temp = dir.join(".zzmm-preview.tmp");
+    fs::write(&temp, bytes)?;
+
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_preview = path
+                .file_stem()
+                .map(|stem| is_preview_stem(&stem.to_string_lossy()))
+                .unwrap_or(false);
+
+            if is_preview && image_extension(&path).is_some() && path != target {
+                if let Err(error) = fs::remove_file(&path) {
+                    log::warn!("Could not replace old preview {}: {error}", path.display());
+                }
+            }
+        }
+    }
+
+    if target.exists() {
+        fs::remove_file(&target)?;
+    }
+
+    fs::rename(&temp, &target)?;
+    log::info!("Saved 3D snapshot preview for {folder_name}");
     Ok(())
 }
 
@@ -644,6 +844,78 @@ mod tests {
         let text_file = mod_dir.join("notes.txt").to_string_lossy().to_string();
         let error = set_preview(&root, "Preview Mod", &text_file).expect_err("not an image");
         assert!(matches!(error, AppError::InvalidPreview(_)));
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn saves_favorites_tags_and_png_preview_snapshots() {
+        let root = temp_dir();
+        let mod_dir = root.join("FavMod");
+        fs::create_dir_all(&mod_dir).expect("mod folder");
+        fs::write(mod_dir.join("preview.jpg"), b"oldjpg").expect("old preview");
+
+        set_favorite(&root, "FavMod", true).expect("favorite on");
+        let tags = set_tags(
+            &root,
+            "FavMod",
+            &[
+                "  NSFW ".into(),
+                "nsfw".into(),
+                "".into(),
+                "Alt Outfit".into(),
+            ],
+        )
+        .expect("set tags");
+        assert_eq!(tags, vec!["NSFW".to_string(), "Alt Outfit".to_string()]);
+
+        let added = add_tag(&root, "FavMod", "WIP").expect("add tag");
+        assert_eq!(added, vec!["NSFW", "Alt Outfit", "WIP"]);
+
+        let meta = metadata::read(&mod_dir).expect("meta");
+        assert!(meta.favorite);
+        assert_eq!(meta.tags, vec!["NSFW", "Alt Outfit", "WIP"]);
+
+        // Reject non-PNG bytes.
+        assert!(set_preview_bytes(&root, "FavMod", b"not-a-png").is_err());
+
+        let mut png = PNG_MAGIC.to_vec();
+        png.extend_from_slice(b"mock-ihdr-body");
+        set_preview_bytes(&root, "FavMod", &png).expect("save png");
+        assert!(!mod_dir.join("preview.jpg").exists());
+        assert_eq!(fs::read(mod_dir.join("preview.png")).expect("read png"), png);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn auto_disables_only_conflicting_enabled_mods() {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("SkinA")).expect("SkinA");
+        fs::write(
+            root.join("SkinA/mod.ini"),
+            "[TextureOverrideBody]\nhash = deadbeef\n",
+        )
+        .expect("SkinA ini");
+
+        fs::create_dir_all(root.join("SkinB")).expect("SkinB");
+        fs::write(
+            root.join("SkinB/mod.ini"),
+            "[TextureOverrideOther]\nhash = 12345678\n",
+        )
+        .expect("SkinB ini");
+
+        fs::create_dir_all(root.join("DISABLED_SkinC")).expect("SkinC");
+        fs::write(
+            root.join("DISABLED_SkinC/mod.ini"),
+            "[TextureOverrideBody]\nhash = deadbeef\n",
+        )
+        .expect("SkinC ini");
+
+        let disabled = disable_conflicting_enabled(&root, "DISABLED_SkinC").expect("auto-disable");
+        assert_eq!(disabled, vec!["SkinA".to_string()]);
+        assert!(root.join("DISABLED_SkinA").is_dir());
+        assert!(root.join("SkinB").is_dir());
 
         fs::remove_dir_all(&root).ok();
     }

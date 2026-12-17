@@ -1,6 +1,7 @@
-import { Suspense, lazy, type ReactNode } from "react";
+import { Suspense, lazy, type MutableRefObject, type ReactNode } from "react";
 import {
   Box,
+  Camera,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -9,11 +10,13 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Sparkles,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { cn } from "@/lib/cn";
+import { usePrivacyStore } from "@/store/privacy";
 import type { InstalledMod } from "@/types/mods";
 import type {
   CameraPreset,
@@ -34,9 +37,9 @@ const ModelViewer = lazy(() =>
 export type ViewerMode = "image" | "3d";
 
 const SHADING_OPTIONS: { value: ShadingMode; label: string; title: string }[] = [
-  { value: "studio", label: "Studio", title: "3-point studio PBR lighting + subtle rim" },
-  { value: "anime", label: "Anime", title: "Stylized warm-shadow cel shading + rim" },
-  { value: "flat", label: "Flat", title: "Unlit diffuse texture view" },
+  { value: "studio", label: "Studio", title: "3-point studio PBR lighting + subtle rim (1)" },
+  { value: "anime", label: "Anime", title: "Stylized warm-shadow cel shading + rim (2)" },
+  { value: "flat", label: "Flat", title: "Unlit diffuse texture view (3)" },
 ];
 
 const BACKDROP_OPTIONS: { value: StageBackdrop; label: string; swatch: string }[] = [
@@ -76,12 +79,16 @@ interface PreviewStageProps {
   hiddenParts: string[];
   wireframe: boolean;
   outline: boolean;
+  pbrMaps: boolean;
+  hasAuxMaps: boolean;
   shadingMode: ShadingMode;
   backdrop: StageBackdrop;
   turntable: boolean;
   showFloor: boolean;
   yawOffset: number;
   cameraPreset: { preset: CameraPreset; seq: number } | null;
+  captureRef: MutableRefObject<(() => Promise<Uint8Array | null>) | null>;
+  capturingSnapshot: boolean;
   togglesDirty: boolean;
   togglesOverridden: boolean;
   toggleValues: Record<string, string>;
@@ -100,7 +107,9 @@ interface PreviewStageProps {
   onRotateYaw90: () => void;
   onSetShowFloor: (enabled: boolean) => void;
   onSetOutline: (enabled: boolean) => void;
+  onSetPbrMaps: (enabled: boolean) => void;
   onSetWireframe: (enabled: boolean) => void;
+  onCaptureSnapshot: () => void;
   onSelectToggle: (name: string, value: string) => void;
   onTogglePart: (name: string) => void;
   onSoloPart: (name: string) => void;
@@ -128,12 +137,16 @@ export function PreviewStage({
   hiddenParts,
   wireframe,
   outline,
+  pbrMaps,
+  hasAuxMaps,
   shadingMode,
   backdrop,
   turntable,
   showFloor,
   yawOffset,
   cameraPreset,
+  captureRef,
+  capturingSnapshot,
   togglesDirty,
   togglesOverridden,
   toggleValues,
@@ -152,12 +165,15 @@ export function PreviewStage({
   onRotateYaw90,
   onSetShowFloor,
   onSetOutline,
+  onSetPbrMaps,
   onSetWireframe,
+  onCaptureSnapshot,
   onSelectToggle,
   onTogglePart,
   onSoloPart,
   onShowAllParts,
 }: PreviewStageProps) {
+  const blurPreviews = usePrivacyStore((state) => state.blurPreviews);
   const visibleImage = images[activeImage];
   const showImage = Boolean(visibleImage) && !brokenImages[visibleImage];
 
@@ -195,12 +211,14 @@ export function PreviewStage({
                   hiddenParts={hiddenParts}
                   wireframe={wireframe}
                   outline={outline}
+                  pbrMaps={pbrMaps}
                   shadingMode={shadingMode}
                   backdrop={backdrop}
                   turntable={turntable}
                   showFloor={showFloor}
                   yawOffset={yawOffset}
                   cameraPreset={cameraPreset}
+                  captureRef={captureRef}
                   importer={previewForMod.importer}
                   frameKey={mod.folderName}
                   className="h-full w-full border-0"
@@ -237,7 +255,10 @@ export function PreviewStage({
           <img
             src={visibleImage}
             alt={`${mod.displayName} preview`}
-            className="h-full w-full object-contain"
+            className={cn(
+              "h-full w-full object-contain transition-[filter] duration-200",
+              blurPreviews && "scale-105 blur-2xl",
+            )}
             onError={() => onMarkBrokenImage(visibleImage)}
           />
         ) : (
@@ -321,7 +342,7 @@ export function PreviewStage({
               <button
                 type="button"
                 onClick={() => onTriggerCameraPreset("front")}
-                title="Reset camera framing"
+                title="Reset camera framing (R)"
                 aria-label="Reset camera framing"
                 className="rounded-full p-1 text-zinc-400 transition-colors hover:bg-white/5 hover:text-zinc-100"
               >
@@ -333,7 +354,7 @@ export function PreviewStage({
               type="button"
               onClick={() => onSetTurntable(!turntable)}
               aria-pressed={turntable}
-              title={turntable ? "Stop turntable spin" : "Spin model slowly (turntable)"}
+              title={turntable ? "Stop turntable spin (Space)" : "Spin model slowly (Space)"}
               className={cn(
                 "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.1em] transition-colors",
                 turntable
@@ -352,14 +373,35 @@ export function PreviewStage({
             >
               90°
             </button>
+            {hasAuxMaps ? (
+              <button
+                type="button"
+                onClick={() => onSetPbrMaps(!pbrMaps)}
+                aria-pressed={pbrMaps}
+                title={
+                  pbrMaps
+                    ? "Disable LightMap / MaterialMap surface shading (M)"
+                    : "Enable LightMap / MaterialMap surface shading (M)"
+                }
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.1em] transition-colors",
+                  pbrMaps
+                    ? "bg-acid-400/15 text-acid-300"
+                    : "text-zinc-500 hover:bg-white/5 hover:text-zinc-200",
+                )}
+              >
+                <Sparkles className="h-3 w-3" aria-hidden />
+                <span>Mat</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => onSetShowFloor(!showFloor)}
               aria-pressed={showFloor}
               title={
                 showFloor
-                  ? "Hide studio floor & contact shadow"
-                  : "Show studio floor & contact shadow"
+                  ? "Hide studio floor & contact shadow (G)"
+                  : "Show studio floor & contact shadow (G)"
               }
               className={cn(
                 "rounded-full p-1 transition-colors",
@@ -459,18 +501,31 @@ export function PreviewStage({
                 wireframe
                   ? "The ink outline is hidden while Wire is on"
                   : outline
-                    ? "Hide the ink outline"
-                    : "Show the ink outline"
+                    ? "Hide the ink outline (O)"
+                    : "Show the ink outline (O)"
               }
               onClick={() => onSetOutline(!outline)}
             />
             <StageToggle
               active={wireframe}
               label="Wire"
-              title="Show part wireframes"
+              title="Show part wireframes (W)"
               onClick={() => onSetWireframe(!wireframe)}
             />
             <span aria-hidden className="mx-0.5 h-3.5 w-px bg-white/10" />
+            {hasPreviewParts ? (
+              <IconButton
+                label="Use current 3D view as mod thumbnail"
+                onClick={onCaptureSnapshot}
+                disabled={capturingSnapshot}
+              >
+                {capturingSnapshot ? (
+                  <Loader2 className="h-3 w-3 animate-spin text-acid-400" aria-hidden />
+                ) : (
+                  <Camera className="h-3 w-3" aria-hidden />
+                )}
+              </IconButton>
+            ) : null}
             <IconButton label="Rebuild 3D preview" onClick={onReloadPreview}>
               <RefreshCw className="h-3 w-3" aria-hidden />
             </IconButton>
@@ -478,8 +533,8 @@ export function PreviewStage({
               <IconButton
                 label={
                   stageExpanded
-                    ? "Restore the preview into the panel"
-                    : "Expand the 3D preview to the whole window"
+                    ? "Restore the preview into the panel (F)"
+                    : "Expand the 3D preview to the whole window (F)"
                 }
                 onClick={onToggleExpanded}
               >
@@ -545,7 +600,10 @@ export function PreviewStage({
                   src={image}
                   alt=""
                   loading="lazy"
-                  className="h-full w-full object-cover"
+                  className={cn(
+                    "h-full w-full object-cover",
+                    blurPreviews && "scale-110 blur-md",
+                  )}
                   onError={() => onMarkBrokenImage(image)}
                 />
               )}

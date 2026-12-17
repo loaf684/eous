@@ -84,6 +84,14 @@ export interface ModFile {
   downloadUrl: string;
 }
 
+export interface ModUpdateEntry {
+  title: string | null;
+  version: string | null;
+  date: number;
+  changes: string[];
+  text: string | null;
+}
+
 export interface ModDetail {
   id: number;
   name: string;
@@ -106,6 +114,7 @@ export interface ModDetail {
   thumbnailUrl: string | null;
   gallery: string[];
   files: ModFile[];
+  updates?: ModUpdateEntry[];
   obsolete: boolean;
   cached: boolean;
   nsfw: NsfwLevel;
@@ -193,10 +202,15 @@ export interface UpdateInfo {
   name: string;
   installedFileId: number | null;
   latestFileId: number | null;
+  latestFileName: string | null;
+  latestFileSize: number | null;
+  latestFileDescription: string | null;
+  latestChangelog: string | null;
   installedVersion: string | null;
   latestVersion: string | null;
   latestFileDate: number | null;
   thumbnailUrl: string | null;
+  files: ModFile[];
   hasUpdate: boolean;
   error: string | null;
 }

@@ -7,4 +7,4 @@ import type { RecolorSpec } from "./RecolorSpec";
  * JSON metadata header for one [`MeshPart`] inside a `ZZMP` binary preview
  * payload; stream bytes live in the contiguous binary tail at the given spans.
  */
-export type MeshPartHeader = { name: string, vertexCount: number, triangleCount: number, positions: ByteSpan, normals: ByteSpan, uvs: ByteSpan, indices: ByteSpan, indexFormat: IndexFormat, texture: string | null, normal: string | null, recolor: RecolorSpec | null, };
+export type MeshPartHeader = { name: string, vertexCount: number, triangleCount: number, positions: ByteSpan, normals: ByteSpan, uvs: ByteSpan, indices: ByteSpan, indexFormat: IndexFormat, texture: string | null, normal: string | null, lightMap: string | null, materialMap: string | null, recolor: RecolorSpec | null, };

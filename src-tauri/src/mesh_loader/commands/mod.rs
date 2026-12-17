@@ -809,11 +809,28 @@ fn build_preview_with_gpu(
     // One preparation per texture file for the whole preview, however many parts bind it.
     let mut texture_cache = TextureCache::new(gpu_formats.cloned());
 
-    // The normal maps this mod ships, by lower-cased stem (catching *NormalMap,
-    // *Normal, *_NRM, *_Norm, *_NM across all XXMI games).
+    // The normal, light, and material maps this mod ships, by lower-cased stem
+    // (catching *NormalMap/*_NRM, *LightMap/*_LM, *MaterialMap/*_ORM across all
+    // XXMI games).
     let normal_maps: Vec<(String, PathBuf)> = textures
         .iter()
         .filter(|texture| roles::is_normal_name(&texture.lower_stem()))
+        .filter_map(|texture| {
+            let path = resolve_file(&root, texture)?;
+            Some((texture.lower_stem(), path))
+        })
+        .collect();
+    let light_maps: Vec<(String, PathBuf)> = textures
+        .iter()
+        .filter(|texture| roles::is_lightmap_name(&texture.lower_stem()))
+        .filter_map(|texture| {
+            let path = resolve_file(&root, texture)?;
+            Some((texture.lower_stem(), path))
+        })
+        .collect();
+    let material_maps: Vec<(String, PathBuf)> = textures
+        .iter()
+        .filter(|texture| roles::is_materialmap_name(&texture.lower_stem()))
         .filter_map(|texture| {
             let path = resolve_file(&root, texture)?;
             Some((texture.lower_stem(), path))
@@ -1388,18 +1405,20 @@ fn build_preview_with_gpu(
                     .or_else(|| textures.iter().find(|t| t.section.eq_ignore_ascii_case(name)));
                 found.and_then(|t| resolve_file(&root, t))
             });
+            let sibling_names = [
+                piece.texture.as_deref().unwrap_or_default(),
+                &piece.label,
+                &key,
+            ];
             let normal = explicit_normal_path
                 .map(|p| p.to_string_lossy().to_string())
-                .or_else(|| {
-                    pick_normal_map(
-                        &normal_maps,
-                        &[
-                            piece.texture.as_deref().unwrap_or_default(),
-                            &piece.label,
-                            &key,
-                        ],
-                    )
-                })
+                .or_else(|| pick_normal_map(&normal_maps, &sibling_names))
+                .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
+                .map(|texture| texture.key.clone());
+            let light_map = pick_sibling_map(&light_maps, &sibling_names, false)
+                .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
+                .map(|texture| texture.key.clone());
+            let material_map = pick_sibling_map(&material_maps, &sibling_names, false)
                 .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
                 .map(|texture| texture.key.clone());
 
@@ -1424,6 +1443,8 @@ fn build_preview_with_gpu(
                 index_format: packed.index_format,
                 texture: texture_match.key,
                 normal,
+                light_map,
+                material_map,
                 recolor: piece.recolor,
             });
 

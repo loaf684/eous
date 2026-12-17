@@ -453,6 +453,8 @@ async fn install_download(
         installed_at: Some(iso_utc_now()),
         thumbnail_url: detail.thumbnail_url.clone(),
         notes: None,
+        favorite: false,
+        tags: Vec::new(),
     };
 
     let app_handle = app.clone();

@@ -148,11 +148,16 @@ pub(super) fn read_index_metrics_cached(
     (entries > 0).then_some(IndexMetrics { entries, max_index })
 }
 
-/// The normal map for one part: the candidate whose file name shares the longest
-/// prefix with the names the part is known by (stripping any leading `Resource`
-/// section prefix and punctuation so `Resource-c0975bbf-64986-0-DiffuseMap`
-/// matches `c0975bbf-64986-0-NormalMap`).
-pub(super) fn pick_normal_map(candidates: &[(String, PathBuf)], names: &[&str]) -> Option<String> {
+/// Match a sibling texture map (normal, lightmap, materialmap) for one part:
+/// picks the candidate whose file name shares the longest prefix with the names
+/// the part is known by (stripping any leading `Resource` section prefix and
+/// punctuation so `Resource-c0975bbf-64986-0-DiffuseMap` matches
+/// `c0975bbf-64986-0-NormalMap`, `…-LightMap`, and `…-MaterialMap`).
+pub(super) fn pick_sibling_map(
+    candidates: &[(String, PathBuf)],
+    names: &[&str],
+    allow_single_fallback: bool,
+) -> Option<String> {
     let normalize = |raw: &str| {
         let lower = raw.to_ascii_lowercase();
         let stripped = lower
@@ -185,11 +190,15 @@ pub(super) fn pick_normal_map(candidates: &[(String, PathBuf)], names: &[&str]) 
         }
     }
 
-    if best.is_none() && candidates.len() == 1 {
+    if best.is_none() && allow_single_fallback && candidates.len() == 1 {
         return Some(candidates[0].1.to_string_lossy().to_string());
     }
 
     best.map(|(_, path)| path)
+}
+
+pub(super) fn pick_normal_map(candidates: &[(String, PathBuf)], names: &[&str]) -> Option<String> {
+    pick_sibling_map(candidates, names, true)
 }
 
 pub(super) fn median_triangle_edge(vertices: &[[f32; 3]], indices: &[u32]) -> Option<f32> {

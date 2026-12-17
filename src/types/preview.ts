@@ -46,6 +46,8 @@ export interface MeshPartHeader {
   indexFormat: IndexFormat;
   texture: string | null;
   normal: string | null;
+  lightMap: string | null;
+  materialMap: string | null;
   recolor: RecolorSpec | null;
 }
 
@@ -88,6 +90,10 @@ export interface MeshPart {
    * material so the surface keeps the relief the game shows.
    */
   normal: string | null;
+  /** Key into `MeshPreview.textures` for the linear LightMap (AO / specular mask). */
+  lightMap: string | null;
+  /** Key into `MeshPreview.textures` for the linear MaterialMap (metalness / gloss). */
+  materialMap: string | null;
   /**
    * The mod's own recolour pass over that colour map (`StudioSliders/
    * recolor.hlsl` of a Modding Studio mod), when it runs one. The viewer applies

@@ -36,7 +36,7 @@ function byteSample(bytes: Uint8Array): string {
 }
 
 export function partSignature(part: MeshPart): string {
-  return `${part.vertexCount}:${part.triangleCount}:${part.indexFormat}:${byteSample(part.positions)}:${byteSample(part.indices)}:${byteSample(part.uvs)}`;
+  return `${part.vertexCount}:${part.triangleCount}:${part.indexFormat}:${byteSample(part.positions)}:${byteSample(part.normals)}:${byteSample(part.indices)}:${byteSample(part.uvs)}`;
 }
 
 export function partPositions(part: MeshPart): Float32Array {
@@ -118,6 +118,8 @@ export function buildGeometry(part: MeshPart): THREE.BufferGeometry {
 export interface MaterialOptions {
   map: THREE.Texture | null;
   normalMap: THREE.Texture | null;
+  lightMap?: THREE.Texture | null;
+  materialMap?: THREE.Texture | null;
   /** Alpha cutout for hair, lace and leaves. */
   cutout: boolean;
   wireframe: boolean;
@@ -149,6 +151,8 @@ export function buildMaterial(
   {
     map,
     normalMap,
+    lightMap,
+    materialMap,
     cutout,
     wireframe,
     shadingMode,
@@ -180,6 +184,8 @@ export function buildMaterial(
     rebuildNormalZ: rebuildNormalZ ?? false,
     compressedAlpha: compressedAlpha ?? false,
     texelSize,
+    lightMap: lightMap ?? null,
+    materialMap: materialMap ?? null,
   });
   return material;
 }

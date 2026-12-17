@@ -33,6 +33,8 @@ describe("parsePreviewBinary", () => {
           indexFormat: "u16",
           texture: "tex_body",
           normal: "tex_norm",
+          lightMap: "tex_light",
+          materialMap: null,
           recolor: null,
         },
         {
@@ -46,6 +48,8 @@ describe("parsePreviewBinary", () => {
           indexFormat: "u32",
           texture: null,
           normal: null,
+          lightMap: null,
+          materialMap: null,
           recolor: null,
         },
       ],
@@ -88,6 +92,8 @@ describe("parsePreviewBinary", () => {
     expect(Array.from(body.indices)).toEqual([50, 99]);
     // Zero-copy view shares the backing ArrayBuffer directly.
     expect(body.positions.buffer).toBe(envelope);
+    expect(body.lightMap).toBe("tex_light");
+    expect(body.materialMap).toBeNull();
 
     expect(parsed.parts[1].uvs.byteLength).toBe(0);
     expect(parsed.textures.tex_body.encoding).toBe("bc7");
@@ -117,6 +123,8 @@ describe("parsePreviewBinary", () => {
           indexFormat: "u16",
           texture: null,
           normal: null,
+          lightMap: null,
+          materialMap: null,
           recolor: null,
         },
       ],

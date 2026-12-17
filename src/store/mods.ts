@@ -31,6 +31,12 @@ interface ModsStore {
   scan: () => Promise<void>;
   setResult: (result: ModScanResult | null) => void;
   setEnabled: (folderName: string, enabled: boolean) => Promise<void>;
+  setFavorite: (folderName: string, favorite: boolean) => Promise<boolean>;
+  setTags: (folderName: string, tags: string[]) => Promise<boolean>;
+  savePreviewBytes: (folderName: string, bytes: Uint8Array) => Promise<boolean>;
+  bulkDelete: (folders: string[]) => Promise<boolean>;
+  bulkSetCharacter: (folders: string[], character: string | null) => Promise<boolean>;
+  bulkAddTag: (folders: string[], tag: string) => Promise<boolean>;
   applyStates: (updates: ModStateUpdate[]) => Promise<boolean>;
   setCharacter: (folderName: string, character: string | null) => Promise<boolean>;
   remove: (folderName: string) => Promise<void>;
@@ -99,18 +105,142 @@ export const useModsStore = create<ModsStore>((set, get) => ({
     set({ busyFolder: folderName });
 
     try {
-      const result = await api.mods.setEnabled(folderName, enabled);
-      set({ result, busyFolder: null, progress: null });
-      toast.success(
-        enabled ? "Mod enabled" : "Mod disabled",
-        enabled
-          ? "The DISABLED_ prefix was removed."
-          : "The folder was renamed with the DISABLED_ prefix.",
-      );
+      const { scan, autoDisabled } = await api.mods.setEnabled(folderName, enabled);
+      set({ result: scan, busyFolder: null, progress: null });
+      if (enabled && autoDisabled.length > 0) {
+        const swapped =
+          autoDisabled.length === 1
+            ? `Auto-disabled conflicting mod "${autoDisabled[0]}".`
+            : `Auto-disabled ${autoDisabled.length} conflicting mods (${autoDisabled.slice(0, 2).join(", ")}${autoDisabled.length > 2 ? "…" : ""}).`;
+        toast.success("Mod enabled", swapped);
+      } else {
+        toast.success(
+          enabled ? "Mod enabled" : "Mod disabled",
+          enabled
+            ? "The DISABLED_ prefix was removed."
+            : "The folder was renamed with the DISABLED_ prefix.",
+        );
+      }
       remindReload();
     } catch (error) {
       set({ busyFolder: null, progress: null });
       toast.error("Could not update mod", toUserMessage(error));
+    }
+  },
+
+  setFavorite: async (folderName, favorite) => {
+    try {
+      const result = await api.mods.setFavorite(folderName, favorite);
+      set({ result });
+      return true;
+    } catch (error) {
+      toast.error("Could not update favorite", toUserMessage(error));
+      return false;
+    }
+  },
+
+  setTags: async (folderName, tags) => {
+    try {
+      const result = await api.mods.setTags(folderName, tags);
+      set({ result });
+      return true;
+    } catch (error) {
+      toast.error("Could not update tags", toUserMessage(error));
+      return false;
+    }
+  },
+
+  savePreviewBytes: async (folderName, bytes) => {
+    try {
+      const result = await api.mods.savePreviewBytes(folderName, bytes);
+      set((state) => {
+        const details = { ...state.details };
+        delete details[folderName];
+        return { result, details };
+      });
+      toast.success("3D snapshot saved", "The current 3D view is now the mod thumbnail.");
+      return true;
+    } catch (error) {
+      toast.error("Could not save snapshot", toUserMessage(error));
+      return false;
+    }
+  },
+
+  bulkDelete: async (folders) => {
+    if (get().busyFolder || folders.length === 0) return false;
+    set({ busyFolder: folders[0] ?? null });
+
+    try {
+      const result = await api.mods.bulkDelete(folders);
+      set({ result: result.scan, busyFolder: null, progress: null });
+
+      if (result.failed.length > 0) {
+        toast.error("Some mods could not be deleted", result.failed[0]?.message);
+      }
+      if (result.changed.length > 0) {
+        toast.success(
+          `${result.changed.length} mod${result.changed.length === 1 ? "" : "s"} deleted`,
+          "Selected folders were permanently removed.",
+        );
+        remindReload();
+      }
+      return result.failed.length === 0;
+    } catch (error) {
+      set({ busyFolder: null, progress: null });
+      toast.error("Could not delete mods", toUserMessage(error));
+      return false;
+    }
+  },
+
+  bulkSetCharacter: async (folders, character) => {
+    if (get().busyFolder || folders.length === 0) return false;
+    set({ busyFolder: folders[0] ?? null });
+
+    try {
+      const result = await api.mods.bulkSetCharacter(folders, character);
+      set({ result: result.scan, busyFolder: null, progress: null });
+
+      if (result.failed.length > 0) {
+        toast.error("Some mods could not be updated", result.failed[0]?.message);
+      }
+      if (result.changed.length > 0) {
+        const label = character?.trim() || "automatic detection";
+        toast.success(
+          `${result.changed.length} mod${result.changed.length === 1 ? "" : "s"} updated`,
+          `Assigned character to ${label}.`,
+        );
+      }
+      return result.failed.length === 0;
+    } catch (error) {
+      set({ busyFolder: null, progress: null });
+      toast.error("Could not update character", toUserMessage(error));
+      return false;
+    }
+  },
+
+  bulkAddTag: async (folders, tag) => {
+    const cleaned = tag.trim();
+    if (get().busyFolder || folders.length === 0 || !cleaned) return false;
+    set({ busyFolder: folders[0] ?? null });
+
+    try {
+      const result = await api.mods.bulkAddTag(folders, cleaned);
+      set({ result: result.scan, busyFolder: null, progress: null });
+
+      if (result.failed.length > 0) {
+        toast.error("Some mods could not be tagged", result.failed[0]?.message);
+      }
+      if (result.changed.length > 0) {
+        toast.success(
+          `Tagged ${result.changed.length} mod${result.changed.length === 1 ? "" : "s"}`,
+          `Added tag “${cleaned}”.`,
+        );
+      }
+      return result.failed.length === 0;
+    } catch (error) {
+      set({ busyFolder: null, progress: null });
+      toast.error("Could not add tag", toUserMessage(error));
+      return false;
     }
   },
 

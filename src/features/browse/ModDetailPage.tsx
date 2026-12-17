@@ -23,6 +23,7 @@ import { formatBytes, formatCount, formatDate } from "@/lib/format";
 import { useBrowseStore } from "@/store/browse";
 import { useDownloadStore } from "@/store/download";
 import { useModsStore } from "@/store/mods";
+import { usePrivacyStore } from "@/store/privacy";
 import { GameBananaDescription } from "./GameBananaDescription";
 
 export function ModDetailPage() {
@@ -43,6 +44,7 @@ export function ModDetailPage() {
   );
 
   const navigate = useNavigate();
+  const blurPreviews = usePrivacyStore((state) => state.blurPreviews);
   const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
   const [activeImage, setActiveImage] = useState(0);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -174,7 +176,10 @@ export function ModDetailPage() {
               <img
                 src={hero}
                 alt={`${detail.name} preview`}
-                className="h-full w-full object-contain"
+                className={cn(
+                  "h-full w-full object-contain transition-[filter] duration-200",
+                  blurPreviews && "scale-105 blur-2xl",
+                )}
               />
             ) : (
               <div className="flex h-full items-center justify-center">
@@ -234,7 +239,10 @@ export function ModDetailPage() {
                     src={image}
                     alt=""
                     loading="lazy"
-                    className="h-full w-full object-cover"
+                    className={cn(
+                      "h-full w-full object-cover",
+                      blurPreviews && "scale-110 blur-md",
+                    )}
                   />
                 </button>
               ))}

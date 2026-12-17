@@ -9,6 +9,18 @@ const THICKNESS = 1.45;
 const ALPHA_TEST = 0.5;
 const DEPTH_BIAS = 1.2e-4;
 
+/**
+ * Render order for the inverted-hull ink pass.
+ *
+ * All surface `<Part>` meshes draw at `renderOrder = 0` in Three.js's opaque
+ * pass first, populating the complete character depth buffer. Putting every
+ * `<Ink>` mesh at a higher `renderOrder` guarantees it ALWAYS renders after
+ * every `<Part>` mesh regardless of `material.id` changes (e.g., when swapping
+ * an in-game toggle rebuilds `<Part>`'s `MeshStandardMaterial` while `<Ink>`
+ * keeps its existing `ShaderMaterial`).
+ */
+export const INK_RENDER_ORDER = 10;
+
 const VERTEX = /* glsl */ `
   uniform float thickness;
   uniform vec2 resolution;
@@ -23,7 +35,9 @@ const VERTEX = /* glsl */ `
     // Extrude in isotropic pixel space using normalMatrix so non-square viewports
     // (16:10, ultrawide) and negative-determinant mirrored groups keep uniform
     // outline thickness in every direction.
-    vec3 viewNormal = normalize(normalMatrix * normal);
+    vec3 rawNormal = normalMatrix * normal;
+    float normalLen2 = dot(rawNormal, rawNormal);
+    vec3 viewNormal = normalLen2 > 1e-12 ? rawNormal * inversesqrt(normalLen2) : vec3(0.0);
     vec2 projNormal = (projectionMatrix * vec4(viewNormal, 0.0)).xy;
     vec2 pixelDir = projNormal * resolution;
 
@@ -87,6 +101,48 @@ interface InkProps {
   texelSize?: [number, number];
 }
 
+export interface InkMaterialInit {
+  width: number;
+  height: number;
+  map: THREE.Texture | null;
+  cutout: boolean;
+  compressedAlpha: boolean;
+  texelSize: [number, number];
+}
+
+/** Build the inverted-hull ink material with deterministic depth behavior. */
+export function createInkMaterial({
+  width,
+  height,
+  map,
+  cutout,
+  compressedAlpha,
+  texelSize,
+}: InkMaterialInit): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    transparent: false,
+    depthFunc: THREE.LessDepth,
+    // Every surface `<Part>` has already populated the depth buffer at
+    // `renderOrder = 0`; writing ink depth at `INK_RENDER_ORDER` ensures closer
+    // parts' outlines cleanly occlude farther ones and prevents the transparent
+    // stage floor / contact shadow pass from washing over lower-body outlines.
+    depthWrite: true,
+    uniforms: {
+      color: { value: new THREE.Color(COLOR) },
+      thickness: { value: THICKNESS },
+      resolution: { value: new THREE.Vector2(Math.max(width, 1), Math.max(height, 1)) },
+      map: { value: map },
+      hasMap: { value: map ? 1 : 0 },
+      cutout: { value: cutout && map ? 1 : 0 },
+      compressedAlpha: { value: compressedAlpha && cutout && map ? 1 : 0 },
+      texelSize: { value: new THREE.Vector2(texelSize[0], texelSize[1]) },
+    },
+    vertexShader: VERTEX,
+    fragmentShader: FRAGMENT,
+  });
+}
+
 /** Inverted-hull anime silhouette outline, albedo-tinted and resolution-synced. */
 export function Ink({
   geometry,
@@ -99,33 +155,25 @@ export function Ink({
   const size = useThree((state) => state.size);
   const invalidate = useThree((state) => state.invalidate);
 
+  const tx = texelSize?.[0] ?? 1 / 2048;
+  const ty = texelSize?.[1] ?? 1 / 2048;
+
   const material = useMemo(
     () =>
-      new THREE.ShaderMaterial({
-        side: THREE.BackSide,
-        transparent: false,
-        depthFunc: THREE.LessDepth,
-        depthWrite: false,
-        uniforms: {
-          color: { value: new THREE.Color(COLOR) },
-          thickness: { value: THICKNESS },
-          resolution: { value: new THREE.Vector2(1, 1) },
-          map: { value: null },
-          hasMap: { value: 0 },
-          cutout: { value: 0 },
-          compressedAlpha: { value: 0 },
-          texelSize: { value: new THREE.Vector2(1 / 2048, 1 / 2048) },
-        },
-        vertexShader: VERTEX,
-        fragmentShader: FRAGMENT,
+      createInkMaterial({
+        width: size.width,
+        height: size.height,
+        map,
+        cutout,
+        compressedAlpha,
+        texelSize: [tx, ty],
       }),
+    // Material is created once per mounted part and updated in-place below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
   useEffect(() => () => material.dispose(), [material]);
-
-  const tx = texelSize?.[0] ?? 1 / 2048;
-  const ty = texelSize?.[1] ?? 1 / 2048;
 
   useEffect(() => {
     const uniforms = material.uniforms;
@@ -139,13 +187,26 @@ export function Ink({
     uniforms.compressedAlpha.value = compressedAlpha && cutout && map ? 1 : 0;
     (uniforms.texelSize.value as THREE.Vector2).set(tx, ty);
     invalidate();
-  }, [material, size.width, size.height, map, cutout, compressedAlpha, tx, ty, invalidate]);
+  }, [
+    material,
+    geometry,
+    visible,
+    size.width,
+    size.height,
+    map,
+    cutout,
+    compressedAlpha,
+    tx,
+    ty,
+    invalidate,
+  ]);
 
   return (
     <mesh
       geometry={geometry}
       material={material}
       visible={visible}
+      renderOrder={INK_RENDER_ORDER}
       onBeforeRender={(renderer) => {
         renderer.getSize(material.uniforms.resolution.value as THREE.Vector2);
       }}

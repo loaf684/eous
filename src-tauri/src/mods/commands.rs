@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::error::{AppError, AppResult};
+use crate::mods::health::{self, LibraryHealthReport};
 use crate::mods::loadouts::{self, LoadoutApplyResult, LoadoutSummary};
 use crate::mods::model::{
-    ApplyModStatesResult, ModDetails, ModScanResult, ModStateUpdate,
+    ApplyModStatesResult, BulkActionResult, ModDetails, ModScanResult, ModStateUpdate,
+    SetModEnabledResult,
 };
 use crate::mods::catalog::CategoryEntry;
 use crate::mods::{actions, asset_scope, catalog, scanner};
@@ -59,16 +61,182 @@ pub async fn set_mod_enabled(
     state: State<'_, AppState>,
     folder_name: String,
     enabled: bool,
+) -> AppResult<SetModEnabledResult> {
+    let (dir, auto_disable_conflicts) = {
+        let settings = state.settings.read().map_err(|_| AppError::StateLock)?;
+        let dir = settings
+            .mods_dir
+            .clone()
+            .map(PathBuf::from)
+            .ok_or(AppError::NoModsDir)?;
+        (dir, settings.auto_disable_conflicts)
+    };
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let auto_disabled = if enabled && auto_disable_conflicts {
+            actions::disable_conflicting_enabled(&dir, &folder_name)?
+        } else {
+            Vec::new()
+        };
+        actions::set_enabled(&dir, &folder_name, enabled)?;
+        let scan = scan_with_progress(&app, &dir, &config_dir)?;
+        Ok(SetModEnabledResult {
+            scan,
+            auto_disabled,
+        })
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn set_mod_favorite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_name: String,
+    favorite: bool,
 ) -> AppResult<ModScanResult> {
     let dir = mods_dir(&state)?;
     let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        actions::set_enabled(&dir, &folder_name, enabled)?;
+        actions::set_favorite(&dir, &folder_name, favorite)?;
         scan_with_progress(&app, &dir, &config_dir)
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn set_mod_tags(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_name: String,
+    tags: Vec<String>,
+) -> AppResult<ModScanResult> {
+    let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        actions::set_tags(&dir, &folder_name, &tags)?;
+        scan_with_progress(&app, &dir, &config_dir)
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn save_mod_preview_bytes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_name: String,
+    bytes: Vec<u8>,
+) -> AppResult<ModScanResult> {
+    let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        actions::set_preview_bytes(&dir, &folder_name, &bytes)?;
+        scan_with_progress(&app, &dir, &config_dir)
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn bulk_delete_mods(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folders: Vec<String>,
+) -> AppResult<BulkActionResult> {
+    let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (changed, failed) = actions::bulk_delete(&dir, &folders);
+        let scan = scan_with_progress(&app, &dir, &config_dir)?;
+        Ok(BulkActionResult {
+            scan,
+            changed,
+            failed,
+        })
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn bulk_set_mod_character(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folders: Vec<String>,
+    character: Option<String>,
+) -> AppResult<BulkActionResult> {
+    let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (changed, failed) = actions::bulk_set_character(&dir, &folders, character.as_deref());
+        let scan = scan_with_progress(&app, &dir, &config_dir)?;
+        Ok(BulkActionResult {
+            scan,
+            changed,
+            failed,
+        })
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn bulk_add_mod_tag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folders: Vec<String>,
+    tag: String,
+) -> AppResult<BulkActionResult> {
+    let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (changed, failed) = actions::bulk_add_tag(&dir, &folders, &tag);
+        let scan = scan_with_progress(&app, &dir, &config_dir)?;
+        Ok(BulkActionResult {
+            scan,
+            changed,
+            failed,
+        })
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn save_loadout_from_selection(
+    state: State<'_, AppState>,
+    name: String,
+    folders: Vec<String>,
+) -> AppResult<LoadoutSummary> {
+    let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+    let game_id = crate::api::active_game().id;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        loadouts::save_from_selection(&config_dir, game_id, &dir, &name, &folders)
+    })
+    .await
+    .map_err(|error| AppError::Task(error.to_string()))?
+}
+
+#[tauri::command]
+pub async fn scan_library_health(state: State<'_, AppState>) -> AppResult<LibraryHealthReport> {
+    let dir = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || health::scan_health(&dir, Some(&config_dir)))
+        .await
+        .map_err(|error| AppError::Task(error.to_string()))?
 }
 
 #[tauri::command]

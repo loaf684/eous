@@ -235,6 +235,49 @@ pub fn is_normal_name(name: &str) -> bool {
     matches!(role_of_name(name), Some(Role::Normal))
 }
 
+/// True when `name` names a lightmap (`*LightMap*`, `*_LM`, `*_Light`),
+/// excluding ordinary words like `Starlight` / `Highlight`.
+pub fn is_lightmap_name(name: &str) -> bool {
+    let words = split_identifier_words(name);
+    if words.is_empty() {
+        return false;
+    }
+    if matches_vocab(&words, COLOUR_WORDS, COLOUR_SUFFIXES)
+        || matches_vocab(&words, NORMAL_WORDS, NORMAL_SUFFIXES)
+    {
+        return false;
+    }
+    matches_vocab(&words, &["lightmap", "light", "lm"], &["lightmap", "light"])
+}
+
+/// True when `name` names a PBR/material mask (`*MaterialMap*`, `*Material*`,
+/// `*_MM`, `*_ORM`, `*_ARM`, `*_MRAO`, `*_MetalMap`).
+pub fn is_materialmap_name(name: &str) -> bool {
+    let words = split_identifier_words(name);
+    if words.is_empty() {
+        return false;
+    }
+    if matches_vocab(&words, COLOUR_WORDS, COLOUR_SUFFIXES)
+        || matches_vocab(&words, NORMAL_WORDS, NORMAL_SUFFIXES)
+    {
+        return false;
+    }
+    matches_vocab(
+        &words,
+        &[
+            "materialmap",
+            "material",
+            "mm",
+            "orm",
+            "arm",
+            "mrao",
+            "metalmap",
+            "pbr",
+        ],
+        &["materialmap", "material", "metalmap"],
+    )
+}
+
 /// Slot index → role, as the loader's fix libraries declare it.
 #[derive(Debug, Default, Clone)]
 pub struct SlotRoles {
@@ -422,6 +465,12 @@ mod tests {
         assert_eq!(role_of_name("ResourceBody_NRM"), Some(Role::Normal));
         assert!(is_normal_name("c0975bbf-64986-0-NormalMap"));
         assert!(is_normal_name("Body_N"));
+        assert!(is_lightmap_name("c0975bbf-64986-0-LightMap"));
+        assert!(is_lightmap_name("Body_LM"));
+        assert!(!is_lightmap_name("StarlightBodyDiffuse"));
+        assert!(is_materialmap_name("c0975bbf-64986-0-MaterialMap"));
+        assert!(is_materialmap_name("Body_ORM"));
+        assert!(!is_materialmap_name("ResourceBodyMaterialDiffuse"));
     }
 
     #[test]

@@ -120,6 +120,24 @@ pub fn split_disabled(folder_name: &str) -> (bool, String) {
     }
 }
 
+/// Collect the active `[TextureOverride*]` hashes declared by one mod folder
+/// (skipping `DISABLED*.ini` / `desktop.ini` files). Used by auto-swap conflict
+/// resolution so enabling a skin disables only real hash conflicts.
+pub fn active_hashes_in_mod(mod_dir: &Path) -> Vec<String> {
+    let mut info = IniInfo::default();
+    collect_ini_info(mod_dir, mod_dir, 0, &mut info);
+
+    let mut hashes: Vec<String> = info
+        .hashes
+        .into_iter()
+        .filter(|entry| entry.active)
+        .map(|entry| entry.hash)
+        .collect();
+    hashes.sort();
+    hashes.dedup();
+    hashes
+}
+
 /// Scan the Mods folder using the bundled fixer database (test helper).
 #[cfg(test)]
 pub fn scan<F>(mods_dir: &Path, on_progress: F) -> AppResult<ModScanResult>
@@ -301,6 +319,12 @@ fn inspect_mod(
     hashes.sort();
     hashes.dedup();
 
+    let favorite = metadata.as_ref().is_some_and(|meta| meta.favorite);
+    let tags = metadata
+        .as_ref()
+        .map(|meta| metadata::normalize_tags(&meta.tags))
+        .unwrap_or_default();
+
     Some(ScannedMod {
         installed: InstalledMod {
             folder_name: folder_name.to_string(),
@@ -315,6 +339,8 @@ fn inspect_mod(
             hashes,
             hotkey_count: info.hotkey_count,
             has_conflict: false,
+            favorite,
+            tags,
             metadata,
         },
         hash_refs: info.hashes,

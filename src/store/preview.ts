@@ -15,6 +15,16 @@ import type {
 
 const SHADING_KEY = "zzmm.preview.shading";
 const BACKDROP_KEY = "zzmm.preview.backdrop";
+const PBR_MAPS_KEY = "zzmm.preview.pbrMaps";
+
+function readPbrMaps(): boolean {
+  try {
+    const v = localStorage.getItem(PBR_MAPS_KEY);
+    return v !== "0";
+  } catch {
+    return true;
+  }
+}
 
 function readShadingMode(): ShadingMode {
   try {
@@ -43,6 +53,7 @@ interface PreviewStore {
   hiddenParts: string[];
   wireframe: boolean;
   outline: boolean;
+  pbrMaps: boolean;
   shadingMode: ShadingMode;
   backdrop: StageBackdrop;
   turntable: boolean;
@@ -96,6 +107,7 @@ interface PreviewStore {
   resetParts: () => void;
   setWireframe: (wireframe: boolean) => void;
   setOutline: (outline: boolean) => void;
+  setPbrMaps: (enabled: boolean) => void;
   setShadingMode: (mode: ShadingMode) => void;
   setBackdrop: (backdrop: StageBackdrop) => void;
   setTurntable: (turntable: boolean) => void;
@@ -233,6 +245,7 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     hiddenParts: [],
     wireframe: false,
     outline: true,
+    pbrMaps: readPbrMaps(),
     shadingMode: readShadingMode(),
     backdrop: readBackdrop(),
     turntable: false,
@@ -385,6 +398,15 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     setWireframe: (wireframe) => set({ wireframe }),
 
     setOutline: (outline) => set({ outline }),
+
+    setPbrMaps: (pbrMaps) => {
+      try {
+        localStorage.setItem(PBR_MAPS_KEY, pbrMaps ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      set({ pbrMaps });
+    },
 
     setShadingMode: (shadingMode) => {
       try {

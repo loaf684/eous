@@ -1,4 +1,13 @@
-import { Component, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type MutableRefObject,
+  type ReactNode,
+} from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { ContactShadows, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
@@ -24,7 +33,7 @@ import {
 } from "./framing";
 import { Ink } from "./ink";
 import { buildGeometry, buildMaterial, partPositions } from "./part";
-import { updateMaterialShadingMode } from "./recolor";
+import { updateMaterialAuxMaps, updateMaterialShadingMode } from "./recolor";
 import {
   onTextureUploaded,
   releaseAllTextures,
@@ -405,10 +414,42 @@ function RedrawOnTextureUpload() {
   return null;
 }
 
+function SnapshotBridge({
+  captureRef,
+}: {
+  captureRef?: MutableRefObject<(() => Promise<Uint8Array | null>) | null>;
+}) {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera);
+
+  useEffect(() => {
+    if (!captureRef) return;
+    captureRef.current = async () => {
+      // Render synchronously right before reading the canvas so snapshots work
+      // reliably under `frameloop="demand"` without `preserveDrawingBuffer`.
+      gl.render(scene, camera);
+      const blob = await new Promise<Blob | null>((resolve) => {
+        gl.domElement.toBlob((value) => resolve(value), "image/png");
+      });
+      if (!blob) return null;
+      return new Uint8Array(await blob.arrayBuffer());
+    };
+    return () => {
+      captureRef.current = null;
+    };
+  }, [captureRef, gl, scene, camera]);
+
+  return null;
+}
+
 interface PartProps {
   part: MeshPart;
   texture: PreviewTexture | null;
   normal: PreviewTexture | null;
+  light: PreviewTexture | null;
+  materialTex: PreviewTexture | null;
+  pbrMaps: boolean;
   visible: boolean;
   wireframe: boolean;
   ink: boolean;
@@ -420,6 +461,9 @@ function Part({
   part,
   texture,
   normal,
+  light,
+  materialTex,
+  pbrMaps,
   visible,
   wireframe,
   ink,
@@ -443,6 +487,16 @@ function Part({
     normal && hasUvs ? normal : null,
     maxAnisotropy,
   );
+  const lightMap = usePreviewTexture(
+    pbrMaps && light && hasUvs ? part.lightMap : null,
+    pbrMaps && light && hasUvs ? light : null,
+    maxAnisotropy,
+  );
+  const materialMap = usePreviewTexture(
+    pbrMaps && materialTex && hasUvs ? part.materialMap : null,
+    pbrMaps && materialTex && hasUvs ? materialTex : null,
+    maxAnisotropy,
+  );
 
   const hasMap = texture !== null && hasUvs && part.texture !== null;
   const hasNormal = normal !== null && hasUvs && part.normal !== null;
@@ -462,6 +516,8 @@ function Part({
       buildMaterial(part, {
         map,
         normalMap,
+        lightMap: pbrMaps ? lightMap : null,
+        materialMap: pbrMaps ? materialMap : null,
         cutout,
         wireframe,
         shadingMode,
@@ -480,11 +536,25 @@ function Part({
     material.normalMap = normalMap;
     material.wireframe = wireframe;
     updateMaterialShadingMode(material, shadingMode);
+    updateMaterialAuxMaps(material, lightMap, materialMap, pbrMaps);
     invalidate();
-  }, [material, map, normalMap, wireframe, shadingMode, invalidate]);
+  }, [
+    material,
+    geometry,
+    visible,
+    ink,
+    map,
+    normalMap,
+    lightMap,
+    materialMap,
+    pbrMaps,
+    wireframe,
+    shadingMode,
+    invalidate,
+  ]);
 
   return (
-    <mesh geometry={geometry} material={material} visible={visible}>
+    <mesh geometry={geometry} material={material} visible={visible} renderOrder={0}>
       {ink ? (
         <Ink
           geometry={geometry}
@@ -536,12 +606,14 @@ export interface ModelViewerProps {
   hiddenParts: string[];
   wireframe: boolean;
   outline: boolean;
+  pbrMaps?: boolean;
   shadingMode?: ShadingMode;
   backdrop?: StageBackdrop;
   turntable?: boolean;
   showFloor?: boolean;
   yawOffset?: number;
   cameraPreset?: { preset: CameraPreset; seq: number } | null;
+  captureRef?: MutableRefObject<(() => Promise<Uint8Array | null>) | null>;
   importer?: string;
   frameKey: string;
   className?: string;
@@ -553,12 +625,14 @@ export function ModelViewer({
   hiddenParts,
   wireframe,
   outline,
+  pbrMaps = true,
   shadingMode = "studio",
   backdrop = "dark",
   turntable = false,
   showFloor = true,
   yawOffset = 0,
   cameraPreset = null,
+  captureRef,
   importer,
   frameKey,
   className,
@@ -571,8 +645,9 @@ export function ModelViewer({
   const orientation = useMemo(() => orientationFor(framing), [framing]);
   const initialPose = useMemo(() => cameraPoseFor("front", framing), [framing]);
 
-  // Outline hides during wireframe or flat unlit inspection.
-  const ink = outline && !wireframe && shadingMode !== "flat";
+  // Outline hides only during wireframe inspection (where surfaces write edge
+  // depth only, so an inverted-hull shell would fill the silhouette solid).
+  const ink = outline && !wireframe;
 
   // Release excess unused GPU textures only when `parts` changes (keeps LRU pool warm).
   useEffect(() => {
@@ -580,6 +655,8 @@ export function ModelViewer({
     for (const part of parts) {
       if (part.texture) used.add(part.texture);
       if (part.normal) used.add(part.normal);
+      if (part.lightMap) used.add(part.lightMap);
+      if (part.materialMap) used.add(part.materialMap);
     }
     releaseUnusedTextures(used);
   }, [parts]);
@@ -642,6 +719,7 @@ export function ModelViewer({
               turntable={turntable}
             />
             <RedrawOnTextureUpload />
+            <SnapshotBridge captureRef={captureRef} />
 
             <StudioEnvironment />
             <ThreePointStudioLights shadingMode={shadingMode} />
@@ -659,6 +737,9 @@ export function ModelViewer({
                     part={part}
                     texture={part.texture ? textures[part.texture] ?? null : null}
                     normal={part.normal ? textures[part.normal] ?? null : null}
+                    light={part.lightMap ? textures[part.lightMap] ?? null : null}
+                    materialTex={part.materialMap ? textures[part.materialMap] ?? null : null}
+                    pbrMaps={pbrMaps}
                     visible={!hiddenParts.includes(part.name)}
                     wireframe={wireframe}
                     ink={ink}

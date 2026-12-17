@@ -233,6 +233,28 @@ pub struct RawFile {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawChangeLogItem {
+    #[serde(rename = "text", default)]
+    pub text: Option<String>,
+    #[serde(rename = "cat", default)]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawUpdateEntry {
+    #[serde(rename = "_sTitle", default)]
+    pub title: Option<String>,
+    #[serde(rename = "_sVersion", default)]
+    pub version: Option<String>,
+    #[serde(rename = "_sText", default)]
+    pub text: Option<String>,
+    #[serde(rename = "_tsDateAdded", default)]
+    pub date_added: Option<i64>,
+    #[serde(rename = "_aChangeLog", default)]
+    pub change_log: Vec<RawChangeLogItem>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawDetail {
     #[serde(rename = "_idRow", default)]
     pub id: u64,
@@ -280,6 +302,9 @@ pub struct RawDetail {
     /// on submissions GameBanana does not rate.
     #[serde(rename = "_aContentRatings", default)]
     pub content_ratings: Option<std::collections::BTreeMap<String, String>>,
+    /// Update log entries when GameBanana includes them on the profile payload.
+    #[serde(rename = "_aUpdates", default)]
+    pub updates: Vec<RawUpdateEntry>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -393,6 +418,16 @@ pub struct ModFile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ModUpdateEntry {
+    pub title: Option<String>,
+    pub version: Option<String>,
+    pub date: i64,
+    pub changes: Vec<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModDetail {
     pub id: u64,
     pub name: String,
@@ -419,6 +454,8 @@ pub struct ModDetail {
     pub thumbnail_url: Option<String>,
     pub gallery: Vec<String>,
     pub files: Vec<ModFile>,
+    #[serde(default)]
+    pub updates: Vec<ModUpdateEntry>,
     pub obsolete: bool,
     #[serde(default)]
     pub cached: bool,
@@ -453,10 +490,15 @@ pub struct UpdateInfo {
     pub name: String,
     pub installed_file_id: Option<u64>,
     pub latest_file_id: Option<u64>,
+    pub latest_file_name: Option<String>,
+    pub latest_file_size: Option<u64>,
+    pub latest_file_description: Option<String>,
+    pub latest_changelog: Option<String>,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
     pub latest_file_date: Option<i64>,
     pub thumbnail_url: Option<String>,
+    pub files: Vec<ModFile>,
     pub has_update: bool,
     pub error: Option<String>,
 }
@@ -598,6 +640,31 @@ pub fn to_detail(raw: RawDetail) -> ModDetail {
     let description = raw.text.unwrap_or_default().replace("\r\n", "\n").trim().to_string();
     let description_segments = crate::api::description::parse(Some(description.as_str()));
 
+    let updates: Vec<ModUpdateEntry> = raw
+        .updates
+        .into_iter()
+        .map(|entry| {
+            let changes = entry
+                .change_log
+                .into_iter()
+                .filter_map(|item| {
+                    let text = non_empty(item.text)?;
+                    match non_empty(item.category) {
+                        Some(cat) => Some(format!("[{cat}] {text}")),
+                        None => Some(text),
+                    }
+                })
+                .collect();
+            ModUpdateEntry {
+                title: non_empty(entry.title),
+                version: non_empty(entry.version),
+                date: entry.date_added.unwrap_or(0),
+                changes,
+                text: non_empty(entry.text),
+            }
+        })
+        .collect();
+
     ModDetail {
         id: raw.id,
         name: raw.name,
@@ -627,6 +694,7 @@ pub fn to_detail(raw: RawDetail) -> ModDetail {
         thumbnail_url: preview.and_then(RawPreviewMedia::thumbnail),
         gallery: preview.map(RawPreviewMedia::gallery).unwrap_or_default(),
         files,
+        updates,
         obsolete: raw.is_obsolete.unwrap_or(false),
         cached: false,
         nsfw: nsfw_level(

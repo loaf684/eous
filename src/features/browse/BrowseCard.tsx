@@ -3,6 +3,7 @@ import { Check, ChevronRight, Eye, Heart, ImageOff } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { formatCount, formatDate } from "@/lib/format";
+import { usePrivacyStore } from "@/store/privacy";
 import type { ModSummary } from "@/types/gamebanana";
 
 export type BrowseView = "grid" | "list";
@@ -28,6 +29,7 @@ export function BrowseCard({
   installed = false,
   onOpen,
 }: BrowseCardProps) {
+  const blurPreviews = usePrivacyStore((state) => state.blurPreviews);
   const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
@@ -44,7 +46,10 @@ export function BrowseCard({
       alt=""
       loading="lazy"
       decoding="async"
-      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+      className={cn(
+        "h-full w-full object-cover transition-[transform,filter] duration-300 group-hover:scale-[1.04]",
+        blurPreviews && "scale-110 blur-xl",
+      )}
       onError={() => setImageFailed(true)}
     />
   ) : (

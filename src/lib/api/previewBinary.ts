@@ -69,6 +69,8 @@ export function parsePreviewBinary(buffer: ArrayBuffer): MeshPreview {
     indexFormat: part.indexFormat,
     texture: part.texture,
     normal: part.normal,
+    lightMap: part.lightMap ?? null,
+    materialMap: part.materialMap ?? null,
     recolor: part.recolor,
   }));
 

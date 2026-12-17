@@ -35,6 +35,12 @@ const PREVIEW_SHADER_COMMON = /* glsl */ `
   // gutters and needs shader-side border halo bleed (equivalent to CPU harden_alpha).
   uniform float previewCompressedAlpha;
   uniform vec2 previewTexelSize;
+  // Optional linear LightMap (AO / specular intensity / mask) and MaterialMap
+  // (metallic / gloss / material mask) bound from the mod's DDS sheets.
+  uniform float previewUseLightMap;
+  uniform sampler2D previewLightMap;
+  uniform float previewUseMaterialMap;
+  uniform sampler2D previewMaterialMap;
 
   vec3 previewLinearToSrgb(vec3 c) {
     vec3 clamped = max(c, vec3(0.0));
@@ -162,12 +168,57 @@ const NORMAL_MAP_FRAGMENT = /* glsl */ `
   #endif
 `;
 
+const ROUGHNESS_MAP_EXT = /* glsl */ `
+  #include <roughnessmap_fragment>
+  #ifdef USE_MAP
+    if (previewUseMaterialMap > 0.5) {
+      vec4 mm = texture2D(previewMaterialMap, vMapUv);
+      float gloss = clamp(mm.g, 0.0, 1.0);
+      roughnessFactor = clamp(mix(0.86, 0.24, gloss), 0.22, 0.90);
+    } else if (previewUseLightMap > 0.5) {
+      vec4 lm = texture2D(previewLightMap, vMapUv);
+      float spec = clamp(lm.r * 0.65 + lm.b * 0.35, 0.0, 1.0);
+      roughnessFactor = clamp(mix(0.84, 0.32, spec), 0.28, 0.88);
+    }
+  #endif
+`;
+
+const METALNESS_MAP_EXT = /* glsl */ `
+  #include <metalnessmap_fragment>
+  #ifdef USE_MAP
+    if (previewUseMaterialMap > 0.5) {
+      vec4 mm = texture2D(previewMaterialMap, vMapUv);
+      float metalMask = smoothstep(0.55, 0.92, mm.r) * smoothstep(0.25, 0.85, mm.b);
+      metalnessFactor = clamp(metalnessFactor + metalMask * 0.62, 0.0, 0.78);
+    } else if (previewUseLightMap > 0.5) {
+      vec4 lm = texture2D(previewLightMap, vMapUv);
+      float metalMask = smoothstep(0.68, 0.95, lm.r) * smoothstep(0.55, 0.90, lm.b);
+      metalnessFactor = clamp(metalnessFactor + metalMask * 0.50, 0.0, 0.65);
+    }
+  #endif
+`;
+
 const SHADING_POST_FRAGMENT = /* glsl */ `
   #include <opaque_fragment>
   {
     vec3 viewDir = normalize(vViewPosition);
     vec3 nrm = normalize(normal);
     float ndv = clamp(dot(nrm, viewDir), 0.0, 1.0);
+
+    float auxAo = 1.0;
+    float auxSpecBoost = 0.0;
+    #ifdef USE_MAP
+      if (previewUseLightMap > 0.5) {
+        vec4 lm = texture2D(previewLightMap, vMapUv);
+        // Channel G stores soft baked cavity AO across HoYoverse / XXMI shaders.
+        auxAo = mix(0.82, 1.04, clamp(lm.g, 0.0, 1.0));
+        auxSpecBoost = max(auxSpecBoost, smoothstep(0.50, 0.92, lm.b) * 0.35);
+      }
+      if (previewUseMaterialMap > 0.5) {
+        vec4 mm = texture2D(previewMaterialMap, vMapUv);
+        auxSpecBoost = max(auxSpecBoost, smoothstep(0.45, 0.90, mm.r) * clamp(mm.g, 0.2, 1.0) * 0.42);
+      }
+    #endif
 
     if (previewShadingMode > 1.5) {
       // Flat / unlit inspection: show pure albedo (with recolour applied).
@@ -181,26 +232,48 @@ const SHADING_POST_FRAGMENT = /* glsl */ `
       // Warm-shifted shadow tone so anime skin and cloth keep rich saturation.
       vec3 shadowColor = diffuseColor.rgb * vec3(0.66, 0.58, 0.62);
       vec3 litColor = diffuseColor.rgb * 1.06;
-      vec3 cel = mix(shadowColor, litColor, band);
+      vec3 cel = mix(shadowColor, litColor, band) * auxAo;
       // Soft half-Lambert highlight lift on facing curves + crisp silhouette rim.
       float rim = smoothstep(0.56, 0.90, 1.0 - ndv) * smoothstep(-0.25, 0.45, ndl + 0.35);
       vec3 rimGlow = mix(diffuseColor.rgb, vec3(0.94, 0.97, 1.0), 0.55) * rim * 0.28;
-      // Blend 18% of PBR specular/IBL so metallic trim & normal detail still read.
+      // Blend PBR specular/IBL (boosted cleanly on metallic/glossy regions).
       vec3 pbrSpec = max(reflectedLight.directSpecular + reflectedLight.indirectSpecular, vec3(0.0));
-      gl_FragColor = vec4(cel + rimGlow + pbrSpec * 0.55, diffuseColor.a);
+      gl_FragColor = vec4(cel + rimGlow + pbrSpec * (0.55 + auxSpecBoost), diffuseColor.a);
     } else {
-      // Studio PBR: subtle cool grazing rim so dark leather/stockings separate
-      // cleanly from dark backdrops without bleaching pale surfaces.
+      // Studio PBR: apply subtle LightMap cavity AO + cool grazing rim so dark
+      // leather/stockings separate cleanly from dark backdrops.
+      gl_FragColor.rgb *= auxAo;
       float fresnel = pow(1.0 - ndv, 3.2);
-      vec3 rimLift = mix(diffuseColor.rgb, vec3(0.75, 0.84, 0.96), 0.45) * fresnel * 0.14;
+      vec3 rimLift = mix(diffuseColor.rgb, vec3(0.75, 0.84, 0.96), 0.45) * fresnel * (0.14 + auxSpecBoost * 0.12);
       gl_FragColor.rgb += rimLift;
     }
   }
 `;
 
+/** Shared neutral 1x1 linear texture bound when a part has no LightMap/MaterialMap. */
+let neutralAuxTexture: THREE.DataTexture | null = null;
+function fallbackAuxTexture(): THREE.DataTexture {
+  if (!neutralAuxTexture) {
+    neutralAuxTexture = new THREE.DataTexture(
+      new Uint8Array([128, 128, 128, 255]),
+      1,
+      1,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType,
+    );
+    neutralAuxTexture.colorSpace = THREE.NoColorSpace;
+    neutralAuxTexture.needsUpdate = true;
+  }
+  return neutralAuxTexture;
+}
+
 export interface PreviewShaderUniforms {
   previewShadingMode: { value: number };
   previewRebuildNormalZ: { value: number };
+  previewUseLightMap: { value: number };
+  previewLightMap: { value: THREE.Texture };
+  previewUseMaterialMap: { value: number };
+  previewMaterialMap: { value: THREE.Texture };
 }
 
 export function shadingModeIndex(mode: ShadingMode): number {
@@ -218,9 +291,11 @@ export interface PreviewShaderOptions {
   rebuildNormalZ?: boolean;
   compressedAlpha?: boolean;
   texelSize?: [number, number];
+  lightMap?: THREE.Texture | null;
+  materialMap?: THREE.Texture | null;
 }
 
-/** Attach the unified preview shader (recolour + GPU normal-Z + compressed alpha halo + studio/anime/flat shading) to a material. */
+/** Attach the unified preview shader (recolour + GPU normal-Z + compressed alpha halo + LightMap/MaterialMap + studio/anime/flat shading) to a material. */
 export function applyPreviewShader(
   material: THREE.MeshStandardMaterial,
   spec: RecolorSpec | null,
@@ -236,9 +311,19 @@ export function applyPreviewShader(
       options.texelSize?.[1] ?? 1 / 2048,
     ),
   };
+  const fallback = fallbackAuxTexture();
+  const useLightMapUniform = { value: options.lightMap ? 1 : 0 };
+  const lightMapUniform = { value: options.lightMap ?? fallback };
+  const useMaterialMapUniform = { value: options.materialMap ? 1 : 0 };
+  const materialMapUniform = { value: options.materialMap ?? fallback };
+
   material.userData.previewUniforms = {
     previewShadingMode: modeUniform,
     previewRebuildNormalZ: rebuildZUniform,
+    previewUseLightMap: useLightMapUniform,
+    previewLightMap: lightMapUniform,
+    previewUseMaterialMap: useMaterialMapUniform,
+    previewMaterialMap: materialMapUniform,
   } satisfies PreviewShaderUniforms;
 
   material.onBeforeCompile = (shader) => {
@@ -271,16 +356,22 @@ export function applyPreviewShader(
     shader.uniforms.previewRebuildNormalZ = rebuildZUniform;
     shader.uniforms.previewCompressedAlpha = compressedAlphaUniform;
     shader.uniforms.previewTexelSize = texelSizeUniform;
+    shader.uniforms.previewUseLightMap = useLightMapUniform;
+    shader.uniforms.previewLightMap = lightMapUniform;
+    shader.uniforms.previewUseMaterialMap = useMaterialMapUniform;
+    shader.uniforms.previewMaterialMap = materialMapUniform;
 
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\n${PREVIEW_SHADER_COMMON}`)
       .replace("#include <map_fragment>", MAP_FRAGMENT_EXT)
+      .replace("#include <roughnessmap_fragment>", ROUGHNESS_MAP_EXT)
+      .replace("#include <metalnessmap_fragment>", METALNESS_MAP_EXT)
       .replace("#include <normal_fragment_maps>", NORMAL_MAP_FRAGMENT)
       .replace("#include <opaque_fragment>", SHADING_POST_FRAGMENT);
   };
 
   // One shared compiled program across all parts and shading modes.
-  material.customProgramCacheKey = () => "preview-material-v4";
+  material.customProgramCacheKey = () => "preview-material-v5";
 }
 
 /** Update the shading mode uniform in place without recompiling or rebuilding materials. */
@@ -292,6 +383,22 @@ export function updateMaterialShadingMode(
   if (uniforms) {
     uniforms.previewShadingMode.value = shadingModeIndex(mode);
   }
+}
+
+/** Update LightMap / MaterialMap bindings in place without recompiling shaders. */
+export function updateMaterialAuxMaps(
+  material: THREE.MeshStandardMaterial,
+  lightMap: THREE.Texture | null,
+  materialMap: THREE.Texture | null,
+  enabled: boolean,
+): void {
+  const uniforms = material.userData.previewUniforms as PreviewShaderUniforms | undefined;
+  if (!uniforms) return;
+  const fallback = fallbackAuxTexture();
+  uniforms.previewUseLightMap.value = enabled && lightMap ? 1 : 0;
+  uniforms.previewLightMap.value = enabled && lightMap ? lightMap : fallback;
+  uniforms.previewUseMaterialMap.value = enabled && materialMap ? 1 : 0;
+  uniforms.previewMaterialMap.value = enabled && materialMap ? materialMap : fallback;
 }
 
 /** Backward-compatible alias for callers expecting `applyRecolor`. */

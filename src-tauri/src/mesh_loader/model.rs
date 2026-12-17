@@ -36,6 +36,12 @@ pub struct MeshPart {
     /// with, when the mod ships one that clearly belongs to it. The viewer feeds
     /// it to the material so the surface keeps the relief the game shows.
     pub normal: Option<String>,
+    /// Key into [`MeshPreview::textures`] for the linear LightMap (AO / specular
+    /// intensity / ramp mask) paired with this part, when shipped.
+    pub light_map: Option<String>,
+    /// Key into [`MeshPreview::textures`] for the linear MaterialMap (metalness /
+    /// gloss / material mask) paired with this part, when shipped.
+    pub material_map: Option<String>,
     /// The Modding Studio recolour pass this part's colour map goes through in
     /// game, when it runs one. `None` means the mod shows the texel it ships.
     pub recolor: Option<RecolorSpec>,
@@ -67,6 +73,8 @@ pub struct MeshPartHeader {
     pub index_format: IndexFormat,
     pub texture: Option<String>,
     pub normal: Option<String>,
+    pub light_map: Option<String>,
+    pub material_map: Option<String>,
     pub recolor: Option<RecolorSpec>,
 }
 
@@ -226,6 +234,8 @@ impl MeshPreview {
                 index_format: part.index_format,
                 texture: part.texture.clone(),
                 normal: part.normal.clone(),
+                light_map: part.light_map.clone(),
+                material_map: part.material_map.clone(),
                 recolor: part.recolor.clone(),
             });
         }
@@ -274,6 +284,8 @@ mod tests {
                 index_format: IndexFormat::U16,
                 texture: Some("tex_a".to_string()),
                 normal: None,
+                light_map: None,
+                material_map: None,
                 recolor: None,
             }],
             textures: BTreeMap::from([(

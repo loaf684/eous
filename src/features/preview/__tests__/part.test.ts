@@ -16,6 +16,8 @@ function makePart(overrides: Partial<MeshPart> = {}): MeshPart {
     indexFormat: "u16",
     texture: null,
     normal: null,
+    lightMap: null,
+    materialMap: null,
     recolor: null,
     ...overrides,
   };

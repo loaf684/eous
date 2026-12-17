@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   ChevronLeft,
@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Keyboard,
   Pencil,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
@@ -82,6 +83,9 @@ export function ModDetailPanel({
   const saveNotes = useModsStore((state) => state.saveNotes);
   const renameMod = useModsStore((state) => state.rename);
   const changePreview = useModsStore((state) => state.changePreview);
+  const savePreviewBytes = useModsStore((state) => state.savePreviewBytes);
+  const setFavorite = useModsStore((state) => state.setFavorite);
+  const setTags = useModsStore((state) => state.setTags);
   const setCharacter = useModsStore((state) => state.setCharacter);
   const openUrl = useModsStore((state) => state.openUrl);
   const allMods = useModsStore((state) => state.result?.mods);
@@ -101,6 +105,7 @@ export function ModDetailPanel({
   const hiddenParts = usePreviewStore((state) => state.hiddenParts);
   const wireframe = usePreviewStore((state) => state.wireframe);
   const outline = usePreviewStore((state) => state.outline);
+  const pbrMaps = usePreviewStore((state) => state.pbrMaps);
   const shadingMode = usePreviewStore((state) => state.shadingMode);
   const backdrop = usePreviewStore((state) => state.backdrop);
   const turntable = usePreviewStore((state) => state.turntable);
@@ -116,6 +121,7 @@ export function ModDetailPanel({
   const resetParts = usePreviewStore((state) => state.resetParts);
   const setWireframe = usePreviewStore((state) => state.setWireframe);
   const setOutline = usePreviewStore((state) => state.setOutline);
+  const setPbrMaps = usePreviewStore((state) => state.setPbrMaps);
   const setShadingMode = usePreviewStore((state) => state.setShadingMode);
   const setBackdrop = usePreviewStore((state) => state.setBackdrop);
   const setTurntable = usePreviewStore((state) => state.setTurntable);
@@ -133,6 +139,8 @@ export function ModDetailPanel({
   const [notesDraft, setNotesDraft] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
   const [changingPreview, setChangingPreview] = useState(false);
+  const [capturingSnapshot, setCapturingSnapshot] = useState(false);
+  const captureRef = useRef<(() => Promise<Uint8Array | null>) | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -167,6 +175,17 @@ export function ModDetailPanel({
 
     return names.sort(compareModCategories);
   }, [allMods, catalog]);
+
+  const availableTags = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const item of allMods ?? []) {
+      for (const tag of item.tags ?? []) {
+        const key = tag.toLowerCase();
+        if (!seen.has(key)) seen.set(key, tag);
+      }
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }, [allMods]);
 
   const gameBananaId = mod.metadata?.gameBananaModId ?? null;
   const sourceUrl = gameBananaId
@@ -249,9 +268,17 @@ export function ModDetailPanel({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const tag = (event.target as HTMLElement | null)?.tagName;
-      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-      if (!typing && viewerMode === "image" && images.length > 1) {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const typing =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(target?.isContentEditable);
+      if (typing || renameOpen || capturingHotkey) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+      if (viewerMode === "image" && images.length > 1) {
         if (event.key === "ArrowLeft") {
           event.preventDefault();
           setActiveImage((current) =>
@@ -263,11 +290,68 @@ export function ModDetailPanel({
             current === images.length - 1 ? 0 : current + 1,
           );
         }
+        return;
+      }
+
+      const has3dParts =
+        preview?.modFolder === mod.folderName && preview.parts.length > 0;
+      if (viewerMode !== "3d" || !has3dParts) return;
+
+      const key = event.key.toLowerCase();
+      if (key === "1") {
+        event.preventDefault();
+        setShadingMode("studio");
+      } else if (key === "2") {
+        event.preventDefault();
+        setShadingMode("anime");
+      } else if (key === "3") {
+        event.preventDefault();
+        setShadingMode("flat");
+      } else if (key === "o") {
+        event.preventDefault();
+        setOutline(!outline);
+      } else if (key === "w") {
+        event.preventDefault();
+        setWireframe(!wireframe);
+      } else if (key === "m") {
+        event.preventDefault();
+        setPbrMaps(!pbrMaps);
+      } else if (key === "g") {
+        event.preventDefault();
+        setShowFloor(!showFloor);
+      } else if (key === "r") {
+        event.preventDefault();
+        triggerCameraPreset("front");
+      } else if (key === "f") {
+        event.preventDefault();
+        setExpanded((current) => !current);
+      } else if (event.code === "Space") {
+        event.preventDefault();
+        setTurntable(!turntable);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewerMode, images.length]);
+  }, [
+    viewerMode,
+    images.length,
+    renameOpen,
+    capturingHotkey,
+    outline,
+    wireframe,
+    pbrMaps,
+    showFloor,
+    turntable,
+    setShadingMode,
+    setOutline,
+    setWireframe,
+    setPbrMaps,
+    setShowFloor,
+    triggerCameraPreset,
+    setTurntable,
+    preview,
+    mod.folderName,
+  ]);
 
   const previewForMod = preview?.modFolder === mod.folderName ? preview : null;
   const previewBusy = previewLoading && previewFolder === mod.folderName;
@@ -347,7 +431,26 @@ export function ModDetailPanel({
   ) : null;
 
   const hasPreviewParts = (previewForMod?.parts.length ?? 0) > 0;
+  const hasAuxMaps =
+    previewForMod?.parts.some((part) => Boolean(part.lightMap || part.materialMap)) ??
+    false;
   const stageExpanded = expanded && viewerMode === "3d" && hasPreviewParts;
+
+  const handleCaptureSnapshot = async () => {
+    if (capturingSnapshot || !captureRef.current) return;
+    setCapturingSnapshot(true);
+    try {
+      const bytes = await captureRef.current();
+      if (bytes && bytes.byteLength > 0) {
+        const updated = await savePreviewBytes(mod.folderName, bytes);
+        if (updated) {
+          await loadDetails(mod.folderName, true);
+        }
+      }
+    } finally {
+      setCapturingSnapshot(false);
+    }
+  };
 
   useEffect(() => {
     if (!stageExpanded && expanded) setExpanded(false);
@@ -561,6 +664,20 @@ export function ModDetailPanel({
                 </IconButton>
               </div>
             ) : null}
+            <IconButton
+              label={mod.favorite ? "Remove from favorites" : "Add to favorites"}
+              onClick={() => void setFavorite(mod.folderName, !mod.favorite)}
+              className="shrink-0"
+            >
+              <Star
+                className={
+                  mod.favorite
+                    ? "h-4 w-4 fill-amber-300 text-amber-300"
+                    : "h-4 w-4 text-zinc-500"
+                }
+                aria-hidden
+              />
+            </IconButton>
             <IconButton label="Close details" onClick={onClose} className="shrink-0">
               <X className="h-4 w-4" aria-hidden />
             </IconButton>
@@ -591,12 +708,16 @@ export function ModDetailPanel({
             hiddenParts={hiddenParts}
             wireframe={wireframe}
             outline={outline}
+            pbrMaps={pbrMaps}
+            hasAuxMaps={hasAuxMaps}
             shadingMode={shadingMode}
             backdrop={backdrop}
             turntable={turntable}
             showFloor={showFloor}
             yawOffset={yawOffset}
             cameraPreset={cameraPreset}
+            captureRef={captureRef}
+            capturingSnapshot={capturingSnapshot}
             togglesDirty={togglesDirty}
             togglesOverridden={togglesOverridden}
             toggleValues={toggleValues}
@@ -615,7 +736,9 @@ export function ModDetailPanel({
             onRotateYaw90={rotateYaw90}
             onSetShowFloor={setShowFloor}
             onSetOutline={setOutline}
+            onSetPbrMaps={setPbrMaps}
             onSetWireframe={setWireframe}
+            onCaptureSnapshot={() => void handleCaptureSnapshot()}
             onSelectToggle={(name, value) => void setToggle(name, value)}
             onTogglePart={togglePart}
             onSoloPart={soloPart}
@@ -719,6 +842,8 @@ export function ModDetailPanel({
               onResetCharacter={() => void resetCharacter()}
               onCancelCharacter={() => setEditingCharacter(false)}
               gameBananaId={gameBananaId}
+              availableTags={availableTags}
+              onSaveTags={(tags) => setTags(mod.folderName, tags)}
             />
 
             <HotkeysSection
