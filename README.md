@@ -40,34 +40,70 @@ Eous keeps one mod library per game organized: link the Mods folder of every XXM
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshot-installed.png" alt="Eous Installed page filtered to Belle, showing three enabled mod cards" width="100%" />
-      <br />
-      <strong>Installed: mod library grouped by character</strong>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshot-browse-detail.png" alt="GameBanana mod page inside Eous with a one-click install button" width="100%" />
-      <br />
-      <strong>Browse: GameBanana mod page with one-click install</strong>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshot-hotkeys.png" alt="Eous hotkey editor showing conflicts across enabled mods with inline rebinding controls" width="100%" />
-      <br />
-      <strong>Hotkeys: conflict warnings and inline rebinding</strong>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshot-preview.png" alt="3D model preview of a mod with part visibility and its in-game toggle strip" width="100%" />
-      <br />
-      <strong>3D preview: mesh, parts, and in-game toggle states</strong>
-    </td>
-  </tr>
-  <tr>
     <td align="center" colspan="2">
-      <img src="docs/screenshot-fixer.png" alt="Mod Fixer page showing the scan summary, per-mod fix list, and ignore list" width="100%" />
+      <img src="docs/screenshot-preview.png" alt="Expanded 3D Studio preview with Anime shading, LightMap/MaterialMap support, camera presets, 3D thumbnail snapshot, live in-game toggle rail, and per-part visibility" width="100%" />
       <br />
-      <strong>Mod Fixer: scan stale hashes, review fixes, keep an ignore list</strong>
+      <strong>Expanded 3D Preview: GPU-native DDS textures, Studio / Anime / Flat shading, LightMap &amp; MaterialMap (<code>Mat</code>), camera presets, 3D snapshot, live in-game toggles, and part chips</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-installed.png" alt="Installed library grouped by character with folder and archive install buttons, sorting, card size slider, and character sidebar" width="100%" />
+      <br />
+      <strong>Installed Library: character grouping, folder &amp; archive install, quick search (<code>Ctrl+K</code>), and sort controls</strong>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-sfw-blur.png" alt="Full mod library with titlebar SFW privacy blur toggle active" width="100%" />
+      <br />
+      <strong>SFW Privacy Blur (<code>Ctrl+Shift+B</code>): instant blur across Installed and Browse thumbnails</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-detail.png" alt="Mod detail drawer with docked 3D preview in Studio mode, MaterialMap shading, in-game toggles, favorite star, and quick actions" width="100%" />
+      <br />
+      <strong>Mod Inspector: docked 3D Studio viewer, favorite star, prev/next navigation, and quick actions</strong>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-hotkeys.png" alt="Mod details panel showing custom tag editor, hotkey conflict warnings across enabled mods, and inline key rebinding" width="100%" />
+      <br />
+      <strong>Tags &amp; Hotkeys: custom tags, cross-mod hotkey conflict warnings, and inline key rebinding</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-conflicts.png" alt="Hash conflict resolution panel listing colliding INI sections with inline Inspect and Disable buttons" width="100%" />
+      <br />
+      <strong>Hash Conflict Resolution: inspect colliding INI overrides and disable conflicting mods inline</strong>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-loadouts.png" alt="Per-game loadouts panel to snapshot, overwrite, and restore enabled mod setups" width="100%" />
+      <br />
+      <strong>Per-Game Loadouts: snapshot, overwrite, and switch enabled mod setups with automatic backups</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-browse.png" alt="GameBanana storefront with featured hero banner, trending shelves, SFW filter, and direct GameBanana URL paste jump" width="100%" />
+      <br />
+      <strong>GameBanana Storefront &amp; URL Paste: featured hero, curated shelves, SFW filter, and instant <code>Open #ID</code> URL jump</strong>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-browse-detail.png" alt="GameBanana mod detail page with image gallery, download stats, archive file selector, and one-click Install to Mods folder button" width="100%" />
+      <br />
+      <strong>GameBanana Mod Page: gallery navigation, archive file picker, and one-click install</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-fixer.png" alt="Mod Fixer showing verified signed hash database status, INI scan summary, selectable mod fixes, undo snapshot option, and ignore list" width="100%" />
+      <br />
+      <strong>Mod Fixer: signed hash database feed, INI scan summary, per-mod fixes, undo snapshots, and ignore list</strong>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshot-settings.png" alt="Settings page with 6-game XXMI profile switcher open for ZZZ, Genshin, HSR, Wuthering Waves, Endfield, and HI3rd alongside Mods directory detection" width="100%" />
+      <br />
+      <strong>Multi-Game XXMI Profiles &amp; Settings: switch between ZZMI, GIMI, SRMI, WWMI, EFMI, and HIMI with auto-detected Mods folders</strong>
     </td>
   </tr>
 </table>
