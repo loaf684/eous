@@ -14,7 +14,7 @@
 
 ### Mod manager for every XXMI game
 
-Zenless Zone Zero, Genshin Impact, Honkai: Star Rail, Wuthering Waves, Arknights: Endfield and Honkai Impact 3rd — one mod library per game, on the ZZMI / XXMI (3DMigoto) loaders.
+Zenless Zone Zero, Genshin Impact, Honkai: Star Rail, Wuthering Waves, Arknights: Endfield and Honkai Impact 3rd — one mod library per game, on the XXMI (3DMigoto) loaders.
 
 [Download](https://github.com/loaf684/eous/releases) · [Documentation](docs/TECHNICAL.md) · [Report bug](https://github.com/loaf684/eous/issues) · [Request feature](https://github.com/loaf684/eous/issues)
 
