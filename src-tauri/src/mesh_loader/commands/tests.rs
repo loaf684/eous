@@ -1362,6 +1362,115 @@ mod texture_tests {
         assert_eq!(toggles[0].options, vec!["0".to_string(), "1".to_string()]);
     }
 
+    /// Sunbringer Eldreda shape, all three detection paths at once: a
+    /// drawindexed-gated toggle and a `handling = skip`-only toggle over a
+    /// mod-bound IB change the rendered model and must be offered; a
+    /// texture-only cape toggle over the game's own draw (no IB/VB bound,
+    /// its `.buf` files ship empty) renders no part either way and must
+    /// not appear.
+    #[test]
+    fn detects_skip_only_toggles_but_not_texture_only_cape_toggles() {
+        let parsed = vec![parsed_ini(
+            "[Constants]\r\n\
+             global $hide_top = 0\r\n\
+             global $hide_cape = 0\r\n\
+             global $hide_veil = 0\r\n\
+             [KeyToggleTop]\r\n\
+             key = 5\r\n\
+             type = toggle\r\n\
+             $hide_top = 1\r\n\
+             [KeyToggleCape]\r\n\
+             key = 8\r\n\
+             type = toggle\r\n\
+             $hide_cape = 1\r\n\
+             [KeyToggleVeil]\r\n\
+             key = 9\r\n\
+             type = toggle\r\n\
+             $hide_veil = 1\r\n\
+             [TextureOverrideBody]\r\n\
+             hash = aaaa0001\r\n\
+             ib = ResourceBodyIB\r\n\
+             if $hide_top == 0\r\n\
+             \tdrawindexed = 3, 0, 0\r\n\
+             endif\r\n\
+             [TextureOverrideCape]\r\n\
+             hash = bbbb0002\r\n\
+             match_first_index = 0\r\n\
+             match_index_count = 3\r\n\
+             Resource\\ZZMI\\Diffuse = ref ResourceCapeDiffuse\r\n\
+             if $hide_cape == 1\r\n\
+             \thandling = skip\r\n\
+             endif\r\n\
+             [TextureOverrideVeil]\r\n\
+             hash = cccc0003\r\n\
+             ib = ResourceVeilIB\r\n\
+             if $hide_veil == 1\r\n\
+             \thandling = skip\r\n\
+             endif\r\n",
+        )];
+        let state = base_state(&parsed);
+        let harvest = harvest_all(&parsed, &state);
+
+        let toggles = supported_toggles(&parsed, &state, &harvest);
+        let names: Vec<&str> = toggles.iter().map(|toggle| toggle.name.as_str()).collect();
+        assert_eq!(names, vec!["hide_top", "hide_veil"], "{toggles:?}");
+    }
+
+    #[test]
+    fn a_non_persist_toggle_is_reported_preview_only_not_saved_to_the_game() {
+        // Sunbringer shape: `global $veil = 0` without `persist` is
+        // re-initialized by the loader on every start, so writing it to
+        // `d3dx_user.ini` changed the preview only while the panel claimed
+        // the game loaded it. Such values now come back in `missing`
+        // (rendered "preview only") and never reach the game's file,
+        // while a `persist` sibling in the same save still writes.
+        let mods = std::env::temp_dir().join(format!("zzmm-nonpersist-{}", std::process::id()));
+        let root = mods.join("SaveMod");
+        let _ = std::fs::remove_dir_all(&mods);
+        fs::create_dir_all(&root).expect("mod dir");
+        fs::write(
+            root.join("SaveMod.ini"),
+            "[Constants]\n\
+             global persist $hat = 0\n\
+             global $veil = 0\n\
+             \n\
+             [TextureOverrideBody]\n\
+             if $veil == 1\n\
+             \tvb0 = ResourceVeilOn\n\
+             endif\n",
+        )
+        .expect("ini");
+        fs::write(mods.join("d3dx_user.ini"), "[Constants]\n").expect("user ini");
+
+        let saved = write_preview_toggles(
+            &mods,
+            &mods.join("config"),
+            "SaveMod",
+            &[
+                PreviewToggleValue {
+                    name: "hat".to_string(),
+                    value: "1".to_string(),
+                },
+                PreviewToggleValue {
+                    name: "veil".to_string(),
+                    value: "1".to_string(),
+                },
+            ],
+        )
+        .expect("saved");
+
+        assert_eq!(saved.written.len(), 1, "{saved:?}");
+        assert_eq!(saved.missing, vec!["veil".to_string()], "{saved:?}");
+        let content = fs::read_to_string(mods.join("d3dx_user.ini")).expect("read");
+        assert!(
+            content.contains("$\\mods\\savemod\\savemod.ini\\hat = 1"),
+            "{content}"
+        );
+        assert!(!content.contains("veil"), "{content}");
+
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+
     #[test]
     fn excludes_model_changing_internal_condition_flags() {
         // BelleStars_Toggles shape: `$bear` and `$starshairdraw` are
@@ -1647,6 +1756,62 @@ mod texture_tests {
         let toggles = supported_toggles(&parsed, &state, &harvest);
         assert_eq!(toggles.len(), 1);
         assert_eq!(toggles[0].options, vec!["0".to_string(), "1".to_string()]);
+    }
+
+    #[test]
+    fn probing_controls_preserves_other_present_overridden_toggles() {
+        let parsed = vec![parsed_ini(
+            "[Constants]\r\n\
+             global persist $outfit = 0\r\n\
+             global $outfit_live = 0\r\n\
+             global $ui_cursor = -1\r\n\
+             [Present]\r\n\
+             $outfit_live = $outfit\r\n\
+             [CommandListMenu]\r\n\
+             if $ui_cursor >= 100 && $ui_cursor <= 200\r\n\
+             \t$ui_cursor = $ui_cursor - 10\r\n\
+             endif\r\n\
+             [TextureOverrideBody]\r\n\
+             hash = abc\r\n\
+             vb0 = ResourceBodyPos\r\n\
+             ib = ResourceBodyIB\r\n\
+             if $outfit_live == 1\r\n\
+             \tdrawindexed = 60, 0, 0\r\n\
+             else\r\n\
+             \tdrawindexed = 30, 0, 0\r\n\
+             endif\r\n",
+        )];
+        let mut state = base_state(&parsed);
+        let overrides = vec![PreviewToggleValue {
+            name: "outfit_live".to_string(),
+            value: "1".to_string(),
+        }];
+        let mut gate = BTreeSet::new();
+        gate.insert("outfit_live".to_string());
+        gate.insert("outfit".to_string());
+        apply_overrides(&mut state, &overrides, &gate);
+        for (_, _, lines) in &parsed {
+            variants::apply_present_assignments(lines, &mut state);
+        }
+        apply_overrides(&mut state, &overrides, &gate);
+
+        let harvest = harvest_all(&parsed, &state);
+        let slices: Vec<&[crate::ini_parser::parser::IniLine]> =
+            parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
+        let source = variants::prepare_many(&slices);
+        let toggles = supported_toggles_with_source(
+            &parsed,
+            &source,
+            &state,
+            &overrides,
+            &harvest,
+            None,
+        );
+
+        assert!(
+            !toggles.iter().any(|t| t.name == "ui_cursor"),
+            "active overrides must stay intact when probing unrelated UI variables: {toggles:?}"
+        );
     }
 
 
@@ -3170,6 +3335,113 @@ mod resource_path_tests {
         assert_eq!(preview.parts.len(), 1);
         assert_eq!(preview.parts[0].vertex_count, 3);
         assert!(!preview.parts[0].uvs.is_empty(), "vb4 texcoord should decode UVs");
+
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    /// Lindverne b005 shape: a separate hash overrides `ib` with no `vb0`,
+    /// so `tight_fit` pairs it with the character's obfuscated VB. Most of its
+    /// triangles happen to land in two local clusters (head vs hand) so its
+    /// median edge stays small, while a ~7% tail crosses between clusters and
+    /// shoots spikes across the mesh. That unbound foreign IB must be dropped.
+    #[test]
+    fn drops_unbound_foreign_ib_with_cross_cluster_spikes() {
+        let mods = temp_mods("foreign-cluster-ib");
+        let root = mods.join("ForeignClusterMod");
+        std::fs::create_dir_all(&root).expect("dir");
+
+        // 800 vertices: 0..400 in a dense local grid near z=1.4 (head),
+        // 400..800 in a dense local grid near x=0.6, z=0.9 (hand).
+        let mut vb = Vec::with_capacity(800 * 40);
+        for i in 0..800usize {
+            let (ox, oz) = if i < 400 { (0.0f32, 1.4f32) } else { (0.6f32, 0.9f32) };
+            let local = i % 400;
+            let x = ox + (local % 20) as f32 * 0.005;
+            let y = (local / 20) as f32 * 0.005;
+            for c in [x, y, oz] {
+                vb.extend_from_slice(&c.to_le_bytes());
+            }
+            vb.extend_from_slice(&[0u8; 28]);
+        }
+        std::fs::write(root.join("b007.buf"), &vb).expect("vb");
+
+        // Clean body IB: 361*2 = 722 triangles inside cluster 0 + cluster 1,
+        // never crossing between them.
+        let mut clean_ib = Vec::new();
+        for cluster in [0u32, 400u32] {
+            for r in 0..19u32 {
+                for c in 0..19u32 {
+                    let a = cluster + r * 20 + c;
+                    for idx in [a, a + 1, a + 20, a + 1, a + 21, a + 20] {
+                        clean_ib.extend_from_slice(&idx.to_le_bytes());
+                    }
+                }
+            }
+        }
+        std::fs::write(root.join("b001.buf"), &clean_ib).expect("clean ib");
+
+        // Foreign IB: 360 triangles (above the 300-tri threshold): 330 local
+        // triangles inside cluster 0 (small median) plus 30 triangles (~8%)
+        // bridging cluster 0 and cluster 1 (cross-cluster spikes > 0.35*diag).
+        let mut foreign_ib = Vec::new();
+        for k in 0..330u32 {
+            let a = (k % 18) + (k / 18) * 20;
+            for idx in [a, a + 1, a + 20] {
+                foreign_ib.extend_from_slice(&idx.to_le_bytes());
+            }
+        }
+        for k in 0..30u32 {
+            let a = k % 20;
+            let b = 400 + (k % 20);
+            for idx in [a, a + 1, b] {
+                foreign_ib.extend_from_slice(&idx.to_le_bytes());
+            }
+        }
+        std::fs::write(root.join("b005.buf"), &foreign_ib).expect("foreign ib");
+
+        std::fs::write(
+            root.join("q.ini"),
+            "[ResourcePos]\n\
+             type = Buffer\n\
+             stride = 40\n\
+             filename = b007.buf\n\
+             [ResourceBodyIB]\n\
+             type = Buffer\n\
+             format = R32_UINT\n\
+             stride = 4\n\
+             filename = b001.buf\n\
+             [ResourceForeignIB]\n\
+             type = Buffer\n\
+             format = R32_UINT\n\
+             stride = 4\n\
+             filename = b005.buf\n\
+             [TextureOverrideVB]\n\
+             hash = 11111111\n\
+             vb0 = ResourcePos\n\
+             [TextureOverrideBody]\n\
+             hash = 22222222\n\
+             handling = skip\n\
+             ib = ResourceBodyIB\n\
+             drawindexed = 4332, 0, 0\n\
+             [TextureOverrideForeign]\n\
+             hash = 33333333\n\
+             handling = skip\n\
+             ib = ResourceForeignIB\n\
+             drawindexed = 1080, 0, 0\n",
+        )
+        .expect("ini");
+
+        let preview = build_preview(&mods, "ForeignClusterMod", None, true).expect("preview");
+        assert_eq!(preview.parts.len(), 1, "{:?}", preview.parts);
+        assert_eq!(preview.parts[0].name, "b001");
+        assert!(
+            preview
+                .warnings
+                .iter()
+                .any(|w| w.contains("Skipped b005") && w.contains("does not match")),
+            "{:?}",
+            preview.warnings
+        );
 
         let _ = std::fs::remove_dir_all(&mods);
     }

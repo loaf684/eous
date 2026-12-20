@@ -32,7 +32,7 @@ import {
   type Framing,
 } from "./framing";
 import { Ink } from "./ink";
-import { buildGeometry, buildMaterial, partPositions } from "./part";
+import { buildGeometry, buildMaterial, partPositions, partRenderKey } from "./part";
 import { updateMaterialAuxMaps, updateMaterialShadingMode } from "./recolor";
 import {
   onTextureUploaded,
@@ -403,13 +403,25 @@ function CameraController({
   );
 }
 
-function RedrawOnTextureUpload() {
+function RedrawOnSceneChange({
+  parts,
+  textures,
+  hiddenParts,
+}: {
+  parts: MeshPart[];
+  textures: Record<string, PreviewTexture>;
+  hiddenParts: string[];
+}) {
   const invalidate = useThree((state) => state.invalidate);
 
   useEffect(() => {
     onTextureUploaded(invalidate);
     return () => onTextureUploaded(null);
   }, [invalidate]);
+
+  useEffect(() => {
+    invalidate();
+  }, [parts, textures, hiddenParts, invalidate]);
 
   return null;
 }
@@ -718,7 +730,11 @@ export function ModelViewer({
               cameraPreset={cameraPreset}
               turntable={turntable}
             />
-            <RedrawOnTextureUpload />
+            <RedrawOnSceneChange
+              parts={parts}
+              textures={textures}
+              hiddenParts={hiddenParts}
+            />
             <SnapshotBridge captureRef={captureRef} />
 
             <StudioEnvironment />
@@ -733,7 +749,7 @@ export function ModelViewer({
               >
                 {parts.map((part, index) => (
                   <Part
-                    key={`${part.name}-${index}`}
+                    key={partRenderKey(part, index)}
                     part={part}
                     texture={part.texture ? textures[part.texture] ?? null : null}
                     normal={part.normal ? textures[part.normal] ?? null : null}

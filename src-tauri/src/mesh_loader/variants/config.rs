@@ -170,6 +170,33 @@ pub fn declared_constants(lines: &[IniLine]) -> BTreeSet<String> {
     names
 }
 
+/// True when this INI declares `$name` as `global persist $name`: only then
+/// does the loader restore the value from `d3dx_user.ini` on the next start.
+/// A plain `global $name = 0` is re-initialized from `[Constants]` every
+/// load, so a value written to `d3dx_user.ini` for it changes the preview
+/// only and never the in-game model (Sunbringer Eldreda's toggles).
+pub fn is_persist_constant(lines: &[IniLine], name: &str) -> bool {
+    let wanted = normalize_var_name(name);
+    for section in parser::sections(lines) {
+        if !section.name.eq_ignore_ascii_case("constants") {
+            continue;
+        }
+        for index in section.header + 1..section.end {
+            let text = strip_comment(&lines[index].text);
+            let Some((variable, _)) = parse_constant_declaration(text) else {
+                continue;
+            };
+            if variable == wanted {
+                return text
+                    .to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|token| token == "persist");
+            }
+        }
+    }
+    false
+}
+
 /// The key 3DMigoto writes a persisted variable under: the loader's `\mods`
 /// prefix, the mod folder, the INI that declares it, then the variable.
 /// `$\mods\sunna\resources\sunna.ini\jacket = 1`
@@ -301,7 +328,9 @@ pub fn collect_active_flags(lines: &[IniLine]) -> BTreeSet<String> {
     flags
 }
 
-/// Replay the plain assignments in `[Present]`.
+/// Replay the plain assignments in `[Present]` (plus unconditional `run =`
+/// helpers from `[Present]`, such as fade/transition command lists that mirror
+/// persisted toggles into draw-time variables like `$q546` → `$q550`).
 ///
 /// 3DMigoto runs `[Present]` once per frame, and menu-driven mods use it to
 /// derive the toggles that guard their `drawindexed` lines (`$yifu0`, `$hair1`,
@@ -315,87 +344,157 @@ pub fn collect_active_flags(lines: &[IniLine]) -> BTreeSet<String> {
 /// state. Time-, cursor- and input-dependent expressions (and arithmetic) are
 /// skipped so the preview stays a deterministic snapshot.
 pub fn apply_present_assignments(lines: &[IniLine], state: &mut ToggleState) {
+    let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for section in parser::sections(lines) {
-        if !section.name.eq_ignore_ascii_case("present") {
+        let lower = section.name.to_ascii_lowercase();
+        let settings: Vec<String> = (section.header + 1..section.end)
+            .map(|index| strip_comment(&lines[index].text).to_string())
+            .filter(|text| !text.is_empty())
+            .collect();
+        sections.entry(lower).or_default().extend(settings);
+    }
+    let Some(present_lines) = sections.get("present").cloned() else {
+        return;
+    };
+    let mut visited = HashSet::new();
+    let mut locals: HashMap<String, String> = HashMap::new();
+    let mut time_flags: HashSet<String> = HashSet::new();
+    replay_present_block(
+        &present_lines,
+        &sections,
+        state,
+        &mut locals,
+        &mut time_flags,
+        &mut visited,
+        0,
+    );
+}
+
+fn replay_present_block(
+    settings: &[String],
+    sections: &BTreeMap<String, Vec<String>>,
+    state: &mut ToggleState,
+    locals: &mut HashMap<String, String>,
+    time_flags: &mut HashSet<String>,
+    visited: &mut HashSet<String>,
+    depth: usize,
+) {
+    let mut frames: Vec<Frame> = Vec::new();
+    let active = |frames: &[Frame]| frames.iter().all(|frame| frame.active);
+
+    for text in settings {
+        let (word, rest) = split_word(text);
+        match word.to_ascii_lowercase().as_str() {
+            "if" => {
+                let taken = evaluate_with(rest, state, Some(locals)).unwrap_or(false)
+                    || time_flags.contains(&rest.trim().trim_start_matches('$').to_ascii_lowercase());
+                frames.push(Frame {
+                    any_taken: taken,
+                    active: taken,
+                    unknown: false,
+                });
+                continue;
+            }
+            "elif" => {
+                if let Some(frame) = frames.last_mut() {
+                    let taken = !frame.any_taken
+                        && evaluate_with(rest, state, Some(locals)).unwrap_or(false);
+                    frame.active = taken;
+                    frame.any_taken |= taken;
+                    frame.unknown = false;
+                }
+                continue;
+            }
+            "else" => {
+                // `else if $swapvar == 2` is an `elif` in disguise.
+                let condition = {
+                    let trimmed =
+                        rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+                    trimmed
+                        .strip_prefix("if")
+                        .map(|condition| condition.trim_start())
+                };
+                if let Some(frame) = frames.last_mut() {
+                    let taken = !frame.any_taken
+                        && match condition {
+                            Some(condition) => {
+                                evaluate_with(condition, state, Some(locals)).unwrap_or(false)
+                            }
+                            None => true,
+                        };
+                    frame.active = taken;
+                    frame.any_taken |= taken;
+                }
+                continue;
+            }
+            "endif" => {
+                frames.pop();
+                continue;
+            }
+            "run" => {
+                if depth >= 6 || !active(&frames) {
+                    continue;
+                }
+                let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+                let target = rest
+                    .split(',')
+                    .next()
+                    .unwrap_or(rest)
+                    .trim()
+                    .trim_matches('"')
+                    .to_ascii_lowercase();
+                if target.is_empty() || target == "null" || !visited.insert(target.clone()) {
+                    continue;
+                }
+                if let Some(callee) = sections.get(&target) {
+                    replay_present_block(
+                        callee,
+                        sections,
+                        state,
+                        locals,
+                        time_flags,
+                        visited,
+                        depth + 1,
+                    );
+                }
+                visited.remove(&target);
+                continue;
+            }
+            _ => {}
+        }
+
+        if !active(&frames) {
             continue;
         }
 
-        let mut frames: Vec<Frame> = Vec::new();
+        let Some((lhs, value)) = split_assignment(text) else {
+            continue;
+        };
+        let lhs = lhs.trim();
+        let is_local = lhs
+            .strip_prefix("local")
+            .is_some_and(|rest| rest.trim_start().starts_with('$'));
+        if !lhs.starts_with('$') && !is_local {
+            // `post $active = 0` and other deferred writes are not part of
+            // the state while the frame is being drawn.
+            continue;
+        }
 
-        for index in section.header + 1..section.end {
-            let text = strip_comment(&lines[index].text);
-            if text.is_empty() {
-                continue;
+        let name = normalize_var_name(lhs);
+        if name.is_empty() {
+            continue;
+        }
+        let Some(value) = simple_assignment_value_with(value, state, Some(locals)) else {
+            // Track `$flag = time - ... < ...` (e.g. Lindverne's `$q557 = time - $q712 < 0.35`,
+            // which gates the character-active state mirror `if $q557: run = CommandList602`).
+            if depth == 0 && value.to_ascii_lowercase().contains("time") && value.contains('<') {
+                time_flags.insert(name);
             }
-
-            let (word, rest) = split_word(text);
-            match word.to_ascii_lowercase().as_str() {
-                "if" => {
-                    let taken = evaluate(rest, state).unwrap_or(false);
-                    frames.push(Frame {
-                        any_taken: taken,
-                        active: taken,
-                        unknown: false,
-                    });
-                    continue;
-                }
-                "elif" => {
-                    if let Some(frame) = frames.last_mut() {
-                        let taken = !frame.any_taken && evaluate(rest, state).unwrap_or(false);
-                        frame.active = taken;
-                        frame.any_taken |= taken;
-                        frame.unknown = false;
-                    }
-                    continue;
-                }
-                "else" => {
-                    // `else if $swapvar == 2` is an `elif` in disguise.
-                    let condition = {
-                        let trimmed =
-                            rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
-                        trimmed
-                            .strip_prefix("if")
-                            .map(|condition| condition.trim_start())
-                    };
-                    if let Some(frame) = frames.last_mut() {
-                        let taken = !frame.any_taken
-                            && match condition {
-                                Some(condition) => evaluate(condition, state).unwrap_or(false),
-                                None => true,
-                            };
-                        frame.active = taken;
-                        frame.any_taken |= taken;
-                    }
-                    continue;
-                }
-                "endif" => {
-                    frames.pop();
-                    continue;
-                }
-                _ => {}
-            }
-
-            if frames.iter().any(|frame| !frame.active) {
-                continue;
-            }
-
-            let Some((lhs, value)) = split_assignment(text) else {
-                continue;
-            };
-            let lhs = lhs.trim();
-            if !lhs.starts_with('$') {
-                // `post $active = 0` and other deferred writes are not part of
-                // the state while the frame is being drawn.
-                continue;
-            }
-
-            let name = normalize_var_name(lhs);
-            if name.is_empty() {
-                continue;
-            }
-            let Some(value) = simple_assignment_value(value, state) else {
-                continue;
-            };
+            continue;
+        };
+        if is_local {
+            locals.insert(name, value);
+        } else {
             state.insert(name, value);
         }
     }
@@ -426,9 +525,6 @@ pub(super) fn normalize_var_name(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-pub(super) fn simple_assignment_value(value: &str, state: &ToggleState) -> Option<String> {
-    simple_assignment_value_with(value, state, None)
-}
 
 pub(super) fn simple_assignment_value_with(
     value: &str,

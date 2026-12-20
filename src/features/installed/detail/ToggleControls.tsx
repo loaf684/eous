@@ -90,7 +90,7 @@ function ToggleSaveStatus({
   const refused = saved
     ? [
         saved.missing.length > 0
-          ? `not declared by this mod: ${saved.missing.join(", ")}`
+          ? `preview only: ${saved.missing.join(", ")}`
           : null,
         saved.ambiguous.length > 0
           ? `declared in several INIs: ${saved.ambiguous.join(", ")}`

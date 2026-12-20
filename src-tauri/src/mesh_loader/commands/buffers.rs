@@ -201,13 +201,36 @@ pub(super) fn pick_normal_map(candidates: &[(String, PathBuf)], names: &[&str]) 
     pick_sibling_map(candidates, names, true)
 }
 
-pub(super) fn median_triangle_edge(vertices: &[[f32; 3]], indices: &[u32]) -> Option<f32> {
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TriangleEdgeStats {
+    pub(super) p50: f32,
+    pub(super) p95: f32,
+    pub(super) diag: f32,
+}
+
+pub(super) fn triangle_edge_stats(
+    vertices: &[[f32; 3]],
+    indices: &[u32],
+) -> Option<TriangleEdgeStats> {
     const EDGE_SAMPLE: usize = 20_000;
 
     let triangles = indices.len() / 3;
     if triangles == 0 || vertices.is_empty() {
         return None;
     }
+
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for vertex in vertices {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(vertex[axis]);
+            max[axis] = max[axis].max(vertex[axis]);
+        }
+    }
+    let diag = ((max[0] - min[0]).powi(2)
+        + (max[1] - min[1]).powi(2)
+        + (max[2] - min[2]).powi(2))
+    .sqrt();
 
     let step = (triangles / EDGE_SAMPLE).max(1);
     let mut edges: Vec<f32> = Vec::with_capacity(triangles / step + 1);
@@ -238,7 +261,9 @@ pub(super) fn median_triangle_edge(vertices: &[[f32; 3]], indices: &[u32]) -> Op
     }
 
     edges.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    Some(edges[edges.len() / 2])
+    let p50 = edges[edges.len() / 2];
+    let p95 = edges[(edges.len() * 95) / 100];
+    Some(TriangleEdgeStats { p50, p95, diag })
 }
 
 pub(super) fn vertex_distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {

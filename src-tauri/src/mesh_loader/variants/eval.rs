@@ -214,10 +214,10 @@ impl ExprParser<'_> {
     }
 
     fn parse_and(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
-        let mut value = self.parse_unary(depth)?;
+        let mut value = self.parse_comparison(depth)?;
 
         while self.take_op("&&") {
-            let right = self.parse_unary(depth)?;
+            let right = self.parse_comparison(depth)?;
             value = match (value, right) {
                 (Some(false), _) | (_, Some(false)) => Some(false),
                 (Some(true), Some(true)) => Some(true),
@@ -228,25 +228,31 @@ impl ExprParser<'_> {
         Ok(value)
     }
 
-    fn parse_unary(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+    fn parse_unary_value(&mut self, depth: usize) -> Result<Option<Value>, ConditionError> {
         if depth >= MAX_CONDITION_DEPTH {
             return Err(ConditionError::TooDeep);
         }
 
         if self.take_op("!") {
-            return Ok(self.parse_unary(depth + 1)?.map(|value| !value));
+            return Ok(self
+                .parse_unary_value(depth + 1)?
+                .map(|value| Value::Number(if value.truthy() { 0.0 } else { 1.0 })));
         }
 
         if self.take_op("(") {
             let value = self.parse_or(depth + 1)?;
             self.take_op(")");
-            return Ok(value);
+            return Ok(value.map(|flag| Value::Number(if flag { 1.0 } else { 0.0 })));
         }
 
-        self.parse_comparison()
+        self.parse_operand()
     }
 
-    fn parse_comparison(&mut self) -> Result<Option<bool>, ConditionError> {
+    fn parse_comparison(&mut self, depth: usize) -> Result<Option<bool>, ConditionError> {
+        if depth >= MAX_CONDITION_DEPTH {
+            return Err(ConditionError::TooDeep);
+        }
+
         let is_count_word = |token: Option<&Token>| {
             matches!(
                 token,
@@ -263,14 +269,14 @@ impl ExprParser<'_> {
             if let Some(Token::Op(op)) = self.peek().cloned() {
                 if ["==", "!=", ">=", "<=", ">", "<"].contains(&op.as_str()) {
                     self.index += 1;
-                    let _ = self.parse_operand()?;
+                    let _ = self.parse_unary_value(depth + 1)?;
                     return Ok(Some(true));
                 }
             }
             return Ok(Some(true));
         }
 
-        let Some(left) = self.parse_operand()? else {
+        let Some(left) = self.parse_unary_value(depth)? else {
             return Ok(None);
         };
         let Some(Token::Op(op)) = self.peek().cloned() else {
@@ -286,7 +292,7 @@ impl ExprParser<'_> {
             self.index += 1;
             return Ok(Some(true));
         }
-        let Some(right) = self.parse_operand()? else {
+        let Some(right) = self.parse_unary_value(depth)? else {
             return Ok(None);
         };
 

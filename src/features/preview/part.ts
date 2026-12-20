@@ -39,6 +39,10 @@ export function partSignature(part: MeshPart): string {
   return `${part.vertexCount}:${part.triangleCount}:${part.indexFormat}:${byteSample(part.positions)}:${byteSample(part.normals)}:${byteSample(part.indices)}:${byteSample(part.uvs)}`;
 }
 
+export function partRenderKey(part: MeshPart, index: number): string {
+  return `${part.name}:${index}:${partSignature(part)}`;
+}
+
 export function partPositions(part: MeshPart): Float32Array {
   return decode(part).positions;
 }

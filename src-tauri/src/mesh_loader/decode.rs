@@ -221,19 +221,7 @@ fn robust_spans(
     Some(spans)
 }
 
-/// Share of triangles whose longest edge spans more than a fifth of the mesh's
-/// bounding box, sampled from the first `4000` triangles.
-///
-/// A mesh whose index buffer belongs to its vertex buffer sits near zero. An
-/// index buffer from another variant (or a stride read wrong) indexes a foreign
-/// vertex layout, and the triangles smear across the whole box: that reads as
-/// tens of percent, which is what the preview warns about instead of drawing
-/// spikes without explanation.
-pub fn far_edge_share(positions: &[[f32; 3]], indices: &[u32]) -> f32 {
-    if positions.len() < 3 || indices.len() < 3 {
-        return 0.0;
-    }
-
+fn bbox_diagonal(positions: &[[f32; 3]]) -> f32 {
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
     for vertex in positions {
@@ -246,39 +234,105 @@ pub fn far_edge_share(positions: &[[f32; 3]], indices: &[u32]) -> f32 {
         + (max[1] - min[1]).powi(2)
         + (max[2] - min[2]).powi(2))
     .sqrt();
-    if !diagonal.is_finite() || diagonal <= 0.0 {
+    if diagonal.is_finite() && diagonal > 0.0 {
+        diagonal
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn dist_sq(left: [f32; 3], right: [f32; 3]) -> f32 {
+    let dx = left[0] - right[0];
+    let dy = left[1] - right[1];
+    let dz = left[2] - right[2];
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Share of triangle edges that span more than a fifth of the mesh's bounding
+/// box across all triangles.
+///
+/// A mesh whose index buffer belongs to its vertex buffer sits near zero. An
+/// index buffer from another variant (or a stride read wrong) indexes a foreign
+/// vertex layout, and the triangles smear across the whole box: that reads as
+/// tens of percent, which is what the preview warns about instead of drawing
+/// spikes without explanation.
+pub fn far_edge_share(positions: &[[f32; 3]], indices: &[u32]) -> f32 {
+    if positions.len() < 3 || indices.len() < 3 {
         return 0.0;
     }
 
-    let vertex = |index: u32| -> Option<[f32; 3]> {
-        positions.get(index as usize).copied()
-    };
+    let diagonal = bbox_diagonal(positions);
+    if diagonal <= 0.0 {
+        return 0.0;
+    }
+
     let limit = diagonal * 0.2;
+    let limit_sq = limit * limit;
     let mut far = 0usize;
     let mut total = 0usize;
-    for triangle in indices.chunks_exact(3).take(4000) {
-        let (Some(a), Some(b), Some(c)) = (
-            vertex(triangle[0]),
-            vertex(triangle[1]),
-            vertex(triangle[2]),
+    for triangle in indices.chunks_exact(3) {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            positions.get(triangle[0] as usize),
+            positions.get(triangle[1] as usize),
+            positions.get(triangle[2] as usize),
         ) else {
             continue;
         };
-        for (left, right) in [(a, b), (b, c), (c, a)] {
-            let distance = ((left[0] - right[0]).powi(2)
-                + (left[1] - right[1]).powi(2)
-                + (left[2] - right[2]).powi(2))
-            .sqrt();
-            total += 1;
-            if distance > limit {
-                far += 1;
-            }
+        total += 3;
+        if dist_sq(a, b) > limit_sq {
+            far += 1;
+        }
+        if dist_sq(b, c) > limit_sq {
+            far += 1;
+        }
+        if dist_sq(c, a) > limit_sq {
+            far += 1;
         }
     }
     if total == 0 {
         return 0.0;
     }
     far as f32 / total as f32
+}
+
+/// Share of triangles whose longest edge exceeds `diag_fraction * diagonal`,
+/// alongside the bounding-box diagonal. Catches foreign-VB pairings where most
+/// triangles stay inside local clusters while a tail of cross-cluster triangles
+/// shoots spikes across the character.
+pub fn spike_triangle_share(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    diag_fraction: f32,
+) -> (f32, f32) {
+    if positions.len() < 3 || indices.len() < 3 {
+        return (0.0, 0.0);
+    }
+    let diagonal = bbox_diagonal(positions);
+    if diagonal <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let limit = diagonal * diag_fraction;
+    let limit_sq = limit * limit;
+    let mut spiking = 0usize;
+    let mut total = 0usize;
+    for triangle in indices.chunks_exact(3) {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            positions.get(triangle[0] as usize),
+            positions.get(triangle[1] as usize),
+            positions.get(triangle[2] as usize),
+        ) else {
+            continue;
+        };
+        total += 1;
+        if dist_sq(a, b) > limit_sq || dist_sq(b, c) > limit_sq || dist_sq(c, a) > limit_sq {
+            spiking += 1;
+        }
+    }
+    if total == 0 {
+        return (0.0, diagonal);
+    }
+    (spiking as f32 / total as f32, diagonal)
 }
 
 /// True when a decoded stride looks like vertex positions: finite values, a
@@ -438,6 +492,63 @@ pub fn position_layout_for(
     }
 
     None
+}
+
+/// Every plausible layout for a buffer whose INI hint cannot be trusted, for
+/// callers that can score layouts against outside evidence (the paired index
+/// buffer's triangle coherence). The buffer-local heuristic in
+/// [`select_for_format`] picks the stride with the widest span spread, which
+/// misreads posed buffers written for merged skeletons: Lindverne's b007
+/// (72681 vertices at stride 40, declared stride 4) scored wider at stride
+/// 24 - mid-vertex normal fields - than at its true stride, and only the
+/// paired indices (far-edge share 0% at 40, 78% at 24) tell them apart.
+pub fn position_layout_candidates(
+    bytes: &[u8],
+    hint: Option<usize>,
+    format: Option<&str>,
+) -> Vec<(usize, usize, PositionFormat)> {
+    let mut out: Vec<(usize, usize, PositionFormat)> = Vec::new();
+    let mut push = |stride: usize, count: usize, format: PositionFormat| {
+        if !out
+            .iter()
+            .any(|(s, _, f)| *s == stride && *f == format)
+        {
+            out.push((stride, count, format));
+        }
+    };
+
+    const COMPACT: &[usize] = &[8, 6, 40, 36, 32, 24, 20, 16, 12];
+
+    let mut consider = |format: PositionFormat, strides: &[usize]| {
+        for &stride in strides {
+            if stride < format.min_stride() || bytes.len() % stride != 0 {
+                continue;
+            }
+            let count = bytes.len() / stride;
+            if !(3..=MAX_VERTICES).contains(&count) {
+                continue;
+            }
+            if stride == hint.unwrap_or(0) && format == PositionFormat::F32 {
+                push(stride, count, format);
+                continue;
+            }
+            if robust_spans(bytes, stride, count, format)
+                .is_some_and(|spans| plausible_positions(&spans))
+            {
+                push(stride, count, format);
+            }
+        }
+    };
+    match PositionFormat::from_dxgi(format) {
+        Some(PositionFormat::F32) => consider(PositionFormat::F32, POSITION_STRIDES),
+        Some(explicit) => consider(explicit, COMPACT),
+        None => {
+            consider(PositionFormat::F32, POSITION_STRIDES);
+            consider(PositionFormat::F16, COMPACT);
+            consider(PositionFormat::Snorm16, COMPACT);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

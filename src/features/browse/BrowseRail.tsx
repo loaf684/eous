@@ -34,7 +34,7 @@ function RailCard({ mod, onOpen }: RailCardProps) {
     <button
       type="button"
       onClick={onOpen}
-      className="group w-[228px] shrink-0 snap-start border border-ink-700 bg-ink-900/60 text-left transition-colors hover:border-acid-400/50 hover:bg-ink-900"
+      className="group w-[228px] shrink-0 snap-start overflow-hidden rounded-xl border border-ink-700 bg-ink-900/60 text-left transition-colors hover:border-acid-400/50 hover:bg-ink-900"
     >
       <div className="relative aspect-[4/3] overflow-hidden bg-ink-850">
         {showImage ? (
@@ -246,7 +246,7 @@ export function BrowseRailSkeleton() {
         {Array.from({ length: 4 }).map((_, index) => (
           <div
             key={index}
-            className="w-[228px] shrink-0 border border-ink-800 bg-ink-900/50"
+            className="w-[228px] shrink-0 overflow-hidden rounded-xl border border-ink-800 bg-ink-900/50"
           >
             <div className="aspect-[4/3] bg-ink-850" />
             <div className="space-y-2 p-3">

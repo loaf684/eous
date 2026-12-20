@@ -155,6 +155,7 @@ pub async fn load_mod_preview_controls(
                 &context.parsed,
                 &context.source,
                 &context.state,
+                &context.overrides,
                 &context.harvest,
                 Some(&context.known_resources),
             ));
@@ -363,6 +364,12 @@ fn write_preview_toggles(
 
     let mut entries: Vec<(String, String, String)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
+    // Declared without `persist`: the loader re-initializes these from
+    // `[Constants]` on every start, so a `d3dx_user.ini` entry changes the
+    // preview only, never the in-game model. They are reported (and shown
+    // as preview-only in the panel) instead of being written and claimed
+    // saved - Sunbringer Eldreda's five toggles are all declared this way.
+    let mut preview_only: Vec<String> = Vec::new();
     let mut ambiguous: Vec<String> = Vec::new();
     for value in values {
         let Some(number) = variants::numeric_literal(&value.value) else {
@@ -389,7 +396,30 @@ fn write_preview_toggles(
                 continue;
             }
         };
+        let persist = parsed
+            .iter()
+            .find(|(relative_path, _)| relative_path == &relative)
+            .is_some_and(|(_, lines)| variants::is_persist_constant(lines, &value.name));
+        if !persist {
+            preview_only.push(value.name.clone());
+            continue;
+        }
         entries.push((relative, value.name.clone(), number));
+    }
+
+    // Every staged value is preview-only: nothing reaches the game file, and
+    // that is a reportable outcome, not an error - the panel shows these as
+    // staying in the preview instead of a toast claiming the save failed.
+    if entries.is_empty() && !preview_only.is_empty() && missing.is_empty() && ambiguous.is_empty() {
+        return Ok(SavedToggles {
+            file: user_ini.display().to_string(),
+            backup: None,
+            written: Vec::new(),
+            missing: preview_only,
+            ambiguous,
+            game_running: false,
+            plan: None,
+        });
     }
 
     if entries.is_empty() {
@@ -399,6 +429,12 @@ fn write_preview_toggles(
             reason.push_str(&format!(
                 "; {} is declared by more than one INI, so its namespace is ambiguous",
                 ambiguous.join(", ")
+            ));
+        }
+        if !preview_only.is_empty() {
+            reason.push_str(&format!(
+                "; {} is not declared persist, so the game ignores d3dx_user.ini for it and only the preview changes",
+                preview_only.join(", ")
             ));
         }
         reason.push('.');
@@ -465,6 +501,10 @@ fn write_preview_toggles(
             .collect(),
     });
 
+    // Preview-only values ride in `missing`: the panel already renders that
+    // list as toggles that stayed in the preview, which is exactly what a
+    // non-persist declaration means.
+    missing.extend(preview_only);
     Ok(SavedToggles {
         file: user_ini.display().to_string(),
         backup,
@@ -643,15 +683,19 @@ fn build_preview_with_gpu(
         }
     }
 
-    // The viewer's explicit toggle choices. Only variables the mod actually
-    // gates a binding on are accepted, so a stale control cannot perturb the
-    // preview. Applied once before `[Present]` (so a selector override
-    // propagates to its derived guards) and again after it (so an override of a
-    // derived guard itself wins).
-    let gate_variables: BTreeSet<String> = parsed
+    // The viewer's explicit toggle choices. Accept variables that gate bindings
+    // OR are persisted constants (e.g. a persisted toggle that `[Present]`
+    // mirrors into a draw-time animation variable like `$q546` -> `$q550`).
+    // Applied once before `[Present]` (so a selector override propagates to its
+    // derived guards) and again after it (so an override of a derived guard
+    // itself wins).
+    let mut gate_variables: BTreeSet<String> = parsed
         .iter()
         .flat_map(|(_, _, lines)| variants::condition_variables(lines))
         .collect();
+    for (_, _, lines) in &parsed {
+        gate_variables.extend(variants::declared_constants(lines));
+    }
     let overrides = overrides.unwrap_or_default();
     apply_overrides(&mut toggle_state, &overrides, &gate_variables);
 
@@ -768,9 +812,20 @@ fn build_preview_with_gpu(
     // A buffer the INI binds as the vertex position counts even when its file
     // name does not spell "position": dumps and hand-edited mods ship
     // `LindBunnyPosed.buf` or `BodyPos.buf` beside a `vb0 =` line.
+    // A buffer the mod binds as `ib` is never a position, however the
+    // harvest classified it. Exact-name only: `binds_like` sibling matching
+    // would also exclude a genuine position sharing the IB's component.
+    // (A declared UINT format proves nothing - pose shaders read position
+    // files through structured-buffer element formats like `R32_UINT`.)
     let position_buffers: Vec<IniResource> = buffers
         .iter()
-        .filter(|buffer| buffer.is_position() || harvest.binds_as_position(&buffer.section))
+        .filter(|buffer| {
+            (buffer.is_position() || harvest.binds_as_position(&buffer.section))
+                && !harvest
+                    .bound_indices
+                    .iter()
+                    .any(|bound| bound.eq_ignore_ascii_case(&buffer.section))
+        })
         .cloned()
         .collect();
 
@@ -785,7 +840,7 @@ fn build_preview_with_gpu(
     // of its own indices: two parts of one buffer describe the same mesh, so a
     // part whose triangles are an order of magnitude larger is a mismatched
     // index/vertex pairing, not geometry.
-    let mut part_scales: Vec<(String, Option<f32>)> = Vec::new();
+    let mut part_scales: Vec<(String, Option<TriangleEdgeStats>)> = Vec::new();
     // Per part (same order as `parts`): the bytes its streams held before
     // meshoptimizer's pass and after it, so the preview log can report what the
     // pass saved on the parts that actually ship.
@@ -965,11 +1020,12 @@ fn build_preview_with_gpu(
             }
         };
 
-        let Some((stride, vertex_count, position_format)) = decode::position_layout_for(
+        let mut layout_warnings = Vec::new();
+        let Some((mut stride, mut vertex_count, mut position_format)) = decode::position_layout_for(
             &bytes,
             position.stride,
             position.format.as_deref(),
-            &mut warnings,
+            &mut layout_warnings,
         ) else {
             warnings.push(format!(
                 "{label}: no vertex stride fits {} bytes; skipped.",
@@ -978,11 +1034,115 @@ fn build_preview_with_gpu(
             continue;
         };
 
-        let vertices = decode::read_positions_as(&bytes, stride, vertex_count, position_format);
+        let mut vertices = decode::read_positions_as(&bytes, stride, vertex_count, position_format);
         // Extract authored normals from stride >= 24 position streams when
         // valid; verified against each piece's triangle planes before use.
-        let authored_normals =
+        let mut authored_normals =
             decode::read_authored_normals(&bytes, stride, vertex_count, position_format);
+
+        // A component can be split over several index buffers. Sections that
+        // share a `match_first_index` are alternative resolutions of the same
+        // slice; distinct values are consecutive slices (lower body, upper
+        // body, accessories) and every active slice belongs in the preview.
+        // Computed before UV resolution so the chosen stride can be
+        // validated against the paired index buffer below.
+        let mut plans = select_index_plan(
+            &root,
+            &buffers,
+            &key,
+            &position.section,
+            vertex_count,
+            &harvest,
+            &index_metrics,
+            &tight_fit,
+        );
+
+        // Stride validation: when the buffer-local layout pick pairs badly
+        // with its own index buffer (the same far-edge metric the piece loop
+        // warns about), re-score every plausible layout against those
+        // indices and keep the one whose triangles are actually local.
+        // Lindverne's posed buffer (declared stride 4, true stride 40)
+        // picked stride 24 from span width alone and smeared 79% of its
+        // triangles; stride 40 pairs at 0%.
+        let mut stride_corrected = false;
+        if let Some(plan) = plans.first() {
+            let paired = resolve_file(&root, &plan.resource).and_then(|index_path| {
+                let index_bytes = match index_bytes_cache.get(&index_path) {
+                    Some(cached) => cached.clone(),
+                    None => match read_limited(&index_path) {
+                        Ok(loaded) => {
+                            index_bytes_cache.insert(index_path.clone(), loaded.clone());
+                            loaded
+                        }
+                        Err(_) => return None,
+                    },
+                };
+                let mut sink = Vec::new();
+                decode::decode_indices(
+                    &index_bytes,
+                    vertex_count,
+                    plan.resource.format.as_deref(),
+                    &mut sink,
+                )
+            });
+            if let Some(indices0) = paired.filter(|indices| indices.len() >= 900) {
+                let current_share = decode::far_edge_share(&vertices, &indices0);
+                if current_share >= 0.15 {
+                    let mut best = (current_share, stride, vertex_count, position_format);
+                    for (cand_stride, cand_count, cand_format) in
+                        decode::position_layout_candidates(
+                            &bytes,
+                            position.stride,
+                            position.format.as_deref(),
+                        )
+                    {
+                        if cand_stride == stride && cand_format == position_format {
+                            continue;
+                        }
+                        let cand_vertices =
+                            decode::read_positions_as(&bytes, cand_stride, cand_count, cand_format);
+                        let share = decode::far_edge_share(&cand_vertices, &indices0);
+                        if share < best.0 {
+                            best = (share, cand_stride, cand_count, cand_format);
+                        }
+                    }
+                    if (best.1 != stride || best.3 != position_format)
+                        && (best.0 < 0.15 || best.0 * 2.0 < current_share)
+                    {
+                        warnings.push(format!(
+                            "{label}: stride {stride} does not pair with its index buffer ({:.0}% of triangles span the part); assumed stride {} ({:.0}%).",
+                            current_share * 100.0,
+                            best.1,
+                            best.0 * 100.0
+                        ));
+                        stride_corrected = true;
+                        stride = best.1;
+                        vertex_count = best.2;
+                        position_format = best.3;
+                        vertices =
+                            decode::read_positions_as(&bytes, stride, vertex_count, position_format);
+                        authored_normals =
+                            decode::read_authored_normals(&bytes, stride, vertex_count, position_format);
+                        plans = select_index_plan(
+                            &root,
+                            &buffers,
+                            &key,
+                            &position.section,
+                            vertex_count,
+                            &harvest,
+                            &index_metrics,
+                            &tight_fit,
+                        );
+                    }
+                }
+            }
+        }
+
+        // The layout pick's own "assumed stride" note only reaches the
+        // warnings list when the paired-index validation kept it.
+        if !stride_corrected {
+            warnings.append(&mut layout_warnings);
+        }
 
         // UVs are only accepted when they line up with the position count.
         let mut uvs: Option<Vec<[f32; 2]>> = None;
@@ -1039,20 +1199,6 @@ fn build_preview_with_gpu(
             ));
         }
 
-        // A component can be split over several index buffers. Sections that
-        // share a `match_first_index` are alternative resolutions of the same
-        // slice; distinct values are consecutive slices (lower body, upper
-        // body, accessories) and every active slice belongs in the preview.
-        let plans = select_index_plan(
-            &root,
-            &buffers,
-            &key,
-            &position.section,
-            vertex_count,
-            &harvest,
-            &index_metrics,
-            &tight_fit,
-        );
         let mut pieces: Vec<RenderPiece> = Vec::new();
 
         if plans.is_empty() {
@@ -1293,6 +1439,26 @@ fn build_preview_with_gpu(
             // nature, and a small knife can reach a few percent legitimately.
             if piece_indices.len() / 3 >= 300 {
                 let share = decode::far_edge_share(&piece_vertices, &piece_indices);
+                let (spike_share, diag) =
+                    decode::spike_triangle_share(&piece_vertices, &piece_indices, 0.35);
+                let explicitly_paired = piece
+                    .index_resource
+                    .as_ref()
+                    .is_some_and(|ib| harvest.position_for_index(&ib.section).is_some());
+                // An unbound IB matched by vertex-count fit alone (e.g. a
+                // separate game-VB hash whose IB was overridden without its
+                // VB) can hit disconnected clusters of this VB and shoot
+                // spikes across the character even when its median edge stays
+                // small. Drop the guessed pairing instead of rendering spikes.
+                if !explicitly_paired
+                    && (share >= 0.15 || (diag >= 0.30 && spike_share >= 0.02))
+                {
+                    warnings.push(format!(
+                        "Skipped {}: its index buffer does not match this vertex buffer.",
+                        piece.label
+                    ));
+                    continue;
+                }
                 if share >= 0.15 {
                     warnings.push(format!(
                         "mesh pairing: {}: {:.0}% of the triangles span the whole part; its index buffer does not match this vertex buffer.",
@@ -1383,7 +1549,7 @@ fn build_preview_with_gpu(
                 ));
             }
 
-            let scale = median_triangle_edge(&piece_vertices, &piece_indices);
+            let scale = triangle_edge_stats(&piece_vertices, &piece_indices);
             part_scales.push((position.section.to_ascii_lowercase(), scale));
 
             let label = piece.label.clone();
@@ -1504,15 +1670,15 @@ fn build_preview_with_gpu(
             // lowering the bar for the whole group.
             let mut medians: Vec<f32> = group
                 .iter()
-                .filter_map(|index| part_scales[*index].1)
+                .filter_map(|index| part_scales[*index].1.map(|stats| stats.p50))
                 .collect();
             medians.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             let reference = medians[medians.len() / 2];
             for index in group {
-                if part_scales[index]
-                    .1
-                    .is_some_and(|scale| scale > reference * 6.0)
-                {
+                if part_scales[index].1.is_some_and(|stats| {
+                    stats.p50 > reference * 6.0
+                        || (stats.p95 > reference * 20.0 && stats.p95 > stats.diag * 0.25)
+                }) {
                     keep[index] = false;
                     dropped += 1;
                 }
@@ -1576,6 +1742,7 @@ fn build_preview_with_gpu(
             &parsed,
             &prepared_source,
             &toggle_state,
+            &overrides,
             &harvest,
             Some(&known_resources),
         );

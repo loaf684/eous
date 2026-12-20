@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { cameraPoseFor, frameModel, orientationFor } from "@/features/preview/framing";
-import { partSignature } from "@/features/preview/part";
+import { partRenderKey, partSignature } from "@/features/preview/part";
 import type { MeshPart } from "@/types/preview";
 
 function makePart(overrides: Partial<MeshPart> = {}): MeshPart {
@@ -31,6 +31,13 @@ describe("preview part signatures & framing", () => {
 
     expect(partSignature(a)).toBe(partSignature(b));
     expect(partSignature(a)).not.toBe(partSignature(c));
+  });
+
+  it("changes partRenderKey when geometry changes at the same part name and index", () => {
+    const a = makePart({ name: "b002 [602]", vertexCount: 6745, triangleCount: 9439 });
+    const b = makePart({ name: "b002 [602]", vertexCount: 6560, triangleCount: 9253 });
+
+    expect(partRenderKey(a, 4)).not.toBe(partRenderKey(b, 4));
   });
 
   it("frames upright models onto the studio floor and computes distinct camera presets", () => {

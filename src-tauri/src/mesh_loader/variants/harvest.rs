@@ -454,6 +454,38 @@ pub(super) fn compute_written_sources(
             })
     };
 
+    // Resources bound as `ib`/`vb1`+ can never be the position a compute
+    // shader poses. Lindverne's numeric buffers read `cs-t`/`gs-t` exactly
+    // like positions do, so without this
+    // its `ib`-bound index buffers, its `vb1` texcoord and its `vb2` blend
+    // stream were all decoded as hundreds of thousands of bogus position
+    // vertices - the preview spun on "Decoding mesh buffers" for minutes.
+    let mut index_bound: HashSet<String> = HashSet::new();
+    let mut data_bound: HashSet<String> = HashSet::new();
+    for settings in sections.values() {
+        for line in settings {
+            let Some((key, value)) = split_assignment(line) else {
+                continue;
+            };
+            let key = key.trim().to_ascii_lowercase();
+            if key == "ib" {
+                if let Some(resource) = resource_name(value) {
+                    index_bound.insert(resource);
+                }
+            } else if matches!(key.as_str(), "vb1" | "vb2" | "vb3" | "vb4" | "vb5" | "vb6" | "vb7") {
+                if let Some(resource) = resource_name(value) {
+                    data_bound.insert(resource);
+                }
+            }
+        }
+    }
+    // A declared `R32_UINT` format does NOT make a buffer an index here:
+    // pose shaders read their position file as a structured buffer whose
+    // element format is the shader's view (`Resource642` = b007, 72681
+    // stride-40 positions declared R32_UINT stride 4). Only an actual `ib`
+    // binding proves the mod submits the buffer as indices.
+    let index_like = |name: &str| index_bound.contains(name);
+
     let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, _) in sections {
         // Only a resource or pool with no file of its own is filled by a shader.
@@ -475,8 +507,24 @@ pub(super) fn compute_written_sources(
             }
             let writer_inputs: Vec<String> = settings
                 .iter()
-                .filter_map(|line| compute_ref_or_copy_target(line))
-                .filter(|source| source != name && file_backed(source))
+                .filter_map(|line| {
+                    // Only shader-visible buffer reads feed a posed position:
+                    // `cs-t`/`gs-t` compute and geometry inputs and a direct
+                    // `vb0`. `ps-t` texture binds and `vb1`+ data streams feed
+                    // colouring and skinning, never the geometry.
+                    let (key, _) = split_assignment(line)?;
+                    let key = key.trim().to_ascii_lowercase();
+                    if !(key.starts_with("cs-t") || key.starts_with("gs-t") || key == "vb0") {
+                        return None;
+                    }
+                    compute_ref_or_copy_target(line)
+                })
+                .filter(|source| {
+                    source != name
+                        && file_backed(source)
+                        && !index_like(source)
+                        && !data_bound.contains(source)
+                })
                 .collect();
             let pos_inputs: Vec<String> = writer_inputs
                 .iter()
@@ -485,6 +533,34 @@ pub(super) fn compute_written_sources(
                 .collect();
             if !pos_inputs.is_empty() {
                 sources.extend(pos_inputs);
+                continue;
+            }
+            // No input names itself a position (Lindverne's buffers are
+            // `b007`/`b009`/…): the pose shader reads its positions from
+            // slot 0 by convention (`cs-t0` in both of its writers), while
+            // the other slots feed skin weights and blend data the merged
+            // index ranges were never built against. Taking every input as
+            // a position decoded each of them against the posed buffer's
+            // 72681-vertex ranges and produced degenerate parts.
+            let slot0_inputs: Vec<String> = settings
+                .iter()
+                .filter_map(|line| {
+                    let (key, _) = split_assignment(line)?;
+                    let key = key.trim().to_ascii_lowercase();
+                    if !(key == "cs-t0" || key == "gs-t0" || key == "vb0") {
+                        return None;
+                    }
+                    compute_ref_or_copy_target(line)
+                })
+                .filter(|source| {
+                    source != name
+                        && file_backed(source)
+                        && !index_like(source)
+                        && !data_bound.contains(source)
+                })
+                .collect();
+            if !slot0_inputs.is_empty() {
+                sources.extend(slot0_inputs);
             } else {
                 sources.extend(writer_inputs);
             }
@@ -1606,12 +1682,32 @@ pub(super) fn split_assignment(line: &str) -> Option<(&str, &str)> {
         return None;
     }
 
-    let (key, rest) = trimmed.split_once('=')?;
-    let key = key.trim();
+    let head = trimmed
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("");
+    if matches!(
+        head.to_ascii_lowercase().as_str(),
+        "if" | "elif" | "else" | "endif"
+    ) {
+        return None;
+    }
+
+    let pos = trimmed.find('=')?;
+    let bytes = trimmed.as_bytes();
+    if pos > 0 && matches!(bytes[pos - 1], b'!' | b'>' | b'<' | b'=') {
+        return None;
+    }
+    if bytes.get(pos + 1) == Some(&b'=') {
+        return None;
+    }
+
+    let key = trimmed[..pos].trim();
     if key.is_empty() {
         return None;
     }
 
+    let rest = &trimmed[pos + 1..];
     let value = rest.split(';').next().unwrap_or(rest).trim();
     Some((key, value))
 }

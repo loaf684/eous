@@ -117,7 +117,7 @@ export function BrowseHero({
   const description = teaserText(detail?.descriptionSegments);
 
   return (
-    <div className="relative mt-7 overflow-hidden border border-ink-700 bg-ink-900">
+    <div className="relative mt-7 overflow-hidden rounded-xl border border-ink-700 bg-ink-900">
       {/* The section paints its own opaque background and keeps every artwork
           layer in one non-negative stacking layer. The card sits at a
           fractional x (`524.71px` at this width), so a promoted, clipped
@@ -214,7 +214,7 @@ export function BrowseHero({
             <button
               type="button"
               onClick={onOpen}
-              className="inline-flex h-9 items-center gap-2 border border-zinc-100/30 bg-ink-950/60 px-3.5 font-display text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-100 backdrop-blur transition-colors hover:border-acid-400/60 hover:text-acid-300 focus-visible:border-acid-400/60 focus-visible:text-acid-300 focus-visible:outline-none"
+              className="inline-flex h-9 items-center gap-2 rounded-md border border-zinc-100/30 bg-ink-950/60 px-3.5 font-display text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-100 backdrop-blur transition-colors hover:border-acid-400/60 hover:text-acid-300 focus-visible:border-acid-400/60 focus-visible:text-acid-300 focus-visible:outline-none"
             >
               View Mod
               <ArrowRight className="h-3.5 w-3.5" aria-hidden />
@@ -252,7 +252,7 @@ export function BrowseHeroSkeleton() {
   return (
     <div
       aria-hidden
-      className="mt-7 animate-pulse overflow-hidden border border-ink-800 bg-ink-900/50"
+      className="mt-7 animate-pulse overflow-hidden rounded-xl border border-ink-800 bg-ink-900/50"
     >
       <div className="min-h-[360px] bg-ink-850 sm:min-h-[440px] lg:min-h-[480px]" />
       <div className="flex flex-col gap-4 border-t border-ink-800 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">

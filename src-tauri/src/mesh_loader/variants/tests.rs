@@ -61,6 +61,73 @@ mod tests {
         assert!(!harvest.bound_positions.contains("cs-u0"));
     }
 
+    /// Lindverne shape: a pose shader reads several numeric buffers
+    /// (`cs-t0` positions, `cs-t1` blend, `cs-t2` skin, `cs-t3` an
+    /// `ib`-bound index buffer) and none of them spells "position". Only
+    /// the slot-0 input may become the posed buffer's position source;
+    /// taking every input decoded index/blend/skin files against the
+    /// posed buffer's vertex ranges for minutes and produced degenerate
+    /// parts. The slot-0 file even declares an `R32_UINT` element format,
+    /// which must not reclassify it as an index buffer.
+    #[test]
+    fn a_pose_shader_binds_only_its_slot0_input_as_the_position() {
+        let lines = parser::split_lines(
+            "[TextureOverrideBody]\r\n\
+             hash = 9d012702\r\n\
+             vb0 = ResourceBodyPosed\r\n\
+             ib = ResourceIndexD\r\n\
+             drawindexed = 3, 0, 0\r\n\
+             \r\n\
+             [TextureOverrideSkin]\r\n\
+             hash = 12345678\r\n\
+             vb2 = ResourceBlendB\r\n\
+             \r\n\
+             [CommandListPose]\r\n\
+             cs-t0 = ref ResourcePosA\r\n\
+             cs-t1 = ref ResourceBlendB\r\n\
+             cs-t2 = ref ResourceSkinC\r\n\
+             cs-t3 = ref ResourceIndexD\r\n\
+             cs-u0 = ref ResourceBodyPosed\r\n\
+             \r\n\
+             [ResourceBodyPosed]\r\n\
+             type = RWBuffer\r\n\
+             stride = 40\r\n\
+             array = 8\r\n\
+             \r\n\
+             [ResourcePosA]\r\n\
+             type = Buffer\r\n\
+             format = R32_UINT\r\n\
+             stride = 4\r\n\
+             filename = Buffer/b007.buf\r\n\
+             \r\n\
+             [ResourceBlendB]\r\n\
+             type = Buffer\r\n\
+             stride = 32\r\n\
+             filename = Buffer/b012.buf\r\n\
+             \r\n\
+             [ResourceSkinC]\r\n\
+             type = Buffer\r\n\
+             stride = 16\r\n\
+             filename = Buffer/b004.buf\r\n\
+             \r\n\
+             [ResourceIndexD]\r\n\
+             type = Buffer\r\n\
+             format = R32_UINT\r\n\
+             stride = 4\r\n\
+             filename = Buffer/b001.buf\r\n",
+        );
+
+        let harvest = harvest(&lines, &state(&[]));
+        assert!(
+            harvest.bound_positions.contains("resourceposa"),
+            "{:?}",
+            harvest.bound_positions
+        );
+        assert!(!harvest.bound_positions.contains("resourceblendb"));
+        assert!(!harvest.bound_positions.contains("resourceskinc"));
+        assert!(!harvest.bound_positions.contains("resourceindexd"));
+    }
+
     /// ZZMI's importer splits one override over several INIs: the mesh INI binds
     /// the index buffer, the same-named section in the colour INI binds
     /// `Resource\ZZMI\Diffuse`. 3DMigoto merges them by `hash =`, so the preview
@@ -560,6 +627,12 @@ mod tests {
         assert_eq!(evaluate("$a == 2 || $b == 0", &state), Ok(true));
         assert_eq!(evaluate("$a == 1 && $b == 1", &state), Ok(false));
         assert_eq!(evaluate("!$b", &state), Ok(true));
+        assert_eq!(evaluate("($a == 1) != ($b == 1)", &state), Ok(true));
+        assert_eq!(evaluate("($a == 1) != ($a == 1)", &state), Ok(false));
+        assert_eq!(
+            evaluate("($b < 1 && (($a == 1) != ($a == 1))) || ($a == 1)", &state),
+            Ok(true)
+        );
     }
 
     #[test]
@@ -611,6 +684,61 @@ mod tests {
         let ranges = harvested.draws_for("resourcebody").expect("draw ranges");
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].count, 3);
+    }
+
+    #[test]
+    fn replays_present_time_gated_mirror_helpers() {
+        // Lindverne Silver Tide shape: `[Present]` gates its state-mirror
+        // helper with `$active_flag = time - $ts < 0.35`, and the helper mirrors
+        // persisted `$user_toggle` into draw-time `$draw_guard` inside
+        // `if ($fade < 1 && (($prev == 1) != ($draw_guard == 1))) || ($draw_guard == 1)`.
+        let ini = lines(
+            "[Constants]\r\n\
+             global persist $outfit = 1\r\n\
+             global $fade = 1\r\n\
+             global $prev = 1\r\n\
+             global $draw_guard = 1\r\n\
+             global $init = 0\r\n\
+             global $ts = -10\r\n\
+             global $active_flag = 0\r\n\
+             \r\n\
+             [Present]\r\n\
+             $active_flag = time - $ts < 0.35\r\n\
+             if $active_flag\r\n\
+             \trun = CommandListMirror\r\n\
+             endif\r\n\
+             \r\n\
+             [CommandListMirror]\r\n\
+             if !$init\r\n\
+             \t$prev = $outfit\r\n\
+             \t$draw_guard = $outfit\r\n\
+             endif\r\n\
+             $init = 1\r\n\
+             \r\n\
+             [TextureOverrideBody]\r\n\
+             hash = abc\r\n\
+             ib = ResourceBody\r\n\
+             if ($fade < 1 && (($prev == 1) != ($draw_guard == 1))) || ($draw_guard == 1)\r\n\
+             \tdrawindexed = 6, 0, 0\r\n\
+             endif\r\n",
+        );
+
+        let mut base = ToggleState::default();
+        collect_defaults(&ini, &mut base);
+
+        let mut off = base.clone();
+        off.set("outfit", "0");
+        apply_present_assignments(&ini, &mut off);
+        assert_eq!(off.value("draw_guard"), Some("0"));
+        let harvested = harvest(&ini, &off);
+        assert!(harvested.draws_for("resourcebody").is_some_and(|r| r.is_empty()));
+
+        let mut on = base;
+        on.set("outfit", "1");
+        apply_present_assignments(&ini, &mut on);
+        assert_eq!(on.value("draw_guard"), Some("1"));
+        let harvested = harvest(&ini, &on);
+        assert_eq!(harvested.draws_for("resourcebody").map(|r| r.len()), Some(1));
     }
 
     #[test]
@@ -1224,6 +1352,73 @@ mod tests {
         assert_eq!(ranges.len(), 2);
         assert_eq!((ranges[0].count, ranges[0].start), (30, 0));
         assert_eq!((ranges[1].count, ranges[1].start), (60, 30));
+    }
+
+    #[test]
+    fn relational_if_clauses_never_count_as_self_toggled_variables() {
+        let ini = lines(
+            "[Constants]\r\n\
+             global $q550 = 0\r\n\
+             global $q577 = 0\r\n\
+             global persist $q546 = 0\r\n\
+             [CommandListClick]\r\n\
+             if $q577 == 22 || $q577 == 17\r\n\
+             \t$q546 = $q546 + $q564\r\n\
+             endif\r\n\
+             if $q546 > 2\r\n\
+             \t$q546 = 0\r\n\
+             elif $q546 < 0\r\n\
+             \t$q546 = 2\r\n\
+             endif\r\n\
+             [CommandListDraw]\r\n\
+             elif ($q550 == 0 || $q550 == 1)\r\n\
+             \tdrawindexed = 100, 0, 0\r\n\
+             endif\r\n",
+        );
+
+        let self_toggled = self_toggled_variables(&ini);
+        assert!(self_toggled.contains("q546"));
+        assert!(!self_toggled.contains("q550"), "{self_toggled:?}");
+        assert!(!self_toggled.contains("q577"), "{self_toggled:?}");
+
+        // Cyclic 0..=2 counter fills its middle value 1 even when only compared on a mirror.
+        assert_eq!(
+            candidate_values(&ini, "q546"),
+            ["0", "1", "2"].into_iter().map(str::to_string).collect()
+        );
+    }
+
+    #[test]
+    fn harvest_signature_ignores_unrelated_game_draw_texture_overrides() {
+        let ini = lines(
+            "[TextureOverrideBody]\r\n\
+             hash = 11111111\r\n\
+             vb0 = ResourceBodyPos\r\n\
+             ib = ResourceBodyIB\r\n\
+             ps-t0 = ResourceBodyDiffuse\r\n\
+             drawindexed = 30, 0, 0\r\n\
+             [TextureOverrideGameProp]\r\n\
+             hash = 22222222\r\n\
+             if $prop_tex == 1\r\n\
+             \tResource\\ZZMI\\Diffuse = ref ResourceGamePropDiffuse\r\n\
+             endif\r\n",
+        );
+        let known: HashSet<String> = [
+            "resourcebodypos",
+            "resourcebodyib",
+            "resourcebodydiffuse",
+            "resourcegamepropdiffuse",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        let off = harvest(&ini, &state(&[("prop_tex", "0")]));
+        let on = harvest(&ini, &state(&[("prop_tex", "1")]));
+        assert_eq!(
+            harvest_signature_for_resources(&off, Some(&known)),
+            harvest_signature_for_resources(&on, Some(&known)),
+        );
     }
 }
 

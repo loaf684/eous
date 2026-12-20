@@ -100,6 +100,11 @@ pub fn self_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
 
 /// Variables the user's own keys flip: every non-mouse `[Key*]` section, plus
 /// every command list those keys `run` (transitively), across one or more INIs.
+/// Pure UI-menu state (`$q588` open/close, `$q590` animation timer) that only
+/// sits in menu/present logic and never gates a mesh/texture binding is
+/// excluded by the caller's condition-variable filter; here we also skip
+/// menu-open/cursor keys (`Key602` `/` menu toggle when `Key601`/`Key603`
+/// mouse buttons drive the actual outfit toggles in `[CommandList603]`).
 #[cfg(test)]
 pub fn key_run_variables(lines: &[IniLine]) -> BTreeSet<String> {
     key_run_variables_many(std::slice::from_ref(&lines))
@@ -166,6 +171,57 @@ pub fn key_run_variables_many(files: &[&[IniLine]]) -> BTreeSet<String> {
     names
 }
 
+/// Persisted variables whose value is toggled via arithmetic/step expression in
+/// a non-`[Present]` command list (`$q546 = $q546 + $q564` in a mouse-click
+/// handler, where `reads_variable` sees `$q546` on the RHS or a `global persist`
+/// variable mirrors into a render-guard variable via `[Present]`).
+pub fn persist_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
+    let mut persisted = BTreeSet::new();
+    for section in parser::sections(lines) {
+        if !section.name.eq_ignore_ascii_case("constants") {
+            continue;
+        }
+        for index in section.header + 1..section.end {
+            let text = strip_comment(&lines[index].text);
+            let Some((variable, _)) = parse_constant_declaration(text) else {
+                continue;
+            };
+            if text
+                .to_ascii_lowercase()
+                .split_whitespace()
+                .any(|tok| tok == "persist")
+            {
+                persisted.insert(variable);
+            }
+        }
+    }
+    if persisted.is_empty() {
+        return BTreeSet::new();
+    }
+
+    let mut assigned = BTreeSet::new();
+    for section in parser::sections(lines) {
+        let lower = section.name.to_ascii_lowercase();
+        if lower == "constants" || lower == "present" {
+            continue;
+        }
+        for index in section.header + 1..section.end {
+            let text = strip_comment(&lines[index].text);
+            let Some((lhs, rhs)) = split_assignment(text) else {
+                continue;
+            };
+            if rhs.trim().is_empty() || !lhs.contains('$') {
+                continue;
+            }
+            let variable = normalize_var_name(lhs);
+            if persisted.contains(&variable) && reads_variable(rhs, &variable) {
+                assigned.insert(variable);
+            }
+        }
+    }
+    assigned
+}
+
 /// True when `expression` reads `$name` (with or without a `\namespace\` prefix)
 /// as a whole variable rather than as the prefix of a longer one (`$page` must
 /// not match `$pagecount`).
@@ -219,7 +275,11 @@ pub(super) fn collect_condition_vars(expr: &str, out: &mut BTreeSet<String>) {
 /// collapses to one option.
 pub fn candidate_values(lines: &[IniLine], name: &str) -> BTreeSet<String> {
     let mut values = BTreeSet::new();
+    let mut self_stepped = false;
+    let mut strict_max: Option<i64> = None;
+
     for section in parser::sections(lines) {
+        let in_present = section.name.eq_ignore_ascii_case("present");
         for index in section.header + 1..section.end {
             let text = strip_comment(&lines[index].text);
             if text.is_empty() {
@@ -227,11 +287,19 @@ pub fn candidate_values(lines: &[IniLine], name: &str) -> BTreeSet<String> {
             }
             let (word, rest) = split_word(text);
             match word.to_ascii_lowercase().as_str() {
-                "if" | "elif" => collect_compared_values(rest, name, &mut values),
+                "if" | "elif" => {
+                    collect_compared_values(rest, name, &mut values);
+                    if let Some(max) = strict_upper_bound(rest, name) {
+                        strict_max = Some(strict_max.map_or(max, |prev| prev.max(max)));
+                    }
+                }
                 "else" => {
                     let condition = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
                     if let Some(condition) = condition.strip_prefix("if") {
                         collect_compared_values(condition, name, &mut values);
+                        if let Some(max) = strict_upper_bound(condition, name) {
+                            strict_max = Some(strict_max.map_or(max, |prev| prev.max(max)));
+                        }
                     }
                 }
                 _ => {
@@ -246,6 +314,14 @@ pub fn candidate_values(lines: &[IniLine], name: &str) -> BTreeSet<String> {
                     }
                     let variable = normalize_var_name(lhs);
                     if variable == name {
+                        if !in_present
+                            && reads_variable(value, name)
+                            && (value.contains('+') || value.contains('-'))
+                            && !value.contains('*')
+                            && !value.to_ascii_lowercase().contains("time")
+                        {
+                            self_stepped = true;
+                        }
                         // `[Key*]` option lists write `$var = 0, 1, 2`; a
                         // single assignment writes just the one value.
                         for part in value.split(',') {
@@ -258,7 +334,38 @@ pub fn candidate_values(lines: &[IniLine], name: &str) -> BTreeSet<String> {
             }
         }
     }
+
+    // Cyclic integer menus (`$q546 = $q546 + $step; if $q546 > 2: $q546 = 0`)
+    // may only compare the middle option (`1`) on a `[Present]` mirror target,
+    // leaving `values` with only `{0, 2}`. Fill the discrete `0..=max` cycle.
+    if self_stepped {
+        if let Some(max) = strict_max.filter(|&m| (2..=16).contains(&m)) {
+            let max_s = max.to_string();
+            if values.contains("0") && values.contains(&max_s) {
+                for step in 1..max {
+                    values.insert(step.to_string());
+                }
+            }
+        }
+    }
     values
+}
+
+fn strict_upper_bound(expr: &str, name: &str) -> Option<i64> {
+    let tokens = tokenize(expr);
+    for window in tokens.windows(3) {
+        if let [Token::Var(variable), Token::Op(op), Token::Number(number)] = window {
+            if variable == name
+                && op == ">"
+                && number.fract() == 0.0
+                && *number >= 2.0
+                && *number <= 16.0
+            {
+                return Some(*number as i64);
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn collect_compared_values(expr: &str, name: &str, out: &mut BTreeSet<String>) {
@@ -426,7 +533,34 @@ pub fn harvest_signature_for_resources(
         }
     }
     for (section, texture) in &harvest.named_textures {
-        if !hidden(texture) && is_known(texture) {
+        if hidden(texture) || !is_known(texture) {
+            continue;
+        }
+        // Only record a section-level `named_textures` colour when it can
+        // actually colour a rendered part: either the section binds an index
+        // buffer itself, or it is a `this =`/`Diffuse` override matching an
+        // active mesh component that lacks an explicit `index_texture`/
+        // `textures` binding. Unrelated game-draw texture overrides (such as
+        // `TextureOverride601` with no IB/VB) never affect the preview.
+        let reaches_part = match known_resources {
+            None => true,
+            Some(_) => {
+                harvest.section_indices.contains_key(section) || {
+                    let core = resources::component_core(section);
+                    !core.is_empty()
+                        && (harvest.active_indices.iter().any(|ib| {
+                            is_known(ib)
+                                && !harvest.index_texture.contains_key(ib)
+                                && resources::cores_match(&core, &resources::component_core(ib))
+                        }) || harvest.active_positions.iter().any(|pos| {
+                            is_known(pos)
+                                && !harvest.textures.contains_key(pos)
+                                && resources::cores_match(&core, &resources::component_core(pos))
+                        }))
+                }
+            }
+        };
+        if reaches_part {
             out.push(format!("n:{section}:{texture}"));
         }
     }
@@ -447,6 +581,41 @@ pub fn harvest_signature_for_resources(
                 range.base_vertex,
                 range.recolor.as_deref().unwrap_or("")
             ));
+        }
+    }
+
+    // A `handling = skip` over a draw whose index buffer the mod itself binds
+    // changes what the preview renders exactly like a dropped `drawindexed`
+    // range: a toggle that only flips the skip (`ib = …` bound outside the
+    // `if`, skip inside it) earned no control while the fingerprint ignored
+    // skipped groups. The entry is only kept when the skipped group binds a
+    // known IB - a texture-only override over the game's own draw (Sunbringer
+    // Eldreda's cape: textures and `match_*` only, its `.buf` files ship
+    // empty) renders no part in the preview either way, so its toggle must
+    // stay out of the panel. Groups that submit a replacement
+    // `drawindexed = auto` keep their part, skip or not.
+    for hash in &harvest.skipped_hashes {
+        if harvest.auto_draw_hashes.contains(hash) {
+            continue;
+        }
+        let binds_known_ib = harvest.section_hashes.iter().any(|(section, group)| {
+            group == hash
+                && harvest
+                    .section_indices
+                    .get(section)
+                    .is_some_and(|indices| indices.iter().any(|index| is_known(index)))
+        });
+        if binds_known_ib {
+            out.push(format!("skip:{hash}"));
+        }
+    }
+    for section in &harvest.skipped_sections {
+        if harvest
+            .section_indices
+            .get(section)
+            .is_some_and(|indices| indices.iter().any(|index| is_known(index)))
+        {
+            out.push(format!("skipsec:{section}"));
         }
     }
 

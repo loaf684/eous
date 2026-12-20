@@ -50,14 +50,29 @@ pub(super) fn toggle_candidates(
     for (_, _, lines) in parsed {
         declared.extend(variants::key_toggle_variables(lines));
         declared.extend(variants::self_toggled_variables(lines));
+        declared.extend(variants::persist_toggled_variables(lines));
     }
 
-    let mut candidates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for name in parsed
+    // Any declared toggle that either directly gates a condition OR is a
+    // persisted constant (whose value `[Present]`/command-list transition
+    // helpers mirror into draw-time variables) is a candidate; `supported_toggles`
+    // probes each one through `probe_state` (`apply_present_assignments`) and
+    // keeps only those that visibly alter the rendered 3D model.
+    let mut candidate_names: BTreeSet<String> = parsed
         .iter()
         .flat_map(|(_, _, lines)| variants::condition_variables(lines))
         .filter(|name| declared.contains(name))
-    {
+        .collect();
+    for (_, _, lines) in parsed {
+        for name in variants::persist_toggled_variables(lines) {
+            if declared.contains(&name) {
+                candidate_names.insert(name);
+            }
+        }
+    }
+
+    let mut candidates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for name in candidate_names {
         let values = candidates.entry(name.clone()).or_default();
         for (_, _, lines) in parsed {
             values.extend(variants::candidate_values(lines, &name));
@@ -107,6 +122,8 @@ pub(super) fn harvest_source_merged(source: &variants::HarvestSource, state: &To
 pub(super) fn probe_state(
     state: &ToggleState,
     parsed: &[ParsedIni],
+    overrides: &[PreviewToggleValue],
+    gate_variables: &BTreeSet<String>,
     name: &str,
     value: &str,
 ) -> ToggleState {
@@ -115,6 +132,7 @@ pub(super) fn probe_state(
     for (_, _, lines) in parsed {
         variants::apply_present_assignments(lines, &mut probe);
     }
+    apply_overrides(&mut probe, overrides, gate_variables);
     probe.set(name, value);
     probe
 }
@@ -143,17 +161,26 @@ pub(super) fn supported_toggles(
 ) -> Vec<PreviewToggle> {
     let slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
     let source = variants::prepare_many(&slices);
-    supported_toggles_with_source(parsed, &source, state, harvest, None)
+    supported_toggles_with_source(parsed, &source, state, &[], harvest, None)
 }
 
 pub(super) fn supported_toggles_with_source(
     parsed: &[ParsedIni],
     source: &variants::HarvestSource,
     state: &ToggleState,
+    overrides: &[PreviewToggleValue],
     harvest: &Harvest,
     known_resources: Option<&HashSet<String>>,
 ) -> Vec<PreviewToggle> {
     let baseline = variants::harvest_signature_for_resources(harvest, known_resources);
+    let mut gate_variables: BTreeSet<String> = parsed
+        .iter()
+        .flat_map(|(_, _, lines)| variants::condition_variables(lines))
+        .collect();
+    for (_, _, lines) in parsed {
+        gate_variables.extend(variants::declared_constants(lines));
+    }
+    let gate_variables_ref = &gate_variables;
 
     // Only a variable currently in a numeric state can be shown as a discrete
     // control, and a variable with fewer than two values has nothing to choose.
@@ -197,7 +224,14 @@ pub(super) fn supported_toggles_with_source(
                             if opt == current {
                                 return false;
                             }
-                            let probe = probe_state(state, parsed, name, opt);
+                            let probe = probe_state(
+                                state,
+                                parsed,
+                                overrides,
+                                gate_variables_ref,
+                                name,
+                                opt,
+                            );
                             let sig = variants::harvest_signature_for_resources(
                                 &harvest_source_merged(source, &probe),
                                 known_resources,
