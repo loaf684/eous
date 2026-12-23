@@ -258,6 +258,7 @@ interface PreviewTogglePanelProps {
   filteredToggles: PreviewToggle[];
   toggleValues: Record<string, string>;
   savedValues: Record<string, string>;
+  initialValues: Record<string, string>;
   hiddenParts: string[];
   previewBusy: boolean;
   toggleActions: ReactNode;
@@ -278,6 +279,7 @@ export function PreviewTogglePanel({
   filteredToggles,
   toggleValues,
   savedValues,
+  initialValues,
   hiddenParts,
   previewBusy,
   toggleActions,
@@ -356,9 +358,11 @@ export function PreviewTogglePanel({
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-1">
             {filteredToggles.map((toggle) => {
               const currentVal = toggleValues[toggle.name] ?? toggle.value;
+              const baseline =
+                savedValues[toggle.name] ?? initialValues[toggle.name] ?? toggle.value;
               const rowDirty =
                 toggleValues[toggle.name] !== undefined &&
-                toggleValues[toggle.name] !== (savedValues[toggle.name] ?? "");
+                toggleValues[toggle.name] !== baseline;
               return (
                 <div
                   key={toggle.name}
@@ -440,9 +444,11 @@ export function PreviewTogglePanel({
         </span>
         <span className="font-mono text-[10px] text-zinc-600">{toggleCount}</span>
         {preview.toggles.map((toggle) => {
+          const baseline =
+            savedValues[toggle.name] ?? initialValues[toggle.name] ?? toggle.value;
           const rowDirty =
             toggleValues[toggle.name] !== undefined &&
-            toggleValues[toggle.name] !== (savedValues[toggle.name] ?? "");
+            toggleValues[toggle.name] !== baseline;
           return (
             <div
               key={toggle.name}
@@ -491,9 +497,11 @@ export function PreviewTogglePanel({
       </div>
       <div className="mt-2 grid max-h-48 grid-cols-1 gap-x-6 gap-y-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
         {filteredToggles.map((toggle) => {
+          const baseline =
+            savedValues[toggle.name] ?? initialValues[toggle.name] ?? toggle.value;
           const rowDirty =
             toggleValues[toggle.name] !== undefined &&
-            toggleValues[toggle.name] !== (savedValues[toggle.name] ?? "");
+            toggleValues[toggle.name] !== baseline;
           return (
             <div
               key={toggle.name}

@@ -20,17 +20,39 @@ pub struct HarvestSource {
     render_sections: Vec<String>,
     /// Precomputed compute-shader resource lineage (independent of toggle state).
     compute_sources: BTreeMap<String, Vec<String>>,
+    /// Vertex stride declared on a compute-shader output buffer (e.g.
+    /// `[Resource608]` `stride = 40`), mapped to the file-backed input position
+    /// buffer (`[Resource642]` declared `R32_UINT stride = 4`).
+    compute_strides: BTreeMap<String, usize>,
+    /// Compute-shader morph specs (`rest + delta * weights -> output`).
+    morph_specs: Vec<ComputeMorphSpec>,
+    /// `[CustomShader*]` sections that set `cull = front` (inverted-hull
+    /// outline/rim shells that re-draw the whole body inverted and must not be
+    /// stacked as duplicate front-facing geometry in the preview).
+    front_culled_shaders: HashSet<String>,
+    /// `[CustomShader*]` sections that render translucent/sheer passes
+    /// (`depth_write_mask = zero`, non-front-culled, non-2D-overlay).
+    translucent_shaders: HashSet<String>,
+    /// Colour/normal/light/material bindings a command list inherits from the
+    /// section that calls it, for fallback walks when a caller branch was
+    /// unevaluable.
+    command_contexts: HashMap<String, (Option<String>, Option<String>, Option<String>, Option<String>)>,
 }
 
 /// True when `key` (already lower-cased) binds an importer-scoped slot
 /// (`Resource\ZZMI\Diffuse`, `Resource\GIMI\Diffuse`, `Resource\WWMI\D`,
-/// `Resource\ZZMI\NormalMap`, ...).
+/// `Resource\ZZMI\NormalMap`, ...). Excludes `ShaderFixes` 2D help/overlay
+/// slots (`Resource\ShaderFixes\help.ini\...`).
 pub(super) fn importer_slot<'a>(key: &'a str) -> Option<&'a str> {
     let rest = key
         .strip_prefix("resource\\")
         .or_else(|| key.strip_prefix("resource/"))?;
     let (namespace, slot) = rest.split_once(['\\', '/'])?;
-    (!namespace.trim().is_empty()).then_some(slot.trim())
+    let ns = namespace.trim();
+    if ns.is_empty() || ns.eq_ignore_ascii_case("shaderfixes") {
+        return None;
+    }
+    Some(slot.trim())
 }
 
 pub(super) fn is_importer_diffuse_slot(key: &str) -> bool {
@@ -39,6 +61,50 @@ pub(super) fn is_importer_diffuse_slot(key: &str) -> bool {
 
 pub(super) fn is_importer_normal_slot(key: &str) -> bool {
     importer_slot(key).is_some_and(|slot| matches!(slot, "normalmap" | "normal" | "nrm" | "n"))
+}
+
+pub(super) fn is_importer_lightmap_slot(key: &str) -> bool {
+    importer_slot(key).is_some_and(|slot| matches!(slot, "lightmap" | "light" | "lm"))
+}
+
+pub(super) fn is_importer_materialmap_slot(key: &str) -> bool {
+    importer_slot(key).is_some_and(|slot| {
+        matches!(
+            slot,
+            "materialmap" | "material" | "mm" | "orm" | "arm" | "mrao" | "metalmap"
+        )
+    })
+}
+
+/// True when a `[CustomShader*]` draws an inverted-hull outline/rim shell
+/// (`cull = front`), which re-submits the body mesh flipped inside-out.
+pub(super) fn is_front_culled_shader(name: &str, settings: &[String]) -> bool {
+    if !name.starts_with("customshader") {
+        return false;
+    }
+    settings.iter().any(|line| {
+        split_assignment(line).is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("cull") && v.trim().eq_ignore_ascii_case("front")
+        })
+    })
+}
+
+/// True when a `[CustomShader*]` disables depth writes (`depth_write_mask = ZERO`)
+/// for translucent/sheer cloth passes without being an inverted-hull outline or
+/// 2D screen overlay.
+pub(super) fn is_translucent_shader(name: &str, settings: &[String]) -> bool {
+    if !name.starts_with("customshader")
+        || is_2d_overlay_section(name, settings)
+        || is_front_culled_shader(name, settings)
+    {
+        return false;
+    }
+    settings.iter().any(|line| {
+        split_assignment(line).is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("depth_write_mask")
+                && (v.trim().eq_ignore_ascii_case("zero") || v.trim() == "0")
+        })
+    })
 }
 
 /// True when a section draws a 2D screen-space UI overlay (`o0 = set_viewport bb`,
@@ -82,7 +148,10 @@ pub(super) fn is_2d_overlay_section(name: &str, settings: &[String]) -> bool {
 pub(super) fn line_has_render_effect(text: &str) -> bool {
     let (word, _) = split_word(text);
     let lower = word.to_ascii_lowercase();
-    if lower == DISABLED_DRAW_MARKER.to_ascii_lowercase() || lower == "drawindexed" {
+    if lower == DISABLED_DRAW_MARKER.to_ascii_lowercase()
+        || lower == "drawindexed"
+        || lower == "drawindexedinstanced"
+    {
         return true;
     }
 
@@ -93,6 +162,8 @@ pub(super) fn line_has_render_effect(text: &str) -> bool {
     matches!(key.as_str(), "hash" | "handling" | "this")
         || is_importer_diffuse_slot(&key)
         || is_importer_normal_slot(&key)
+        || is_importer_lightmap_slot(&key)
+        || is_importer_materialmap_slot(&key)
         || slot_kind(&key).is_some()
 }
 
@@ -101,7 +172,9 @@ pub(super) fn find_render_sections(sections: &BTreeMap<String, Vec<String>>) -> 
     let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
     let overlay: HashSet<&str> = sections
         .iter()
-        .filter(|(name, settings)| is_2d_overlay_section(name, settings))
+        .filter(|(name, settings)| {
+            is_2d_overlay_section(name, settings) || is_front_culled_shader(name, settings)
+        })
         .map(|(name, _)| name.as_str())
         .collect();
 
@@ -194,12 +267,266 @@ pub fn prepare_many(files: &[&[IniLine]]) -> HarvestSource {
 
     let render_sections = find_render_sections(&sections);
     let compute_sources = compute_written_sources(&sections);
+    let compute_strides = compute_source_strides(&sections, &compute_sources);
+    let morph_specs = compute_morph_specs(&sections);
+    let front_culled_shaders: HashSet<String> = sections
+        .iter()
+        .filter(|(name, settings)| is_front_culled_shader(name, settings))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let translucent_shaders: HashSet<String> = sections
+        .iter()
+        .filter(|(name, settings)| is_translucent_shader(name, settings))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let command_contexts = collect_command_contexts(&sections);
 
     HarvestSource {
         sections,
         render_sections,
         compute_sources,
+        compute_strides,
+        morph_specs,
+        front_culled_shaders,
+        translucent_shaders,
+        command_contexts,
     }
+}
+
+/// Inherit a real vertex stride (>= 12 bytes) from a compute shader's output
+/// `RWBuffer` onto the file-backed input buffer it reads (which mods often
+/// declare as `R32_UINT stride = 4` so HLSL can index raw uint words).
+fn compute_source_strides(
+    sections: &BTreeMap<String, Vec<String>>,
+    compute_sources: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for (output, inputs) in compute_sources {
+        let stride = sections.get(output).and_then(|settings| {
+            settings.iter().find_map(|line| {
+                let (k, v) = split_assignment(line)?;
+                if k.trim().eq_ignore_ascii_case("stride") {
+                    v.trim().parse::<usize>().ok().filter(|&s| s >= 12)
+                } else {
+                    None
+                }
+            })
+        });
+        let Some(stride) = stride else {
+            continue;
+        };
+        for input in inputs {
+            out.entry(input.clone()).or_insert(stride);
+        }
+    }
+    out
+}
+
+/// Extract compute-shader vertex morph passes (`rest + delta * weights -> output`)
+/// from `[CustomShader*]` sections that bind `cs`, `cs-t0`, `cs-t1`, `cs-u0`
+/// and write `xN`/`yN`/`zN`/`wN` shader constants before `dispatch`.
+fn compute_morph_specs(sections: &BTreeMap<String, Vec<String>>) -> Vec<ComputeMorphSpec> {
+    let mut specs = Vec::new();
+    for (name, settings) in sections {
+        if !name.starts_with("customshader") {
+            continue;
+        }
+        let has_cs = settings.iter().any(|line| is_setting(line, "cs"));
+        if !has_cs {
+            continue;
+        }
+        let mut rest: Option<String> = None;
+        let mut delta: Option<String> = None;
+        let mut output: Option<String> = None;
+        let mut regs: BTreeMap<u32, [Option<String>; 4]> = BTreeMap::new();
+
+        for line in settings {
+            let (word, _) = split_word(line);
+            if word.eq_ignore_ascii_case("dispatch") {
+                break;
+            }
+            let Some((lhs, rhs)) = split_assignment(line) else {
+                continue;
+            };
+            let key = lhs.trim().to_ascii_lowercase();
+            match key.as_str() {
+                "cs-t0" => {
+                    if let Some(target) = compute_ref_or_copy_target(line) {
+                        rest = Some(target);
+                    }
+                }
+                "cs-t1" => {
+                    if let Some(target) = compute_ref_or_copy_target(line) {
+                        delta = Some(target);
+                    }
+                }
+                "cs-u0" => {
+                    if let Some(target) = compute_ref_or_copy_target(line) {
+                        output = Some(target);
+                    }
+                }
+                _ => {
+                    if key.len() >= 2 {
+                        let lane = match key.as_bytes()[0] {
+                            b'x' => Some(0usize),
+                            b'y' => Some(1usize),
+                            b'z' => Some(2usize),
+                            b'w' => Some(3usize),
+                            _ => None,
+                        };
+                        if let (Some(lane), Ok(reg)) = (lane, key[1..].parse::<u32>()) {
+                            let val = rhs.trim();
+                            if !val.is_empty() {
+                                regs.entry(reg).or_insert([None, None, None, None])[lane] =
+                                    Some(val.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let (Some(rest_buffer), Some(delta_buffer), Some(output_buffer)) = (rest, delta, output)
+        else {
+            continue;
+        };
+        if rest_buffer == delta_buffer || rest_buffer == output_buffer {
+            continue;
+        }
+        let Some((_, weight_exprs)) = regs
+            .into_iter()
+            .max_by_key(|(_, lanes)| lanes.iter().filter(|l| l.is_some()).count())
+        else {
+            continue;
+        };
+        if weight_exprs.iter().all(Option::is_none) {
+            continue;
+        }
+        specs.push(ComputeMorphSpec {
+            output_buffer,
+            rest_buffer,
+            delta_buffer,
+            weight_exprs,
+        });
+    }
+    specs
+}
+
+/// Scan every section in order, following `run = CommandList…` calls even
+/// through branches the preview cannot evaluate, and remember the colour/normal
+/// bindings in effect when each command list is invoked. Top-level walks of
+/// helper command lists use them as their starting context so a draw inside a
+/// helper keeps the material its caller bound.
+fn collect_command_contexts(
+    sections: &BTreeMap<String, Vec<String>>,
+) -> HashMap<String, (Option<String>, Option<String>, Option<String>, Option<String>)> {
+    fn scan(
+        settings: &[String],
+        sections: &BTreeMap<String, Vec<String>>,
+        diffuse: &mut Option<String>,
+        normal: &mut Option<String>,
+        lightmap: &mut Option<String>,
+        materialmap: &mut Option<String>,
+        out: &mut HashMap<String, (Option<String>, Option<String>, Option<String>, Option<String>)>,
+        stack: &mut HashSet<String>,
+    ) {
+        for text in settings {
+            let (word, rest) = split_word(text);
+            if word.eq_ignore_ascii_case("run") {
+                let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+                let Some(target) = command_list_name(rest) else {
+                    continue;
+                };
+                if let Some(callee) = sections.get(&target) {
+                    if !stack.insert(target.clone()) {
+                        continue;
+                    }
+                    if diffuse.is_some()
+                        || normal.is_some()
+                        || lightmap.is_some()
+                        || materialmap.is_some()
+                    {
+                        let entry = out.entry(target.clone()).or_insert((None, None, None, None));
+                        if entry.0.is_none() && diffuse.is_some() {
+                            entry.0 = diffuse.clone();
+                        }
+                        if entry.1.is_none() && normal.is_some() {
+                            entry.1 = normal.clone();
+                        }
+                        if entry.2.is_none() && lightmap.is_some() {
+                            entry.2 = lightmap.clone();
+                        }
+                        if entry.3.is_none() && materialmap.is_some() {
+                            entry.3 = materialmap.clone();
+                        }
+                    }
+                    scan(
+                        callee,
+                        sections,
+                        diffuse,
+                        normal,
+                        lightmap,
+                        materialmap,
+                        out,
+                        stack,
+                    );
+                    stack.remove(&target);
+                }
+                continue;
+            }
+            let Some((key, value)) = split_assignment(text) else {
+                continue;
+            };
+            let key = key.trim().to_ascii_lowercase();
+            if is_importer_diffuse_slot(&key) {
+                if let Some(resource) = resource_name(value) {
+                    *diffuse = Some(resource);
+                } else if clears_binding(value) {
+                    *diffuse = None;
+                }
+            } else if is_importer_normal_slot(&key) {
+                if let Some(resource) = resource_name(value) {
+                    *normal = Some(resource);
+                } else if clears_binding(value) {
+                    *normal = None;
+                }
+            } else if is_importer_lightmap_slot(&key) {
+                if let Some(resource) = resource_name(value) {
+                    *lightmap = Some(resource);
+                } else if clears_binding(value) {
+                    *lightmap = None;
+                }
+            } else if is_importer_materialmap_slot(&key) {
+                if let Some(resource) = resource_name(value) {
+                    *materialmap = Some(resource);
+                } else if clears_binding(value) {
+                    *materialmap = None;
+                }
+            }
+        }
+    }
+
+    let mut out: HashMap<String, (Option<String>, Option<String>, Option<String>, Option<String>)> =
+        HashMap::new();
+    for (name, settings) in sections {
+        let mut diffuse = None;
+        let mut normal = None;
+        let mut lightmap = None;
+        let mut materialmap = None;
+        let mut stack = HashSet::new();
+        stack.insert(name.clone());
+        scan(
+            settings,
+            sections,
+            &mut diffuse,
+            &mut normal,
+            &mut lightmap,
+            &mut materialmap,
+            &mut out,
+            &mut stack,
+        );
+    }
+    out
 }
 
 /// Harvest one prepared file under a toggle state.
@@ -207,9 +534,25 @@ pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
     let sections = &source.sections;
     let mut out = Harvest::default();
 
-    // The sections that drive mesh draws. Resource declarations, hotkeys,
-    // constants and pure math/HUD command lists never bind meshes or textures.
-    for lower in &source.render_sections {
+    // First walk real Direct3D override entry points (`[TextureOverride*]` and
+    // `[ShaderOverride*]`), recording which helper command lists / custom
+    // shaders they invoked and which ones sat only inside branches that were
+    // decisively false. That prevents a helper command list (such as a dissolve
+    // transition helper like Lindverne's `CommandList620..623`) from running a
+    // second time at top level without its caller's guards, while still walking
+    // orphan helpers and helpers gated behind unevaluable engine expressions.
+    let is_override_entry = |name: &str| {
+        name.starts_with("textureoverride") || name.starts_with("shaderoverride")
+    };
+    let mut reached_from_override: HashSet<String> = HashSet::new();
+    let mut decided_skipped_from_override: HashSet<String> = HashSet::new();
+    let mut unknown_gated_from_override: HashSet<String> = HashSet::new();
+
+    for lower in source
+        .render_sections
+        .iter()
+        .filter(|name| is_override_entry(name))
+    {
         let Some(settings) = sections.get(lower) else {
             continue;
         };
@@ -224,21 +567,68 @@ pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
             settings,
             state,
             &mut locals,
-            sections,
+            source,
             true,
             &mut visited,
             0,
             &mut run,
             &mut out,
+            Some((
+                &mut reached_from_override,
+                &mut decided_skipped_from_override,
+                &mut unknown_gated_from_override,
+            )),
         );
         fold(&run, &mut out);
     }
 
-    // A draw can bind a buffer the mod's own compute shader fills:
-    // `[ResourceLindBunnyPosed]` has no file, and `[CommandListLindBunnyCSPose]`
-    // writes it (`cs-u0 = copy ResourceLindBunnyPosed`) from a file-backed input
-    // (`cs-t1 = copy ResourceLindBunnyPosLind`). Only that input can be decoded,
-    // so it counts as bound wherever the filled buffer does.
+    // Fallback walk for render sections that are NOT override entries: run only
+    // orphan helpers (no override caller at all) or helpers whose override
+    // caller was blocked by an unevaluable (`unknown`) expression.
+    for lower in source
+        .render_sections
+        .iter()
+        .filter(|name| !is_override_entry(name))
+    {
+        if reached_from_override.contains(lower) {
+            continue;
+        }
+        if decided_skipped_from_override.contains(lower)
+            && !unknown_gated_from_override.contains(lower)
+        {
+            continue;
+        }
+        let Some(settings) = sections.get(lower) else {
+            continue;
+        };
+
+        let seeded = source.command_contexts.get(lower);
+        let mut run = SectionRun {
+            section: lower.clone(),
+            current_diffuse: seeded.and_then(|context| context.0.clone()),
+            current_normal: seeded.and_then(|context| context.1.clone()),
+            current_lightmap: seeded.and_then(|context| context.2.clone()),
+            current_materialmap: seeded.and_then(|context| context.3.clone()),
+            current_opacity: source.translucent_shaders.contains(lower).then_some(0.58),
+            ..SectionRun::default()
+        };
+        let mut visited = HashSet::new();
+        let mut locals = HashMap::new();
+        walk(
+            settings,
+            state,
+            &mut locals,
+            source,
+            true,
+            &mut visited,
+            0,
+            &mut run,
+            &mut out,
+            None,
+        );
+        fold(&run, &mut out);
+    }
+
     // 3DMigoto merges every override that shares a `hash =`: a dump rebinds each
     // slot in its own section (the mesh INI's `…BodyA` binds the colour map, the
     // same-named section in the sibling INI binds the index buffer), and the game
@@ -247,6 +637,8 @@ pub fn harvest_with(source: &HarvestSource, state: &ToggleState) -> Harvest {
     out.share_hash_colours();
 
     out.compute_sources = source.compute_sources.clone();
+    out.compute_strides = source.compute_strides.clone();
+    out.morph_specs = source.morph_specs.clone();
     for (name, sources) in &out.compute_sources {
         if out.bound_positions.contains(name) {
             out.bound_positions.extend(sources.iter().cloned());
@@ -337,11 +729,24 @@ impl Harvest {
         self.index_texture
             .entry(index.clone())
             .or_insert_with(|| resource.clone());
-        if let Some(ranges) = self.draws.get_mut(&index) {
-            for range in ranges.iter_mut() {
-                if range.texture.is_none() {
-                    range.texture = Some(resource.clone());
-                }
+    }
+
+    // Only draws that a split sibling meant to colour inherit the hash group's
+    // colour. A draw made after `SetTextures` with no mod colour bound (e.g.
+    // Lindverne's face shell drawn before the body atlas is bound) deliberately
+    // keeps the game's original texture; painting it with a sibling's atlas
+    // samples the wrong sheet. Ranges from a different `hash =` group never
+    // inherit another group's colour either.
+    for ranges in self.draws.values_mut() {
+        for range in ranges.iter_mut() {
+            if range.texture.is_some() || range.explicit_untextured {
+                continue;
+            }
+            let Some(hash) = range.source_hash.as_deref() else {
+                continue;
+            };
+            if let Some(resource) = guessed.get(hash).or_else(|| shared.get(hash)) {
+                range.texture = Some(resource.clone());
             }
         }
     }
@@ -370,13 +775,6 @@ impl Harvest {
             self.index_texture
                 .entry(index.clone())
                 .or_insert_with(|| resource.clone());
-            if let Some(ranges) = self.draws.get_mut(&index) {
-                for range in ranges.iter_mut() {
-                    if range.texture.is_none() {
-                        range.texture = Some(resource.clone());
-                    }
-                }
-            }
         }
     }
 
@@ -401,11 +799,75 @@ impl Harvest {
                 self.index_normal
                     .entry(index.clone())
                     .or_insert_with(|| normal.clone());
-                if let Some(ranges) = self.draws.get_mut(index) {
-                    for range in ranges.iter_mut() {
-                        if range.normal.is_none() {
-                            range.normal = Some(normal.clone());
-                        }
+            }
+        }
+        for ranges in self.draws.values_mut() {
+            for range in ranges.iter_mut() {
+                if range.normal.is_some() || range.explicit_untextured {
+                    continue;
+                }
+                let Some(hash) = range.source_hash.as_deref() else {
+                    continue;
+                };
+                if let Some(normal) = shared_normals.get(hash) {
+                    range.normal = Some(normal.clone());
+                }
+            }
+        }
+    }
+
+    // Share explicitly bound LightMap and MaterialMap resources across each
+    // `hash =` group as well.
+    let mut shared_lightmaps: BTreeMap<String, String> = BTreeMap::new();
+    let mut shared_materialmaps: BTreeMap<String, String> = BTreeMap::new();
+    for (section, hash) in &self.section_hashes {
+        if let Some(resource) = self.section_lightmap.get(section).and_then(|list| list.last()) {
+            shared_lightmaps.insert(hash.clone(), resource.clone());
+        }
+        if let Some(resource) = self
+            .section_materialmap
+            .get(section)
+            .and_then(|list| list.last())
+        {
+            shared_materialmaps.insert(hash.clone(), resource.clone());
+        }
+    }
+    if !shared_lightmaps.is_empty() || !shared_materialmaps.is_empty() {
+        for (section, indices) in &self.section_indices {
+            let Some(hash) = self.section_hashes.get(section) else {
+                continue;
+            };
+            if let Some(lm) = shared_lightmaps.get(hash) {
+                for index in indices {
+                    self.index_lightmap
+                        .entry(index.clone())
+                        .or_insert_with(|| lm.clone());
+                }
+            }
+            if let Some(mm) = shared_materialmaps.get(hash) {
+                for index in indices {
+                    self.index_materialmap
+                        .entry(index.clone())
+                        .or_insert_with(|| mm.clone());
+                }
+            }
+        }
+        for ranges in self.draws.values_mut() {
+            for range in ranges.iter_mut() {
+                if range.explicit_untextured {
+                    continue;
+                }
+                let Some(hash) = range.source_hash.as_deref() else {
+                    continue;
+                };
+                if range.light_map.is_none() {
+                    if let Some(lm) = shared_lightmaps.get(hash) {
+                        range.light_map = Some(lm.clone());
+                    }
+                }
+                if range.material_map.is_none() {
+                    if let Some(mm) = shared_materialmaps.get(hash) {
+                        range.material_map = Some(mm.clone());
                     }
                 }
             }
@@ -616,6 +1078,10 @@ pub(super) struct SectionRun {
     diffuse: Vec<String>,
     /// `Resource\<IMPORTER>\NormalMap` or normal-role `ps-t*` targets.
     normal: Vec<String>,
+    /// `Resource\<IMPORTER>\LightMap` targets.
+    lightmap: Vec<String>,
+    /// `Resource\<IMPORTER>\MaterialMap` targets.
+    materialmap: Vec<String>,
     /// One active `drawindexed` line with the buffers/textures bound at that
     /// moment. Ranges must never be attributed to a different IB than the one
     /// the section had bound when it submitted the draw.
@@ -636,6 +1102,12 @@ pub(super) struct SectionRun {
     current_vertices: Vec<(String, String)>,
     current_diffuse: Option<String>,
     current_normal: Option<String>,
+    current_lightmap: Option<String>,
+    current_materialmap: Option<String>,
+    /// Opacity inherited from an enclosing translucent `[CustomShader*]`
+    /// (`depth_write_mask = ZERO`), applied to draws that have no explicit
+    /// TTLib opacity.
+    current_opacity: Option<f32>,
     /// Diffuse bound inside a branch whose condition the preview cannot
     /// evaluate: the game may take it, so it is used when no deterministic
     /// binding colours the draw (a dump captures the game's own atlas that way).
@@ -653,6 +1125,8 @@ pub(super) struct SectionRun {
     /// True when the last index binding was `ib = null`, so a draw submitted
     /// before a new index is bound draws nothing of ours.
     ib_cleared: bool,
+    /// The importer's `SetTextures` helper ran in this command sequence.
+    textures_committed: bool,
     match_first: u32,
     section: String,
     /// `hash =` of this section, lower-cased. Groups every override 3DMigoto
@@ -677,6 +1151,8 @@ pub(super) struct Draw {
     vertices: Vec<(String, String)>,
     diffuse: Option<String>,
     normal: Option<String>,
+    light_map: Option<String>,
+    material_map: Option<String>,
     ps0: Option<String>,
     /// Colour texture bound to a non-`ps-t0` slot (ZZZ `ps-t3`, GIMI/SRMI ORFix `ps-t1`).
     color: Option<String>,
@@ -686,6 +1162,13 @@ pub(super) struct Draw {
     count: u32,
     start: u32,
     base_vertex: i32,
+    /// Draw transparency from the TTLib API (`0 < α < 1`), `None` for opaque.
+    opacity: Option<f32>,
+    /// `hash =` in effect when the draw was submitted.
+    hash: Option<String>,
+    /// True when the draw was made after an importer `SetTextures` call with no
+    /// mod colour bound (the game's original texture).
+    explicit_untextured: bool,
     /// The index slot was explicitly cleared before this draw.
     ib_cleared: bool,
 }
@@ -751,13 +1234,19 @@ pub(super) fn walk(
     settings: &[String],
     state: &ToggleState,
     locals: &mut HashMap<String, String>,
-    sections: &BTreeMap<String, Vec<String>>,
+    source: &HarvestSource,
     gate: bool,
     visited: &mut HashSet<String>,
     depth: usize,
     run: &mut SectionRun,
     out: &mut Harvest,
+    mut tracker: Option<(
+        &mut HashSet<String>,
+        &mut HashSet<String>,
+        &mut HashSet<String>,
+    )>,
 ) {
+    let sections = &source.sections;
     let mut frames: Vec<Frame> = Vec::new();
     let active = |frames: &[Frame]| gate && frames.iter().all(|frame| frame.active);
 
@@ -821,39 +1310,123 @@ pub(super) fn walk(
             }
             "run" => {
                 let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
-                if depth >= 12 || !active(&frames) {
-                    continue;
-                }
                 let Some(target) = command_list_name(rest) else {
                     continue;
                 };
+                if !active(&frames) {
+                    if let Some((_, skipped, unknown_gated)) = tracker.as_mut() {
+                        if sections.contains_key(&target) {
+                            if frames.iter().any(|frame| !frame.active && frame.unknown) {
+                                unknown_gated.insert(target);
+                            } else {
+                                skipped.insert(target);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if depth >= 12 {
+                    continue;
+                }
+                // Inverted-hull outline/rim shaders (`cull = front`) re-draw the
+                // body inverted and must not be stacked on top of the preview.
+                if source.front_culled_shaders.contains(&target) {
+                    if let Some((reached, _, _)) = tracker.as_mut() {
+                        reached.insert(target);
+                    }
+                    continue;
+                }
                 // `CommandListMSColor_<id>` is Modding Studio's recolour pass:
                 // the mod runs the transform over the bound diffuse before the
                 // draw, so the id marks this material as recoloured.
                 if let Some(id) = ms_color_id(&target) {
                     run.current_recolor = Some(id);
                 }
-                // Cycle guard (active call stack, unwound after return) so a
-                // shared helper command list called multiple times in one
-                // section runs every time instead of being silently skipped
-                // after its first invocation.
-                if !visited.insert(target.clone()) {
-                    continue;
-                }
                 if let Some(callee) = sections.get(&target) {
+                    if let Some((reached, _, _)) = tracker.as_mut() {
+                        reached.insert(target.clone());
+                    }
+                    // Cycle guard (active call stack, unwound after return) so
+                    // a shared helper command list called multiple times in one
+                    // section runs every time instead of being silently skipped
+                    // after its first invocation.
+                    if !visited.insert(target.clone()) {
+                        continue;
+                    }
+                    let prev_opacity = run.current_opacity;
+                    if source.translucent_shaders.contains(&target) && run.current_opacity.is_none()
+                    {
+                        run.current_opacity = Some(0.58);
+                    }
+                    let sub_tracker = tracker
+                        .as_mut()
+                        .map(|(r, s, u)| (&mut **r, &mut **s, &mut **u));
                     walk(
                         callee,
                         state,
                         locals,
-                        sections,
+                        source,
                         true,
                         visited,
                         depth + 1,
                         run,
                         out,
+                        sub_tracker,
                     );
+                    run.current_opacity = prev_opacity;
+                    visited.remove(&target);
+                } else if target.replace('/', "\\").ends_with("\\settextures")
+                    || target.replace('/', "\\") == "commandlistsettextures"
+                {
+                    // The importer's `SetTextures` helper lives in `Core/`. It
+                    // commits the aliases bound so far and clears them, so a
+                    // draw submitted later in this override with no diffuse
+                    // bound keeps the game's original texture.
+                    run.textures_committed = true;
+                } else if is_ttl_draw_target(&target) {
+                    // The mod calls the loader's TTLib transparency library
+                    // (`run = CommandList\TTL\Draw`), which lives in `Core/`
+                    // and is not part of the mod's INI set. Its public draw
+                    // API is `$\TTL\_1/_2/_3` (count, start, base vertex) and
+                    // `$\TTL\alpha` (opacity); without this shim the dress
+                    // range disappears whenever transparency is enabled.
+                    if let Some((count, start, base_vertex, opacity)) =
+                        ttl_draw_args(state, locals)
+                    {
+                        if let Some(ib) = run.current_ib.clone() {
+                            run.drawn_ibs.insert(ib.clone());
+                            run.draws.push(Draw {
+                                ib: Some(ib),
+                                position: run.current_position.clone(),
+                                vertices: run.current_vertices.clone(),
+                                diffuse: run
+                                    .current_diffuse
+                                    .clone()
+                                    .or_else(|| run.weak_diffuse.clone()),
+                                normal: run.current_normal.clone(),
+                                light_map: run.current_lightmap.clone(),
+                                material_map: run.current_materialmap.clone(),
+                                ps0: run.current_ps0.clone(),
+                                color: run
+                                    .current_color
+                                    .as_ref()
+                                    .map(|(_, resource)| resource.clone()),
+                                recolor: run.current_recolor.clone(),
+                                count,
+                                start,
+                                base_vertex,
+                                opacity: opacity.or(run.current_opacity),
+                                hash: run.hash.clone(),
+                                explicit_untextured: run.textures_committed
+                                    && run.current_diffuse.is_none()
+                                    && run.weak_diffuse.is_none()
+                                    && run.current_ps0.is_none()
+                                    && run.current_color.is_none(),
+                                ib_cleared: run.ib_cleared,
+                            });
+                        }
+                    }
                 }
-                visited.remove(&target);
                 continue;
             }
             DISABLED_DRAW_MARKER => {
@@ -865,7 +1438,8 @@ pub(super) fn walk(
                 }
                 continue;
             }
-            "drawindexed" => {
+            "drawindexed" | "drawindexedinstanced" => {
+                let instanced = word.eq_ignore_ascii_case("drawindexedinstanced");
                 let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
                 if let Some(ib) = run.current_ib.clone() {
                     // Even a draw in a branch the toggles disable proves this
@@ -879,9 +1453,11 @@ pub(super) fn walk(
                     // skipped hash group that carries one must keep its part.
                     if rest.eq_ignore_ascii_case("auto") {
                         run.auto_draw = true;
-                    } else if let Some((count, start, base_vertex)) =
+                    } else if let Some((count, start, base_vertex)) = if instanced {
+                        parse_drawindexed_instanced(rest, state, locals)
+                    } else {
                         parse_drawindexed(rest, state, locals)
-                    {
+                    } {
                         run.draws.push(Draw {
                             ib: run.current_ib.clone(),
                             position: run.current_position.clone(),
@@ -891,6 +1467,8 @@ pub(super) fn walk(
                                 .clone()
                                 .or_else(|| run.weak_diffuse.clone()),
                             normal: run.current_normal.clone(),
+                            light_map: run.current_lightmap.clone(),
+                            material_map: run.current_materialmap.clone(),
                             ps0: run.current_ps0.clone(),
                             color: run
                                 .current_color
@@ -900,6 +1478,13 @@ pub(super) fn walk(
                             count,
                             start,
                             base_vertex,
+                            opacity: run.current_opacity,
+                            hash: run.hash.clone(),
+                            explicit_untextured: run.textures_committed
+                                && run.current_diffuse.is_none()
+                                && run.weak_diffuse.is_none()
+                                && run.current_ps0.is_none()
+                                && run.current_color.is_none(),
                             ib_cleared: run.ib_cleared,
                         });
                     }
@@ -1012,6 +1597,32 @@ pub(super) fn walk(
                     if !looks_like_null_texture(&resource) {
                         run.normal.push(resource.clone());
                         run.current_normal = Some(resource.clone());
+                        out.active.insert(resource);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if is_importer_lightmap_slot(&key) {
+            if active(&frames) {
+                if let Some(resource) = resource_name(value) {
+                    if !looks_like_null_texture(&resource) {
+                        run.lightmap.push(resource.clone());
+                        run.current_lightmap = Some(resource.clone());
+                        out.active.insert(resource);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if is_importer_materialmap_slot(&key) {
+            if active(&frames) {
+                if let Some(resource) = resource_name(value) {
+                    if !looks_like_null_texture(&resource) {
+                        run.materialmap.push(resource.clone());
+                        run.current_materialmap = Some(resource.clone());
                         out.active.insert(resource);
                     }
                 }
@@ -1269,6 +1880,35 @@ pub(super) fn fold(run: &SectionRun, out: &mut Harvest) {
             }
         }
     }
+    let section_light_map: Option<String> = run
+        .lightmap
+        .last()
+        .cloned()
+        .filter(|resource| !looks_like_null_texture(resource));
+    if !run.lightmap.is_empty() {
+        let entry = out.section_lightmap.entry(run.section.clone()).or_default();
+        for lm in &run.lightmap {
+            if !entry.contains(lm) {
+                entry.push(lm.clone());
+            }
+        }
+    }
+    let section_material_map: Option<String> = run
+        .materialmap
+        .last()
+        .cloned()
+        .filter(|resource| !looks_like_null_texture(resource));
+    if !run.materialmap.is_empty() {
+        let entry = out
+            .section_materialmap
+            .entry(run.section.clone())
+            .or_default();
+        for mm in &run.materialmap {
+            if !entry.contains(mm) {
+                entry.push(mm.clone());
+            }
+        }
+    }
 
     // A section may draw several IB/VB pairs one after another (Yuzuha draws
     // skin, then swaps to the outfit buffer). Attribute every range to the IB
@@ -1348,12 +1988,18 @@ pub(super) fn fold(run: &SectionRun, out: &mut Harvest) {
             .filter(|r| is_colour(r))
             .or_else(|| draw.ps0.as_ref().filter(|r| is_colour(r)))
             .or_else(|| draw.color.as_ref().filter(|r| is_colour(r)))
-            .or_else(|| texture.as_ref().filter(|r| is_colour(r)))
             .cloned();
         let draw_normal = draw
             .normal
             .clone()
-            .or_else(|| section_normal_map.clone())
+            .filter(|resource| !looks_like_null_texture(resource));
+        let draw_lightmap = draw
+            .light_map
+            .clone()
+            .filter(|resource| !looks_like_null_texture(resource));
+        let draw_materialmap = draw
+            .material_map
+            .clone()
             .filter(|resource| !looks_like_null_texture(resource));
         out.draws
             .entry(ib.to_string())
@@ -1364,9 +2010,15 @@ pub(super) fn fold(run: &SectionRun, out: &mut Harvest) {
                 base_vertex: draw.base_vertex,
                 texture: draw_texture.clone(),
                 normal: draw_normal.clone(),
+                light_map: draw_lightmap.clone(),
+                material_map: draw_materialmap.clone(),
                 // The transform applies to the colour map the game shades with,
                 // so it travels with the range only when there is one.
                 recolor: draw_texture.as_ref().and(draw.recolor.clone()),
+                opacity: draw.opacity,
+                source_hash: draw.hash.clone(),
+                source_section: Some(run.section.clone()),
+                explicit_untextured: draw.explicit_untextured,
             });
         out.index_first
             .entry(ib.to_string())
@@ -1399,6 +2051,16 @@ pub(super) fn fold(run: &SectionRun, out: &mut Harvest) {
             out.index_normal
                 .entry(ib.to_string())
                 .or_insert_with(|| normal.to_string());
+        }
+        if let Some(lm) = draw_lightmap.as_deref() {
+            out.index_lightmap
+                .entry(ib.to_string())
+                .or_insert_with(|| lm.to_string());
+        }
+        if let Some(mm) = draw_materialmap.as_deref() {
+            out.index_materialmap
+                .entry(ib.to_string())
+                .or_insert_with(|| mm.to_string());
         }
     }
 
@@ -1437,6 +2099,16 @@ pub(super) fn fold(run: &SectionRun, out: &mut Harvest) {
             out.index_normal
                 .entry((*resource).to_string())
                 .or_insert_with(|| normal.clone());
+        }
+        if let Some(lm) = &section_light_map {
+            out.index_lightmap
+                .entry((*resource).to_string())
+                .or_insert_with(|| lm.clone());
+        }
+        if let Some(mm) = &section_material_map {
+            out.index_materialmap
+                .entry((*resource).to_string())
+                .or_insert_with(|| mm.clone());
         }
     }
 
@@ -1584,6 +2256,78 @@ pub(super) fn parse_drawindexed(
         .unwrap_or(0);
 
     Some((count, start, base_vertex))
+}
+
+/// D3D11 `drawindexedinstanced = count, instanceCount, start, base_vertex,
+/// firstInstance` → `Some((count, start, base_vertex))`. The second argument is
+/// the instance count (not the start index): Dracaene's dress draws
+/// `$dress_index_count, 1, $dress_first_index, 0, 0`. `auto` and a zero
+/// instance count submit nothing parseable and are ignored.
+pub(super) fn parse_drawindexed_instanced(
+    rest: &str,
+    state: &ToggleState,
+    locals: &HashMap<String, String>,
+) -> Option<(u32, u32, i32)> {
+    let mut parts = rest.split(',');
+    let count = parse_drawindexed_arg(parts.next()?, state, locals)?;
+    if count == 0 {
+        return None;
+    }
+    if let Some(instances) = parts.next().and_then(|value| parse_drawindexed_arg(value, state, locals)) {
+        if instances == 0 {
+            return None;
+        }
+    }
+    let start = parts
+        .next()
+        .and_then(|value| parse_drawindexed_arg(value, state, locals))
+        .unwrap_or(0);
+    let base_vertex = parts
+        .next()
+        .and_then(|value| parse_drawindexed_signed_arg(value, state, locals))
+        .unwrap_or(0);
+    Some((count, start, base_vertex))
+}
+
+/// True when `target` (from [`command_list_name`]) names one of the TTLib
+/// transparency draw entry points (`CommandList\TTL\Draw`, `.D`,
+/// `.Transparency`, `.T`). The library's INI sits in `Core/`, outside the mod
+/// folder the preview reads, so its draws are synthesised by the caller.
+pub(super) fn is_ttl_draw_target(target: &str) -> bool {
+    let normalized = target.replace('/', "\\");
+    let Some(entry) = normalized.strip_prefix("commandlist\\ttl\\") else {
+        return false;
+    };
+    matches!(entry, "draw" | "d" | "transparency" | "t")
+}
+
+/// The draw arguments TTLib's public API reads: `$\TTL\_1` count, `$\TTL\_2`
+/// start, `$\TTL\_3` base vertex, `$\TTL\alpha` opacity. Values set earlier in
+/// the same command list live in `locals`; a missing alpha uses TTLib's own
+/// default of 0.5.
+pub(super) fn ttl_draw_args(
+    state: &ToggleState,
+    locals: &HashMap<String, String>,
+) -> Option<(u32, u32, i32, Option<f32>)> {
+    let raw = |name: &str| lookup_var(name, state, Some(locals)).map(str::trim);
+    let parse_uint = |name: &str| -> Option<u32> {
+        let value = raw(name)?.parse::<f64>().ok()?;
+        (value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= u32::MAX as f64)
+            .then_some(value as u32)
+    };
+    let count = parse_uint("_1")?;
+    if count == 0 {
+        return None;
+    }
+    let start = parse_uint("_2").unwrap_or(0);
+    let base_vertex = raw("_3").and_then(|value| value.parse::<i32>().ok()).unwrap_or(0);
+    let alpha = raw("alpha")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .map(|value| (value as f32).clamp(0.0, 1.0))
+        .unwrap_or(0.5);
+    let opacity = (alpha < 0.999).then_some(alpha);
+    Some((count, start, base_vertex, opacity))
 }
 
 /// `run = CommandListBodyADiffuse` → `commandlistbodyadiffuse`. `null` clears

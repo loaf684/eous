@@ -74,6 +74,11 @@ interface PreviewStore {
    */
   savedValues: Record<string, string>;
   /**
+   * Initial values reported by the preview when the mod first opened, so
+   * reverting a staged toggle back to its baseline clears the dirty indicator.
+   */
+  initialValues: Record<string, string>;
+  /**
    * The last save's outcome for the loaded mod, so the panel can say where the
    * values went and which toggles it could not place.
    */
@@ -170,8 +175,14 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // variable the mod no longer exposes must not mark the strip dirty.
       const offered = new Set(controls.map((toggle) => toggle.name));
       const preview = get().preview;
+      const existingInitial = get().initialValues;
+      const nextInitial =
+        Object.keys(existingInitial).length > 0
+          ? existingInitial
+          : Object.fromEntries(controls.map((toggle) => [toggle.name, toggle.value]));
       set({
         preview: preview ? { ...preview, toggles: controls } : preview,
+        initialValues: nextInitial,
         toggleValues: Object.fromEntries(
           Object.entries(get().toggleValues).filter(([name]) => offered.has(name)),
         ),
@@ -193,6 +204,11 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     // Restore the last accepted choice if a rebuild fails, so the controls and
     // the kept mesh stay in agreement.
     const previousToggles = keepPreview ? get().toggleValues : {};
+    // A rebuild's mesh response carries no control list (`loadControls` asks
+    // for it separately after the mesh lands). Keep the list the panel already
+    // shows while that probe runs, or every toggle click makes the strip vanish
+    // and reappear, shifting the rows under the pointer.
+    const retainedToggles = keepPreview ? get().preview?.toggles ?? [] : [];
     set({
       modFolder: folderName,
       isLoading: true,
@@ -215,7 +231,10 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       const visible = new Set(preview.parts.map((part) => part.name));
       const hiddenParts = get().hiddenParts.filter((name) => visible.has(name));
       set({
-        preview,
+        preview:
+          retainedToggles.length > 0
+            ? { ...preview, toggles: retainedToggles }
+            : preview,
         isLoading: false,
         hiddenParts,
         // The switches arrive separately (see `loadControls`), so the staged
@@ -254,6 +273,7 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
     cameraPreset: null,
     toggleValues: {},
     savedValues: {},
+    initialValues: {},
     toggleSave: null,
     toggleSync: null,
 
@@ -270,6 +290,7 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
         hiddenParts: [],
         toggleValues: {},
         savedValues: {},
+        initialValues: {},
         toggleSave: null,
         toggleSync: null,
       });
@@ -280,7 +301,14 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       // model: a part selection belongs to the look the panel was giving, not to
       // the mod.
       const ticket = ++loadRequest;
-      set({ hiddenParts: [], toggleSave: null, toggleSync: null, yawOffset: 0, turntable: false });
+      set({
+        hiddenParts: [],
+        initialValues: {},
+        toggleSave: null,
+        toggleSync: null,
+        yawOffset: 0,
+        turntable: false,
+      });
 
       let stored: Record<string, string> = {};
       let failure: string | null = null;
@@ -335,10 +363,20 @@ export const usePreviewStore = create<PreviewStore>((set, get) => {
       try {
         const saved = await api.preview.save(folder, staged);
         if (get().modFolder === folder) {
-          // What the game now loads is what was staged; a fresh save replaces
-          // the previous watcher status, and the backend emits the next one when
-          // the game rewrites the file.
-          set({ toggleSave: saved, toggleSync: null, savedValues: staged });
+          // What the game now loads is what was staged: merge into the saved
+          // set so a partial save keeps earlier values, and leave out toggles
+          // the backend refused (`missing` / `ambiguous`) so they still read
+          // as unsaved. A fresh save replaces the previous watcher status; the
+          // backend emits the next one when the game rewrites the file.
+          const refused = new Set([...saved.missing, ...saved.ambiguous]);
+          const accepted = Object.fromEntries(
+            Object.entries(staged).filter(([name]) => !refused.has(name)),
+          );
+          set({
+            toggleSave: saved,
+            toggleSync: null,
+            savedValues: { ...get().savedValues, ...accepted },
+          });
         }
       } catch (error) {
         if (get().modFolder === folder) {

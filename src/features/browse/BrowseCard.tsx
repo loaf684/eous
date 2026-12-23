@@ -63,24 +63,24 @@ export function BrowseCard({
       <button
         type="button"
         onClick={onOpen}
-        className="group flex w-full items-center gap-3 rounded-xl border border-ink-700/90 bg-ink-900/60 p-2.5 text-left transition-colors duration-150 ease-smooth hover:border-acid-400/50 hover:bg-ink-900"
+        className="group flex w-full items-center gap-3.5 rounded-2xl border border-ink-800/90 bg-ink-900/75 p-2.5 text-left transition-colors duration-150 ease-smooth hover:border-acid-400/50 hover:bg-ink-900"
       >
-        <div className="relative h-[68px] w-28 shrink-0 overflow-hidden rounded-lg bg-ink-850">
+        <div className="relative h-[68px] w-28 shrink-0 overflow-hidden rounded-xl bg-ink-850">
           {thumbnail}
           {fresh ? (
-            <span className="absolute left-1 top-1 rounded border border-acid-400/40 bg-acid-400/20 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-acid-300">
+            <span className="absolute left-1.5 top-1.5 rounded-full border border-acid-400/40 bg-ink-950/80 px-1.5 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-acid-300 backdrop-blur">
               new
             </span>
           ) : null}
           {mod.nsfw === "nsfw" ? (
-            <span className="absolute right-1 top-1 rounded border border-hot-500/40 bg-hot-500/20 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-hot-300">
+            <span className="absolute right-1.5 top-1.5 rounded-full border border-hot-500/40 bg-hot-500/20 px-1.5 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-hot-300 backdrop-blur">
               NSFW
             </span>
           ) : null}
         </div>
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
+          <div className="flex items-center gap-2">
             <h3
               className="truncate font-display text-[13px] font-semibold tracking-wide text-zinc-100"
               title={mod.name}
@@ -88,19 +88,14 @@ export function BrowseCard({
               {mod.name}
             </h3>
             {installed ? (
-              <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-acid-400/40 bg-acid-400/10 px-1.5 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-acid-300">
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-acid-400/40 bg-acid-400/10 px-2 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-acid-300">
                 <Check className="h-2.5 w-2.5" aria-hidden />
                 Installed
               </span>
             ) : null}
             {mod.version ? (
-              <span className="shrink-0 font-mono text-[9px] text-zinc-500">
+              <span className="shrink-0 font-mono text-[9.5px] text-zinc-500">
                 {mod.version}
-              </span>
-            ) : null}
-            {!mod.hasFiles ? (
-              <span className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500">
-                no files
               </span>
             ) : null}
           </div>
@@ -108,7 +103,7 @@ export function BrowseCard({
             by {mod.author ?? "unknown"}
           </p>
 
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[9px] text-zinc-600">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[9.5px] text-zinc-500">
             <span className="flex items-center gap-1">
               <Heart className="h-2.5 w-2.5 text-hot-400" aria-hidden />
               {formatCount(mod.likes)}
@@ -119,7 +114,7 @@ export function BrowseCard({
             </span>
             <span>updated {formatDate(mod.dateUpdated)}</span>
             {label ? (
-              <span className="rounded border border-ink-600 bg-ink-800/80 px-1.5 py-0.5 font-display uppercase tracking-[0.14em] text-zinc-300">
+              <span className="rounded-full border border-ink-700 bg-ink-850/90 px-2 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-zinc-300">
                 {label}
               </span>
             ) : null}
@@ -141,53 +136,48 @@ export function BrowseCard({
     <button
       type="button"
       onClick={onOpen}
-      className="group flex flex-col overflow-hidden rounded-xl border border-ink-700/90 bg-ink-900/70 text-left transition-[transform,border-color,box-shadow] duration-200 ease-smooth hover:-translate-y-0.5 hover:border-acid-400/50 hover:shadow-pop focus-visible:border-acid-400/50"
+      className="group flex flex-col overflow-hidden rounded-2xl border border-ink-800/90 bg-ink-900/80 text-left transition-[transform,border-color,box-shadow] duration-200 ease-smooth hover:-translate-y-0.5 hover:border-acid-400/50 hover:shadow-[0_16px_36px_-24px_rgba(0,0,0,0.95)] focus-visible:border-acid-400/50 motion-reduce:hover:translate-y-0"
     >
-      <div className="relative aspect-[16/9] overflow-hidden bg-ink-850">
+      <div className="relative aspect-[16/10] overflow-hidden bg-ink-850">
         {thumbnail}
 
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/5 to-transparent"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink-950/85 via-ink-950/10 to-transparent"
         />
 
         <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1">
           {installed ? (
-            <span className="inline-flex items-center gap-0.5 rounded-md border border-acid-400/50 bg-ink-950/85 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-acid-300 backdrop-blur">
+            <span className="inline-flex items-center gap-1 rounded-full border border-acid-400/45 bg-ink-950/80 px-2 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-acid-300 backdrop-blur">
               <Check className="h-2.5 w-2.5" aria-hidden />
               Installed
             </span>
           ) : null}
           {fresh ? (
-            <span className="rounded-md border border-acid-400/35 bg-acid-400/15 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-acid-300 backdrop-blur">
+            <span className="rounded-full border border-acid-400/35 bg-ink-950/75 px-2 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-acid-300 backdrop-blur">
               new
             </span>
           ) : null}
-          {!mod.hasFiles ? (
-            <span className="rounded-md border border-ink-600/70 bg-ink-950/80 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-zinc-400 backdrop-blur">
-              no files
-            </span>
-          ) : null}
           {mod.nsfw === "nsfw" ? (
-            <span className="rounded-md border border-hot-500/40 bg-hot-500/20 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-hot-300 backdrop-blur">
+            <span className="rounded-full border border-hot-500/40 bg-hot-500/20 px-2 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-hot-300 backdrop-blur">
               NSFW
             </span>
           ) : null}
         </div>
 
         {mod.version ? (
-          <span className="absolute right-2 top-2 rounded-md border border-ink-600/70 bg-ink-950/80 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300 backdrop-blur">
+          <span className="absolute right-2 top-2 rounded-full border border-white/15 bg-ink-950/75 px-2 py-0.5 font-mono text-[9px] text-zinc-200 backdrop-blur">
             {mod.version}
           </span>
         ) : null}
 
         <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 p-2.5">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="flex items-center gap-1 rounded-md border border-ink-600/70 bg-ink-950/80 px-1.5 py-0.5 font-mono text-[9px] text-zinc-300 backdrop-blur">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="flex items-center gap-1 rounded-full border border-white/10 bg-ink-950/75 px-2 py-0.5 font-mono text-[9.5px] text-zinc-200 backdrop-blur">
               <Heart className="h-2.5 w-2.5 text-hot-400" aria-hidden />
               {formatCount(mod.likes)}
             </span>
-            <span className="flex items-center gap-1 rounded-md border border-ink-600/70 bg-ink-950/80 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400 backdrop-blur">
+            <span className="flex items-center gap-1 rounded-full border border-white/10 bg-ink-950/75 px-2 py-0.5 font-mono text-[9.5px] text-zinc-400 backdrop-blur">
               <Eye className="h-2.5 w-2.5" aria-hidden />
               {formatCount(mod.views)}
             </span>
@@ -195,7 +185,7 @@ export function BrowseCard({
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col gap-1.5 p-3">
+      <div className="flex flex-1 flex-col gap-1.5 px-3.5 py-3">
         <h3
           className="line-clamp-2 font-display text-[13.5px] font-semibold leading-snug tracking-wide text-zinc-100"
           title={mod.name}
@@ -208,7 +198,7 @@ export function BrowseCard({
 
         <div className="mt-auto flex flex-wrap items-center gap-x-2 gap-y-1 pt-2">
           {label ? (
-            <span className="whitespace-nowrap rounded-md border border-ink-600 bg-ink-800/80 px-1.5 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-zinc-300">
+            <span className="whitespace-nowrap rounded-full border border-ink-700 bg-ink-850/90 px-2 py-0.5 font-display text-[8.5px] uppercase tracking-[0.14em] text-zinc-300">
               {label}
             </span>
           ) : null}
@@ -237,14 +227,14 @@ export function BrowseCardSkeleton({ className }: BrowseCardSkeletonProps) {
   return (
     <div
       className={cn(
-        "flex animate-pulse flex-col overflow-hidden rounded-xl border border-ink-800 bg-ink-900/50",
+        "flex animate-pulse flex-col overflow-hidden rounded-2xl border border-ink-800 bg-ink-900/60",
         className,
       )}
     >
-      <div className="aspect-[16/9] bg-ink-850" />
-      <div className="space-y-2 p-3">
-        <div className="h-3 w-4/5 rounded bg-ink-800" />
-        <div className="h-2.5 w-2/5 rounded bg-ink-800" />
+      <div className="aspect-[16/10] bg-ink-850" />
+      <div className="space-y-2 px-3.5 py-3">
+        <div className="h-3 w-4/5 rounded-full bg-ink-800" />
+        <div className="h-2.5 w-2/5 rounded-full bg-ink-800" />
       </div>
     </div>
   );

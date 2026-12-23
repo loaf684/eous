@@ -33,7 +33,6 @@ pub struct InstalledMod {
     pub hotkey_count: u32,
     pub has_conflict: bool,
     pub favorite: bool,
-    pub tags: Vec<String>,
     pub metadata: Option<ModMetadata>,
 }
 

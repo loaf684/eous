@@ -103,7 +103,7 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
 
   return (
     <Panel
-      eyebrow="GameBanana link"
+      eyebrow="GameBanana updates"
       title={
         isChecking
           ? "Checking for updates…"
@@ -113,8 +113,8 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
       }
       description={
         result
-          ? `${result.checked} linked mod${result.checked === 1 ? "" : "s"} compared against GameBanana's latest files.`
-          : "Comparing installed file IDs with GameBanana."
+          ? `${result.checked} GameBanana mod${result.checked === 1 ? "" : "s"} checked against published releases.`
+          : "Comparing installed files with GameBanana."
       }
       action={
         <div className="flex items-center gap-1.5">
@@ -156,8 +156,8 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
         <p className="flex items-center gap-2 text-xs text-zinc-500">
           <CheckCircle2 className="h-3.5 w-3.5 text-acid-400" aria-hidden />
           {result.checked === 0
-            ? "No mods are linked to GameBanana yet. Install one from Browse to enable update checks."
-            : "Every linked mod already has the latest published file."}
+            ? "No mods installed from GameBanana yet. Install one from Browse to check for updates."
+            : "Every GameBanana mod is up to date."}
         </p>
       ) : null}
 
@@ -176,7 +176,7 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
             return (
               <li
                 key={item.folderName}
-                className="rounded-lg border border-ink-700/80 bg-ink-850/60 px-3 py-2.5"
+                className="rounded-xl border border-ink-800/90 bg-ink-850/60 px-3.5 py-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -271,11 +271,11 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
                         </button>
                       </div>
                       {item.latestChangelog ? (
-                        <pre className="whitespace-pre-wrap rounded-md border border-ink-800 bg-ink-950/70 p-2 font-sans text-[11px] leading-relaxed text-zinc-300">
+                        <pre className="whitespace-pre-wrap rounded-xl border border-ink-800 bg-ink-950/70 p-2.5 font-sans text-[11px] leading-relaxed text-zinc-300">
                           {item.latestChangelog}
                         </pre>
                       ) : item.latestFileDescription ? (
-                        <p className="rounded-md border border-ink-800 bg-ink-950/70 p-2 text-[11px] leading-relaxed text-zinc-300">
+                        <p className="rounded-xl border border-ink-800 bg-ink-950/70 p-2.5 text-[11px] leading-relaxed text-zinc-300">
                           {item.latestFileDescription}
                         </p>
                       ) : (
@@ -312,7 +312,7 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
                                   }))
                                 }
                                 className={cn(
-                                  "flex w-full items-start justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors",
+                                  "flex w-full items-start justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors",
                                   selected
                                     ? "border-acid-400/50 bg-acid-400/10 text-zinc-100"
                                     : "border-ink-800 bg-ink-950/50 text-zinc-400 hover:border-ink-700 hover:text-zinc-200",
@@ -323,12 +323,12 @@ export function UpdatesPanel({ enabled }: UpdatesPanelProps) {
                                     <FileArchive className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden />
                                     <span className="truncate">{file.name}</span>
                                     {file.version ? (
-                                      <span className="rounded bg-ink-800 px-1 py-0.5 text-[9px] text-acid-300">
+                                      <span className="rounded-full bg-ink-800 px-2 py-0.5 text-[9px] text-acid-300">
                                         {file.version}
                                       </span>
                                     ) : null}
                                     {isInstalled ? (
-                                      <span className="rounded bg-ink-800 px-1 py-0.5 text-[9px] text-zinc-400">
+                                      <span className="rounded-full bg-ink-800 px-2 py-0.5 text-[9px] text-zinc-400">
                                         installed
                                       </span>
                                     ) : null}

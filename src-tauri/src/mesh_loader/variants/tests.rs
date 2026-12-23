@@ -276,15 +276,72 @@ mod tests {
         parser::split_lines(text)
     }
 
-    fn range(count: u32, start: u32) -> DrawRange {
-        DrawRange {
-            count,
-            start,
-            base_vertex: 0,
-            texture: None,
-            normal: None,
-            recolor: None,
-        }
+    #[test]
+    fn harvests_instanced_and_ttl_transparent_draws_with_their_opacity() {
+        // Dracaene's see-through dress draws through `drawindexedinstanced`
+        // when opaque and through the TTLib transparency API (`$\TTL\alpha`,
+        // `$\TTL\_1.._3`, `CommandList\TTL\Draw`, whose INI lives in `Core/`
+        // and is not part of the mod) when enabled. Both must reach the
+        // harvest with their range, and the alpha must reach the signature so
+        // the transparency toggle is offered.
+        let ini = lines(
+            "[Constants]\r\n\
+             global $transparency = 0\r\n\
+             [TextureOverrideBody]\r\n\
+             hash = aaaa0001\r\n\
+             handling = skip\r\n\
+             ib = ResourceBodyIB\r\n\
+             Resource\\ZZMI\\Diffuse = ref ResourceBodyDiffuse\r\n\
+             run = CommandListDrawDress\r\n\
+             [CommandListDrawDress]\r\n\
+             local $count = 0\r\n\
+             local $first = 0\r\n\
+             if $transparency == 0\r\n\
+             \t$count = 6\r\n\
+             \t$first = 12\r\n\
+             \tdrawindexedinstanced = $count, 1, $first, 0, 0\r\n\
+             else\r\n\
+             \t$count = 6\r\n\
+             \t$first = 12\r\n\
+             \t$\\TTL\\alpha = 0.8\r\n\
+             \t$\\TTL\\_1 = $count\r\n\
+             \t$\\TTL\\_2 = $first\r\n\
+             \t$\\TTL\\_3 = 0\r\n\
+             \trun = CommandList\\TTL\\Draw\r\n\
+             endif\r\n",
+        );
+
+        let opaque = harvest(&ini, &state(&[("transparency", "0")]));
+        let ranges = opaque.draws_for("ResourceBodyIB").expect("ranges");
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        assert_eq!((ranges[0].count, ranges[0].start, ranges[0].base_vertex), (6, 12, 0));
+        assert_eq!(ranges[0].opacity, None);
+
+        let translucent = harvest(&ini, &state(&[("transparency", "1")]));
+        let ranges = translucent.draws_for("ResourceBodyIB").expect("ranges");
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        assert_eq!((ranges[0].count, ranges[0].start, ranges[0].base_vertex), (6, 12, 0));
+        assert_eq!(ranges[0].opacity, Some(0.8));
+        assert_ne!(
+            harvest_signature(&opaque),
+            harvest_signature(&translucent),
+            "opacity changes what the preview shows, so the toggle earns a control"
+        );
+    }
+
+    #[test]
+    fn instanced_draw_rejects_zero_instances_and_parses_the_real_argument_order() {
+        // The second argument is InstanceCount, the third is StartIndex.
+        let ini = lines(
+            "[TextureOverrideBody]\r\n\
+             ib = ResourceBodyIB\r\n\
+             drawindexedinstanced = 6, 1, 30, 2, 0\r\n\
+             drawindexedinstanced = 6, 0, 99, 0, 0\r\n",
+        );
+        let harvested = harvest(&ini, &ToggleState::default());
+        let ranges = harvested.draws_for("ResourceBodyIB").expect("ranges");
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        assert_eq!((ranges[0].count, ranges[0].start, ranges[0].base_vertex), (6, 30, 2));
     }
 
     #[test]
@@ -1068,10 +1125,15 @@ mod tests {
         );
 
         let harvest = harvest(&ini, &state);
+        let ranges = harvest.draws_for("ResourceTopIB").expect("ranges");
         assert_eq!(
-            harvest.draws_for("ResourceTopIB"),
-            Some(&[range(7173, 0)][..])
+            ranges
+                .iter()
+                .map(|range| (range.count, range.start))
+                .collect::<Vec<_>>(),
+            vec![(7173, 0)]
         );
+        assert_eq!(ranges[0].source_hash.as_deref(), Some("abc"));
     }
 
     #[test]
@@ -1143,7 +1205,66 @@ mod tests {
         );
         assert_eq!(state.value("acc"), Some("1"));
 
+        // A folder name that is a prefix of another mod's folder must not
+        // adopt the longer folder's saved values (`EllenMod` vs `EllenMod_merge`).
+        std::fs::write(
+            dir.join("d3dx_user.ini"),
+            "; AUTOMATICALLY GENERATED FILE\r\n[Constants]\r\n\
+             $\\mods\\ellenmod_merge\\merged.ini\\swapvar = 1\r\n",
+        )
+        .expect("write user config");
+        let state = read_toggle_state(&[dir.clone()], "EllenMod", &[]);
+        assert!(!state.from_user_config);
+        assert_eq!(state.value("swapvar"), None);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn marks_a_non_persist_constant_with_persist_in_place() {
+        let content = "; header\r\n[Constants]\r\n\
+             \tglobal $hide_top = 0\r\n\
+             \x20\x20global   $VEIL = 1 ; comment\r\n\
+             \x20\x20global persist $hat = 0\r\n\
+             \r\n\
+             [TextureOverrideBody]\r\n\
+             if $veil == 1\r\n\
+             \x20\x20$veil = 0\r\n\
+             endif\r\n";
+        let patched = ensure_persist_constant(content, "hide_top").expect("patched");
+        assert!(
+            patched.contains("\tglobal persist $hide_top = 0"),
+            "{patched}"
+        );
+        assert!(
+            patched.contains("  global   $VEIL = 1 ; comment"),
+            "other declarations and comments survive: {patched}"
+        );
+
+        let patched = ensure_persist_constant(&patched, "$VEIL").expect("patched veil");
+        assert!(
+            patched.contains("  global   persist $VEIL = 1 ; comment"),
+            "{patched}"
+        );
+
+        // Already persistent (whatever the name's case): no rewrite.
+        assert!(ensure_persist_constant(&patched, "hide_top").is_none());
+        assert!(ensure_persist_constant(&patched, "Veil").is_none());
+        assert!(ensure_persist_constant(&patched, "hat").is_none());
+
+        // A variable not declared in [Constants] is never touched.
+        assert!(ensure_persist_constant(content, "missing").is_none());
+        assert!(
+            ensure_persist_constant(
+                "[Constants]\n[TextureOverrideBody]\n  $flag = 1\n",
+                "flag"
+            )
+            .is_none()
+        );
+
+        // CRLF and the trailing newline survive the edit.
+        assert!(patched.contains("\r\n"));
+        assert!(patched.ends_with("\r\n"));
     }
 
     #[test]
@@ -1170,14 +1291,16 @@ mod tests {
 
         // The draw between `ib = null` and the next binding belongs to no IB,
         // so it must not clone BodyAIB's ranges.
-        assert_eq!(
-            harvest.draws_for("ResourceBodyAIB"),
-            Some(&[range(3, 0)][..])
-        );
-        assert_eq!(
-            harvest.draws_for("ResourceBodyBIB"),
-            Some(&[range(3, 0)][..])
-        );
+        for index in ["ResourceBodyAIB", "ResourceBodyBIB"] {
+            let ranges = harvest.draws_for(index).expect("ranges");
+            assert_eq!(
+                ranges
+                    .iter()
+                    .map(|range| (range.count, range.start))
+                    .collect::<Vec<_>>(),
+                vec![(3, 0)]
+            );
+        }
     }
 
     #[test]
@@ -1373,13 +1496,19 @@ mod tests {
              [CommandListDraw]\r\n\
              elif ($q550 == 0 || $q550 == 1)\r\n\
              \tdrawindexed = 100, 0, 0\r\n\
-             endif\r\n",
+             endif\r\n\
+             [CommandListAnim]\r\n\
+             if $fade < 1\r\n\
+             \t$fade = 1 - $fade\r\n\
+             endif\r\n\
+             $fade = $fade + $dt * 2.15\r\n",
         );
 
         let self_toggled = self_toggled_variables(&ini);
         assert!(self_toggled.contains("q546"));
         assert!(!self_toggled.contains("q550"), "{self_toggled:?}");
         assert!(!self_toggled.contains("q577"), "{self_toggled:?}");
+        assert!(!self_toggled.contains("fade"), "{self_toggled:?}");
 
         // Cyclic 0..=2 counter fills its middle value 1 even when only compared on a mirror.
         assert_eq!(
@@ -1419,6 +1548,127 @@ mod tests {
             harvest_signature_for_resources(&off, Some(&known)),
             harvest_signature_for_resources(&on, Some(&known)),
         );
+    }
+
+    #[test]
+    fn cross_ini_present_and_persist_toggles_with_arithmetic_and_morph_weights() {
+        let q_ini = lines(
+            "namespace = M74F2\r\n\
+             [Constants]\r\n\
+             global persist $q546 = 0\r\n\
+             global $q550 = 0\r\n\
+             global $q579 = 0\r\n\
+             global $q729 = 1\r\n\
+             [Present]\r\n\
+             run = CommandListInit\r\n\
+             [CommandListInit]\r\n\
+             if !$q579\r\n\
+             \t$q550 = $q546\r\n\
+             \t$q729 = ($q550 < 2)\r\n\
+             endif\r\n\
+             $q579 = 1\r\n\
+             [CustomShaderMorph]\r\n\
+             cs = hlsl/morph.hlsl\r\n\
+             x162 = $q729\r\n\
+             y162 = 1 - $q546 / 2\r\n\
+             cs-t0 = ref ResourceBaseVB\r\n\
+             cs-t1 = ref ResourceMorphDeltas\r\n\
+             cs-u0 = ref ResourceOutVB\r\n\
+             dispatch = 16,1,1\r\n",
+        );
+        let n_ini = lines(
+            "namespace = M74F2\r\n\
+             [CommandListClick]\r\n\
+             $q546 = $q546 + $step\r\n\
+             if $q546 > 2\r\n\
+             \t$q546 = 0\r\n\
+             endif\r\n",
+        );
+        let link_ini = lines(
+            "[Constants]\r\n\
+             $\\M74F2\\t903 = 42\r\n",
+        );
+
+        let slices: Vec<&[IniLine]> = vec![&q_ini, &n_ini, &link_ini];
+        // Cross-namespace assignment in link_ini must not claim `t903` as declared there.
+        assert!(!declares_constant(&link_ini, "t903"));
+        assert!(persist_toggled_variables_many(&slices).contains("q546"));
+
+        let mut base = ToggleState::default();
+        collect_defaults(&q_ini, &mut base);
+        base.set("q546", "2");
+        apply_present_assignments_many(&slices, &mut base);
+        assert_eq!(base.value("q550"), Some("2"));
+        assert_eq!(base.value("q729"), Some("0"));
+
+        let source = prepare_many(&slices);
+        let harvested = harvest_with(&source, &base);
+        assert_eq!(harvested.morph_specs.len(), 1);
+        assert_eq!(harvested.morph_specs[0].rest_buffer, "resourcebasevb");
+        assert_eq!(harvested.morph_specs[0].delta_buffer, "resourcemorphdeltas");
+        assert_eq!(harvested.morph_specs[0].output_buffer, "resourceoutvb");
+        assert_eq!(harvested.morph_specs[0].weight_exprs[0].as_deref(), Some("$q729"));
+        assert_eq!(harvested.morph_specs[0].weight_exprs[1].as_deref(), Some("1 - $q546 / 2"));
+    }
+
+    #[test]
+    fn skips_front_culled_outline_passes_and_marks_depth_zero_passes_translucent() {
+        let ini = lines(
+            "[TextureOverrideBody]\r\n\
+             hash = aabbccdd\r\n\
+             if !(ps-t3->Width == 4 && ps-t3->Height == 4)\r\n\
+             \tib = ref ResourceIB\r\n\
+             \tResource\\ZZMI\\Diffuse = ref ResourceDiffuse\r\n\
+             \tResource\\ZZMI\\LightMap = ref ResourceLight\r\n\
+             \tResource\\ZZMI\\MaterialMap = ref ResourceMat\r\n\
+             \tdrawindexed = 60, 0, 0\r\n\
+             \trun = CustomShaderOutline\r\n\
+             \trun = CustomShaderSheer\r\n\
+             endif\r\n\
+             [CustomShaderOutline]\r\n\
+             cull = front\r\n\
+             drawindexed = 60, 0, 0\r\n\
+             [CustomShaderSheer]\r\n\
+             depth_write_mask = ZERO\r\n\
+             blend[0] = ADD SRC_ALPHA INV_SRC_ALPHA\r\n\
+             drawindexed = 30, 60, 0\r\n",
+        );
+
+        let harvested = harvest(&ini, &state(&[("draw_type", "1")]));
+        let ranges = harvested.draws_for("ResourceIB").expect("ib ranges");
+        // Outline pass (cull = front) is skipped; opaque body + translucent sheer remain.
+        assert_eq!(ranges.len(), 2, "{ranges:?}");
+        assert_eq!((ranges[0].count, ranges[0].opacity), (60, None));
+        assert_eq!(ranges[0].light_map.as_deref(), Some("resourcelight"));
+        assert_eq!(ranges[0].material_map.as_deref(), Some("resourcemat"));
+        assert_eq!(ranges[1].count, 30);
+        assert!(ranges[1].opacity.is_some_and(|alpha| alpha > 0.0 && alpha < 1.0));
+    }
+
+    #[test]
+    fn does_not_run_false_gated_helper_commandlists_at_top_level() {
+        let ini = lines(
+            "[Constants]\r\n\
+             global $dissolve = 0\r\n\
+             [TextureOverrideBody]\r\n\
+             hash = 11223344\r\n\
+             ib = ResourceIB\r\n\
+             if $dissolve == 1\r\n\
+             \trun = CommandListDissolve\r\n\
+             else\r\n\
+             \tdrawindexed = 30, 0, 0\r\n\
+             endif\r\n\
+             [CommandListDissolve]\r\n\
+             ib = ResourceIB\r\n\
+             drawindexed = 999, 30, 0\r\n",
+        );
+
+        let mut defaults = ToggleState::default();
+        collect_defaults(&ini, &mut defaults);
+        let harvested = harvest(&ini, &defaults);
+        let ranges = harvested.draws_for("ResourceIB").expect("ib ranges");
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        assert_eq!(ranges[0].count, 30);
     }
 }
 

@@ -335,6 +335,15 @@ writes CRLF) and every unrelated line, the first write keeps a
 `d3dx_user.ini.bak` beside it, and a save that changes nothing leaves the file
 untouched.
 
+3DMigoto only restores variables declared `global persist $var` from
+`d3dx_user.ini`; a plain `global $var = 0` is reset from `[Constants]` on every
+start, so a saved value for it would be ignored in game (Sunbringer Eldreda
+declares all of its toggles that way). When Save meets a toggle declared without
+`persist`, it first adds the `persist` keyword to that declaration in the mod
+INI (keeping a one-time `<ini>.bak` copy) and then writes the value, so the
+game loads the same variant the preview showed. Variables only used outside
+`[Constants]` are never patched and stay in `missing`.
+
 ### Migrating existing state
 
 Before `preview-toggles.json` existed, the only persisted state was

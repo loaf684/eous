@@ -649,7 +649,7 @@ pub async fn updates(cache_dir: &Path, mods_dir: &Path) -> AppResult<UpdateCheck
                     latest_version: latest_version.clone(),
                     latest_file_date: latest.map(|file| file.date),
                     files: detail.files.clone(),
-                    has_update: has_update(&meta, latest_file_id, latest_version.as_deref()),
+                    has_update: has_update(&meta, &detail),
                     ..base
                 });
             }
@@ -676,31 +676,88 @@ pub async fn updates(cache_dir: &Path, mods_dir: &Path) -> AppResult<UpdateCheck
     })
 }
 
-fn has_update(
-    installed: &metadata::ModMetadata,
-    latest_file_id: Option<u64>,
-    latest_version: Option<&str>,
-) -> bool {
+/// Decide whether a GameBanana mod has a genuine new update available.
+///
+/// Authors frequently ship several variant files on one mod page (e.g.
+/// "Standard", "Alt Body", "No Jacket") with different file IDs and upload
+/// times. Deliberately installing a non-latest variant must NOT flag an update
+/// unless the author actually uploads a newer file *after* installation (or
+/// removes/replaces the installed variant file).
+fn has_update(installed: &metadata::ModMetadata, detail: &ModDetail) -> bool {
+    let latest = detail
+        .files
+        .iter()
+        .max_by_key(|file| (file.date, file.id))
+        .or_else(|| detail.files.first());
+    let latest_file_id = latest.map(|file| file.id);
+    let max_file_id = detail.files.iter().map(|file| file.id).max();
+    let latest_date = detail
+        .files
+        .iter()
+        .map(|file| file.date)
+        .filter(|&date| date > 0)
+        .max();
+
     let installed_version = installed
         .version
         .as_deref()
         .map(str::trim)
         .filter(|version| !version.is_empty());
-    let latest_version = latest_version
+    let latest_version = detail
+        .version
+        .as_deref()
+        .or_else(|| latest.and_then(|file| file.version.as_deref()))
         .map(str::trim)
         .filter(|version| !version.is_empty());
 
     if let (Some(installed_id), Some(latest_id)) = (installed.game_banana_file_id, latest_file_id) {
-        if installed_id == latest_id {
+        if installed_id == latest_id || max_file_id == Some(installed_id) {
             return false;
         }
 
         // The same version published as a different file is the release the
-        // user already has (an author re-upload, a second file of one release):
-        // asking them to install `3.0` over `3.0` is noise.
+        // user already has (an author re-upload, a second variant of one
+        // release): asking them to install `3.0` over `3.0` is noise.
         if let (Some(installed), Some(latest)) = (installed_version, latest_version) {
             if installed.eq_ignore_ascii_case(latest) {
                 return false;
+            }
+        }
+
+        // Snapshot recorded at install time: if no file with an ID higher than
+        // what was already published when the user chose their variant exists,
+        // nothing new has been uploaded since install.
+        if let (Some(known_latest_id), Some(page_max_id)) =
+            (installed.game_banana_latest_file_id, max_file_id)
+        {
+            return page_max_id > known_latest_id;
+        }
+
+        // Fallback for mods installed before `game_banana_latest_file_id`
+        // existed: when the chosen variant file is still listed on the page and
+        // every file on the page was already uploaded at or before install time
+        // (with a 5-minute clock-skew grace window), the user intentionally
+        // picked an older variant rather than running an outdated release.
+        let installed_still_listed = detail.files.iter().any(|file| file.id == installed_id);
+        if installed_still_listed {
+            if let (Some(newest_ts), Some(installed_ts)) = (
+                latest_date,
+                installed
+                    .installed_at
+                    .as_deref()
+                    .and_then(crate::util::parse_iso_utc),
+            ) {
+                if newest_ts <= (installed_ts as i64).saturating_add(300) {
+                    return false;
+                }
+                return true;
+            }
+            if let (Some(newest_ts), Some(installed_file_ts)) =
+                (latest_date, installed.game_banana_file_date)
+            {
+                if newest_ts <= installed_file_ts {
+                    return false;
+                }
             }
         }
 
@@ -842,6 +899,44 @@ mod tests {
         assert!(!matches_filters(&adult_ellen, None, Some("nicole"), false, NsfwMode::Nsfw));
     }
 
+    fn detail_with_files(version: Option<&str>, files: Vec<(u64, i64, Option<&str>)>) -> ModDetail {
+        ModDetail {
+            id: 1,
+            name: "Mod".into(),
+            author: None,
+            category: None,
+            sub_category: None,
+            super_category: None,
+            version: version.map(str::to_string),
+            description: String::new(),
+            description_segments: Vec::new(),
+            likes: 0,
+            views: 0,
+            downloads: 0,
+            date_added: 0,
+            date_updated: 0,
+            profile_url: String::new(),
+            thumbnail_url: None,
+            gallery: Vec::new(),
+            files: files
+                .into_iter()
+                .map(|(id, date, ver)| crate::api::model::ModFile {
+                    id,
+                    name: format!("file-{id}.zip"),
+                    size: 1024,
+                    date,
+                    download_url: String::new(),
+                    description: None,
+                    version: ver.map(str::to_string),
+                })
+                .collect(),
+            updates: Vec::new(),
+            obsolete: false,
+            cached: false,
+            nsfw: NsfwLevel::Safe,
+        }
+    }
+
     #[test]
     fn update_detection_compares_file_ids_then_versions() {
         let mut meta = metadata::ModMetadata {
@@ -850,13 +945,19 @@ mod tests {
             ..metadata::ModMetadata::default()
         };
 
-        assert!(has_update(&meta, Some(11), None));
-        assert!(!has_update(&meta, Some(10), None));
+        assert!(has_update(&meta, &detail_with_files(None, vec![(11, 2000, None)])));
+        assert!(!has_update(&meta, &detail_with_files(None, vec![(10, 1000, None)])));
 
         meta.game_banana_file_id = None;
         meta.version = Some("1.0".into());
-        assert!(has_update(&meta, Some(11), Some("1.1")));
-        assert!(!has_update(&meta, Some(11), Some("1.0")));
+        assert!(has_update(
+            &meta,
+            &detail_with_files(Some("1.1"), vec![(11, 2000, Some("1.1"))])
+        ));
+        assert!(!has_update(
+            &meta,
+            &detail_with_files(Some("1.0"), vec![(11, 2000, Some("1.0"))])
+        ));
     }
 
     #[test]
@@ -883,42 +984,99 @@ mod tests {
         // The exact file the user installed: nothing to do.
         assert!(!has_update(
             &meta(Some(1_920_214), Some("3.0")),
-            Some(1_920_214),
-            Some("3.0")
+            &detail_with_files(Some("3.0"), vec![(1_920_214, 1_700_000_000, Some("3.0"))])
         ));
         // The same version as another file is the same release: a mod someone
         // just installed must not be reported as an update.
         assert!(!has_update(
             &meta(Some(1_920_214), Some("3.0")),
-            Some(1_920_999),
-            Some("3.0")
+            &detail_with_files(Some("3.0"), vec![(1_920_999, 1_700_000_100, Some("3.0"))])
         ));
         // A moved version, or a newer file, is an update.
         assert!(has_update(
             &meta(Some(1_920_214), Some("3.0")),
-            Some(1_920_999),
-            Some("3.1")
+            &detail_with_files(Some("3.1"), vec![(1_920_999, 1_700_000_100, Some("3.1"))])
         ));
         assert!(has_update(
             &meta(Some(1_920_214), Some("3.0")),
-            Some(1_920_999),
-            None
+            &detail_with_files(None, vec![(1_920_999, 1_700_000_100, None)])
         ));
         // A file listed before the installed one is not newer.
         assert!(!has_update(
             &meta(Some(1_920_214), Some("3.0")),
-            Some(1_920_000),
-            Some("3.0")
+            &detail_with_files(Some("3.0"), vec![(1_920_000, 1_699_000_000, Some("3.0"))])
         ));
         // Metadata without a file id falls back to the version string.
-        assert!(has_update(&meta(None, Some("3.0")), None, Some("3.1")));
-        assert!(!has_update(&meta(None, Some("3.0")), None, Some("3.0")));
+        assert!(has_update(
+            &meta(None, Some("3.0")),
+            &detail_with_files(Some("3.1"), Vec::new())
+        ));
+        assert!(!has_update(
+            &meta(None, Some("3.0")),
+            &detail_with_files(Some("3.0"), Vec::new())
+        ));
         // Whitespace and case never turn one version into two.
         assert!(!has_update(
             &meta(Some(1), Some(" 3.0 ")),
-            Some(2),
-            Some("3.0")
+            &detail_with_files(Some("3.0"), vec![(2, 1_700_000_100, Some("3.0"))])
         ));
+    }
+
+    #[test]
+    fn choosing_a_non_latest_variant_file_does_not_flag_a_false_update() {
+        // Mod page has two variants: Variant A (#100, uploaded Jan 1) and
+        // Variant B (#105, uploaded Jan 2). User deliberately installs Variant A
+        // on Jan 3 (2026-01-03T12:00:00Z = 1767441600).
+        let jan1 = 1_767_268_800;
+        let jan2 = 1_767_355_200;
+        let jan5 = 1_767_614_400;
+
+        let page_at_install = detail_with_files(
+            Some("1.2"),
+            vec![(105, jan2, Some("1.2")), (100, jan1, Some("1.0"))],
+        );
+
+        // 1. New metadata recording `game_banana_latest_file_id`: no false update.
+        let new_meta = metadata::ModMetadata {
+            game_banana_mod_id: Some(1),
+            game_banana_file_id: Some(100),
+            game_banana_latest_file_id: Some(105),
+            game_banana_file_date: Some(jan1),
+            version: Some("1.0".into()),
+            installed_at: Some("2026-01-03T12:00:00Z".into()),
+            ..metadata::ModMetadata::default()
+        };
+        assert!(!has_update(&new_meta, &page_at_install));
+
+        // 2. Existing pre-fix metadata without `game_banana_latest_file_id`:
+        //    Variant A is still listed and Variant B predates `installed_at`,
+        //    so no false update either!
+        let legacy_meta = metadata::ModMetadata {
+            game_banana_mod_id: Some(1),
+            game_banana_file_id: Some(100),
+            version: Some("1.0".into()),
+            installed_at: Some("2026-01-03T12:00:00Z".into()),
+            ..metadata::ModMetadata::default()
+        };
+        assert!(!has_update(&legacy_meta, &page_at_install));
+
+        // 3. Author later publishes a genuine update (#110 on Jan 5): BOTH
+        //    new and legacy metadata now detect the update!
+        let page_after_update = detail_with_files(
+            Some("2.0"),
+            vec![
+                (110, jan5, Some("2.0")),
+                (105, jan2, Some("1.2")),
+                (100, jan1, Some("1.0")),
+            ],
+        );
+        assert!(has_update(&new_meta, &page_after_update));
+        assert!(has_update(&legacy_meta, &page_after_update));
+
+        // 4. Author removes/replaces the installed variant file with a newer
+        //    replacement: legacy metadata detects the replacement as an update.
+        let page_replaced = detail_with_files(Some("1.2"), vec![(105, jan2, Some("1.2"))]);
+        assert!(has_update(&legacy_meta, &page_replaced));
     }
 }
 

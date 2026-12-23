@@ -99,7 +99,6 @@ export function ModCard({
                 <Check className="h-3 w-3 stroke-[3]" aria-hidden />
               </button>
             ) : null}
-            {!mod.linked ? <Badge tone="cyan">Unlinked</Badge> : null}
             {mod.hasConflict ? <Badge tone="hot">Conflict</Badge> : null}
           </div>
 
@@ -175,30 +174,12 @@ export function ModCard({
           {mod.characterInferred ? (
             <span
               title="Character read from the mod's contents, not its name or hashes"
-              className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
+              className="shrink-0 rounded-full border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
             >
               content
             </span>
           ) : null}
         </p>
-
-        {mod.tags.length > 0 ? (
-          <div className="mt-1.5 flex flex-wrap gap-1">
-            {mod.tags.slice(0, 3).map((tag) => (
-              <span
-                key={tag}
-                className="rounded-full border border-ink-700 bg-ink-850/90 px-1.5 py-0.5 text-[9px] text-zinc-400"
-              >
-                {tag}
-              </span>
-            ))}
-            {mod.tags.length > 3 ? (
-              <span className="rounded-full border border-ink-800 px-1.5 py-0.5 font-mono text-[9px] text-zinc-600">
-                +{mod.tags.length - 3}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
 
         <div className="mt-auto flex items-center justify-between gap-2 pt-3">
           <div
@@ -278,7 +259,7 @@ export function ModRow({
       onClick={onSelect}
       onKeyDown={cardKeyboardHandler(onSelect)}
       className={cn(
-        "group flex cursor-pointer items-center gap-3 rounded-xl border bg-ink-900/60 px-2.5 py-2 transition-colors duration-150 ease-smooth hover:border-ink-500/80 hover:bg-ink-900",
+        "group flex cursor-pointer items-center gap-3 rounded-2xl border bg-ink-900/70 px-3 py-2.5 transition-colors duration-150 ease-smooth hover:border-ink-500/80 hover:bg-ink-900",
         mod.enabled ? "border-ink-800" : "border-ink-800/60",
         (selected || checked) && "border-acid-400/70 shadow-neon",
         mod.hasConflict && !checked && "border-hot-500/40",
@@ -311,7 +292,7 @@ export function ModRow({
         </button>
       ) : null}
 
-      <div className="relative h-11 w-[4.5rem] shrink-0 overflow-hidden rounded-lg bg-ink-850">
+      <div className="relative h-11 w-[4.5rem] shrink-0 overflow-hidden rounded-xl bg-ink-850">
         <Thumbnail mod={mod} dimmed={!mod.enabled} compact />
       </div>
 
@@ -345,16 +326,7 @@ export function ModRow({
           <h3 className="truncate text-[12.5px] font-medium text-zinc-100">
             {mod.displayName}
           </h3>
-          {!mod.linked ? <Badge tone="cyan">Unlinked</Badge> : null}
           {mod.hasConflict ? <Badge tone="hot">Conflict</Badge> : null}
-          {mod.tags.slice(0, 2).map((tag) => (
-            <span
-              key={tag}
-              className="hidden shrink-0 rounded-full border border-ink-700 bg-ink-850 px-1.5 py-0.5 text-[9px] text-zinc-400 sm:inline"
-            >
-              {tag}
-            </span>
-          ))}
         </div>
         <p className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-[11px] text-zinc-500">
           <CharacterAvatar
@@ -366,7 +338,7 @@ export function ModRow({
           {mod.characterInferred ? (
             <span
               title="Character read from the mod's contents, not its name or hashes"
-              className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
+              className="shrink-0 rounded-full border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
             >
               content
             </span>

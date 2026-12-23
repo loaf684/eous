@@ -158,10 +158,6 @@ export const useDownloadStore = create<DownloadStore>((set, get) => {
           : where || undefined,
       );
 
-      if (outcome.warnings.length > 0) {
-        toast.info("Installed with warnings", outcome.warnings[0]);
-      }
-
       patchQueueItem(target.modId, {
         status: "completed",
         cancelling: false,

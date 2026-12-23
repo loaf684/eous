@@ -33,12 +33,46 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(error);
     }
 
-    if let Err(error) = fs::rename(&temp, path) {
+    #[cfg(windows)]
+    {
+        // On Windows (NTFS), `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` transiently
+        // fails with ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32) when
+        // another thread or process has the target open for reading or is
+        // renaming over it concurrently. Retry briefly before giving up, while
+        // failing immediately on a genuine read-only target attribute.
+        let readonly_target = fs::metadata(path)
+            .map(|meta| meta.permissions().readonly())
+            .unwrap_or(false);
+        let mut last_error = None;
+        for attempt in 0..24u32 {
+            match fs::rename(&temp, path) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    let transient = !readonly_target
+                        && matches!(error.raw_os_error(), Some(5) | Some(32));
+                    if !transient || attempt == 23 {
+                        last_error = Some(error);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        u64::from((attempt + 1).min(8)),
+                    ));
+                }
+            }
+        }
         let _ = fs::remove_file(&temp);
-        return Err(error);
+        return Err(last_error.unwrap_or_else(|| std::io::Error::other("rename failed")));
     }
 
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+
+        Ok(())
+    }
 }
 
 /// A sibling of `path` no other writer can be using: `.<name>.<pid>-<seq>.tmp`.
@@ -109,6 +143,46 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// Inverse of [`iso_from_unix`]: parse an RFC 3339 UTC timestamp such as
+/// `2026-11-03T10:20:30Z` (with optional fractional seconds) into Unix seconds.
+pub fn parse_iso_utc(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim().strip_suffix('Z').or_else(|| raw.trim().strip_suffix('z'))?;
+    let (date_part, time_part) = trimmed.split_once('T').or_else(|| trimmed.split_once('t'))?;
+    let mut date_iter = date_part.split('-');
+    let year: i64 = date_iter.next()?.parse().ok()?;
+    let month: u32 = date_iter.next()?.parse().ok()?;
+    let day: u32 = date_iter.next()?.parse().ok()?;
+    if date_iter.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let time_no_frac = time_part.split('.').next().unwrap_or(time_part);
+    let mut time_iter = time_no_frac.split(':');
+    let hour: u64 = time_iter.next()?.parse().ok()?;
+    let minute: u64 = time_iter.next()?.parse().ok()?;
+    let second: u64 = time_iter.next()?.parse().ok()?;
+    if time_iter.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = (year - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +193,17 @@ mod tests {
         assert_eq!(iso_from_unix(1_700_000_000), "2023-11-14T22:13:20Z");
         // Leap day.
         assert_eq!(iso_from_unix(1_709_164_800), "2024-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn parses_known_utc_instants() {
+        assert_eq!(parse_iso_utc("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_utc("2023-11-14T22:13:20Z"), Some(1_700_000_000));
+        assert_eq!(parse_iso_utc("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+        assert_eq!(
+            parse_iso_utc("2024-02-29T00:00:00.500Z"),
+            Some(1_709_164_800)
+        );
+        assert_eq!(parse_iso_utc("not-a-date"), None);
     }
 }

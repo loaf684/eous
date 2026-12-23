@@ -1,5 +1,126 @@
 use super::*;
 
+/// Decode one IEEE-754 binary16 half-float into `f32`.
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+    let out_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut m = mant;
+            let mut e = 127 - 14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (e << 23) | (m << 13)
+        }
+    } else if exp == 0x1F {
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + (127 - 15)) << 23) | (mant << 13)
+    };
+    f32::from_bits(out_bits)
+}
+
+/// Apply compute-shader vertex morph deltas (`rest + delta * weights -> output`,
+/// e.g. Lindverne Silver Tide's `s004.hlsl` bra/bikini/body-size morphs) when
+/// a `[CustomShader*]` reads this position buffer in `cs-t0` and an
+/// `R16G16B16A16_FLOAT` delta buffer in `cs-t1` with exact channel multiplicity.
+pub(super) fn apply_compute_morphs(
+    root: &Path,
+    buffers: &[IniResource],
+    position: &IniResource,
+    vertices: &mut [[f32; 3]],
+    harvest: &Harvest,
+    state: &ToggleState,
+) {
+    if vertices.is_empty() || harvest.morph_specs.is_empty() {
+        return;
+    }
+    let pos_lower = position.section.to_ascii_lowercase();
+    let vcount = vertices.len();
+
+    for spec in &harvest.morph_specs {
+        if spec.rest_buffer != pos_lower {
+            continue;
+        }
+        let Some(delta_res) = buffers
+            .iter()
+            .find(|buf| buf.section.eq_ignore_ascii_case(&spec.delta_buffer))
+        else {
+            continue;
+        };
+        let is_f16x4 = delta_res
+            .format
+            .as_deref()
+            .is_some_and(|fmt| fmt.to_ascii_uppercase().contains("R16G16B16A16_FLOAT"))
+            || delta_res.stride == Some(8);
+        if !is_f16x4 {
+            continue;
+        }
+        let Some(delta_path) = resolve_file(root, delta_res) else {
+            continue;
+        };
+        let Ok(delta_bytes) = read_limited(&delta_path) else {
+            continue;
+        };
+        if delta_bytes.len() % (vcount * 8) != 0 {
+            continue;
+        }
+        let channels = delta_bytes.len() / (vcount * 8);
+        if channels == 0 || channels > 8 {
+            continue;
+        }
+
+        let mut base = [0.0f32; 4];
+        for (slot, expr) in spec.weight_exprs.iter().enumerate() {
+            if let Some(expr) = expr.as_deref() {
+                if let Some(val) = variants::eval_numeric_expr(expr, state, None) {
+                    base[slot] = (val as f32).clamp(0.0, 1.0);
+                }
+            }
+        }
+        let mut weights = [0.0f32; 8];
+        for k in 0..channels.min(4) {
+            weights[k] = base[k];
+        }
+        if channels == 5 {
+            // 5th channel in 4-parameter body morphs (s004.hlsl) is `z * x`.
+            weights[4] = base[2] * base[0];
+        }
+        if weights[..channels].iter().all(|&w| w.abs() < 1e-6) {
+            continue;
+        }
+
+        let stride_bytes = channels * 8;
+        for (i, pos) in vertices.iter_mut().enumerate() {
+            let v_off = i * stride_bytes;
+            for (k, &weight) in weights[..channels].iter().enumerate() {
+                if weight.abs() < 1e-6 {
+                    continue;
+                }
+                let off = v_off + k * 8;
+                let dx = f16_to_f32(u16::from_le_bytes([delta_bytes[off], delta_bytes[off + 1]]));
+                let dy =
+                    f16_to_f32(u16::from_le_bytes([delta_bytes[off + 2], delta_bytes[off + 3]]));
+                let dz =
+                    f16_to_f32(u16::from_le_bytes([delta_bytes[off + 4], delta_bytes[off + 5]]));
+                if dx.is_finite() && dy.is_finite() && dz.is_finite() {
+                    pos[0] += dx * weight;
+                    pos[1] += dy * weight;
+                    pos[2] += dz * weight;
+                }
+            }
+        }
+        // Apply only the first matching morph pass per position buffer.
+        break;
+    }
+}
+
 pub(super) fn part_label(resource: &IniResource) -> String {
     let stem = resource.file_stem();
     let lower = stem.to_ascii_lowercase();
@@ -85,10 +206,20 @@ pub(super) struct RenderPiece {
     pub(super) texture: Option<String>,
     /// Normal-map resource bound for this specific sub-draw range, if any.
     pub(super) normal: Option<String>,
+    /// Light-map resource bound for this specific sub-draw range, if any.
+    pub(super) light_map: Option<String>,
+    /// Material-map resource bound for this specific sub-draw range, if any.
+    pub(super) material_map: Option<String>,
     /// The Modding Studio recolour the range's colour map goes through, already
     /// resolved from the mod's constants. Two ranges with the same colour map
     /// and the same transform are one material.
     pub(super) recolor: Option<RecolorSpec>,
+    /// Draw transparency from the TTLib API, `None` for opaque.
+    pub(super) opacity: Option<f32>,
+    /// True when `texture` is the material bound at this draw range itself, so
+    /// `None` means the draw deliberately used the game's original texture
+    /// rather than "the mod declares no diffuse for this component".
+    pub(super) texture_authoritative: bool,
 }
 
 pub(super) struct IndexPlan {
@@ -567,11 +698,18 @@ pub(super) fn select_index_plan(
                         continue;
                     };
                     // The same draw appears in the section that submits it and
-                    // in the command list walked on its own; only the first
-                    // knows the colour map in effect.
+                    // in the command list walked on its own; merge the facts
+                    // each walk knows (colour map, opacity, source hash).
                     if kept.texture.is_none() && range.texture.is_some() {
                         *kept = range.clone();
+                    } else if kept.opacity.is_none() && range.opacity.is_some() {
+                        kept.opacity = range.opacity;
                     }
+                    if kept.source_hash.is_none() && range.source_hash.is_some() {
+                        kept.source_hash = range.source_hash.clone();
+                        kept.source_section = range.source_section.clone();
+                    }
+                    kept.explicit_untextured |= range.explicit_untextured;
                 }
                 unique
             });

@@ -309,28 +309,6 @@ pub fn set_favorite(mods_dir: &Path, folder_name: &str, favorite: bool) -> AppRe
     Ok(())
 }
 
-/// Replace the mod's tag list with normalized tags in its sidecar.
-pub fn set_tags(mods_dir: &Path, folder_name: &str, tags: &[String]) -> AppResult<Vec<String>> {
-    let dir = mod_dir(mods_dir, folder_name)?;
-    let mut meta = read_or_init_metadata(&dir)?;
-    let normalized = metadata::normalize_tags(tags);
-    meta.tags = normalized.clone();
-    metadata::write(&dir, &meta)?;
-    Ok(normalized)
-}
-
-/// Append one tag to a mod's sidecar (case-insensitive deduplicated).
-pub fn add_tag(mods_dir: &Path, folder_name: &str, tag: &str) -> AppResult<Vec<String>> {
-    let dir = mod_dir(mods_dir, folder_name)?;
-    let mut meta = read_or_init_metadata(&dir)?;
-    let mut combined = meta.tags.clone();
-    combined.push(tag.to_string());
-    let normalized = metadata::normalize_tags(&combined);
-    meta.tags = normalized.clone();
-    metadata::write(&dir, &meta)?;
-    Ok(normalized)
-}
-
 pub fn bulk_delete(
     mods_dir: &Path,
     folders: &[String],
@@ -362,27 +340,6 @@ pub fn bulk_set_character(
     for folder in folders {
         match set_character(mods_dir, folder, character) {
             Ok(()) => changed.push(folder.clone()),
-            Err(error) => failed.push(ModStateFailure {
-                folder_name: folder.clone(),
-                message: error.to_string(),
-            }),
-        }
-    }
-
-    (changed, failed)
-}
-
-pub fn bulk_add_tag(
-    mods_dir: &Path,
-    folders: &[String],
-    tag: &str,
-) -> (Vec<String>, Vec<ModStateFailure>) {
-    let mut changed = Vec::new();
-    let mut failed = Vec::new();
-
-    for folder in folders {
-        match add_tag(mods_dir, folder, tag) {
-            Ok(_) => changed.push(folder.clone()),
             Err(error) => failed.push(ModStateFailure {
                 folder_name: folder.clone(),
                 message: error.to_string(),
@@ -793,32 +750,16 @@ mod tests {
     }
 
     #[test]
-    fn saves_favorites_tags_and_png_preview_snapshots() {
+    fn saves_favorites_and_png_preview_snapshots() {
         let root = temp_dir();
         let mod_dir = root.join("FavMod");
         fs::create_dir_all(&mod_dir).expect("mod folder");
         fs::write(mod_dir.join("preview.jpg"), b"oldjpg").expect("old preview");
 
         set_favorite(&root, "FavMod", true).expect("favorite on");
-        let tags = set_tags(
-            &root,
-            "FavMod",
-            &[
-                "  NSFW ".into(),
-                "nsfw".into(),
-                "".into(),
-                "Alt Outfit".into(),
-            ],
-        )
-        .expect("set tags");
-        assert_eq!(tags, vec!["NSFW".to_string(), "Alt Outfit".to_string()]);
-
-        let added = add_tag(&root, "FavMod", "WIP").expect("add tag");
-        assert_eq!(added, vec!["NSFW", "Alt Outfit", "WIP"]);
 
         let meta = metadata::read(&mod_dir).expect("meta");
         assert!(meta.favorite);
-        assert_eq!(meta.tags, vec!["NSFW", "Alt Outfit", "WIP"]);
 
         // Reject non-PNG bytes.
         assert!(set_preview_bytes(&root, "FavMod", b"not-a-png").is_err());

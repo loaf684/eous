@@ -53,17 +53,12 @@ export const useInstallerStore = create<InstallerStore>((set, get) => ({
       const installed = installedFolders.length;
       const failures = result.outcomes.filter((outcome) => outcome.error);
       const cancelled = result.outcomes.filter((outcome) => outcome.cancelled);
-      const warnings = result.outcomes.flatMap((outcome) => outcome.warnings);
 
       for (const failure of failures) {
         toast.error(
           `Could not install ${baseName(failure.archive)}`,
           failure.error ?? "Unknown installation error.",
         );
-      }
-
-      if (warnings.length > 0) {
-        toast.info("Installed with warnings", warnings[0]);
       }
 
       if (installed > 0) {

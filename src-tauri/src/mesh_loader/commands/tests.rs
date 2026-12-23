@@ -939,29 +939,34 @@ drawindexed = 3, 0, 0
             folders.retain(|folder| folder == &only);
         }
 
-        // `Eous_SWEEP_TOGGLE=variant=1` renders each folder under one toggle
-        // value, which is how a mod's variants are compared without the UI.
-        let override_value = std::env::var("Eous_SWEEP_TOGGLE").ok().and_then(|raw| {
-            let (name, value) = raw.split_once('=')?;
-            Some(PreviewToggleValue {
-                name: name.trim().to_string(),
-                value: value.trim().to_string(),
-            })
-        });
+        // `Eous_SWEEP_TOGGLE=variant=1` renders each folder under the given
+        // toggle values; separate several with `;` (`body=0;dresstransparency=1`).
+        let override_values: Option<Vec<PreviewToggleValue>> =
+            std::env::var("Eous_SWEEP_TOGGLE").ok().map(|raw| {
+                raw.split(';')
+                    .filter_map(|entry| {
+                        let (name, value) = entry.split_once('=')?;
+                        Some(PreviewToggleValue {
+                            name: name.trim().to_string(),
+                            value: value.trim().to_string(),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            });
 
         for folder in folders {
             let started = std::time::Instant::now();
-            let overrides = override_value.clone().map(|value| vec![value]);
+            let overrides = override_values.clone().filter(|values| !values.is_empty());
             match build_preview(&root, &folder, overrides, true) {
                 Ok(preview) => eprintln!(
-                    "OK   {folder} | parts={} | tex={} | warn={} | toggles={} | {}ms | mesh={}B | parts={:?} | toggles={:?}",
+                    "OK   {folder} | parts={} | tex={} | warn={:?} | toggles={} | {}ms | mesh={}B | parts={:?} | toggles={:?}",
                     preview.parts.len(),
                     preview
                         .parts
                         .iter()
                         .filter(|part| part.texture.is_some())
                         .count(),
-                    preview.warnings.len(),
+                    preview.warnings,
                     preview.toggles.len(),
                     started.elapsed().as_millis(),
                     // What the geometry costs on the wire: base64 of the
@@ -978,19 +983,21 @@ drawindexed = 3, 0, 0
                         .parts
                         .iter()
                         .map(|part| format!(
-                            "{} v{} t{} far={:.0}%",
+                            "{} v{} t{} far={:.0}% tex={:?}{}",
                             part.name,
                             part.vertex_count,
                             part.triangle_count,
-                            far_edge_percent(part)
+                            far_edge_percent(part),
+                            part.texture,
+                            part.opacity
+                                .map(|alpha| format!(" alpha={alpha:.2}"))
+                                .unwrap_or_default()
                         ))
-                        .take(8)
                         .collect::<Vec<_>>(),
                     preview
                         .toggles
                         .iter()
                         .map(|toggle| toggle.name.clone())
-                        .take(8)
                         .collect::<Vec<_>>(),
                 ),
                 Err(error) => eprintln!(
@@ -1417,30 +1424,29 @@ mod texture_tests {
     }
 
     #[test]
-    fn a_non_persist_toggle_is_reported_preview_only_not_saved_to_the_game() {
-        // Sunbringer shape: `global $veil = 0` without `persist` is
-        // re-initialized by the loader on every start, so writing it to
-        // `d3dx_user.ini` changed the preview only while the panel claimed
-        // the game loaded it. Such values now come back in `missing`
-        // (rendered "preview only") and never reach the game's file,
-        // while a `persist` sibling in the same save still writes.
+    fn a_non_persist_toggle_is_marked_persist_and_saved_for_the_game() {
+        // Sunbringer Eldreda shape: `global $veil = 0` without `persist` is
+        // re-initialized by the loader on every start, so a `d3dx_user.ini`
+        // entry for it was ignored by the game and saving changed the preview
+        // only. Saving now adds `persist` to the mod's own declaration (with a
+        // `.bak` copy) before writing the value, so the game restores it.
         let mods = std::env::temp_dir().join(format!("zzmm-nonpersist-{}", std::process::id()));
         let root = mods.join("SaveMod");
         let _ = std::fs::remove_dir_all(&mods);
         fs::create_dir_all(&root).expect("mod dir");
         fs::write(
             root.join("SaveMod.ini"),
-            "[Constants]\n\
-             global persist $hat = 0\n\
-             global $veil = 0\n\
-             \n\
-             [TextureOverrideBody]\n\
-             if $veil == 1\n\
-             \tvb0 = ResourceVeilOn\n\
-             endif\n",
+            "; header\r\n[Constants]\r\n\
+             global persist $hat = 0\r\n\
+             global $veil = 0 ; hide veil\r\n\
+             \r\n\
+             [TextureOverrideBody]\r\n\
+             if $veil == 1\r\n\
+             \tvb0 = ResourceVeilOn\r\n\
+             endif\r\n",
         )
         .expect("ini");
-        fs::write(mods.join("d3dx_user.ini"), "[Constants]\n").expect("user ini");
+        fs::write(mods.join("d3dx_user.ini"), "[Constants]\r\n").expect("user ini");
 
         let saved = write_preview_toggles(
             &mods,
@@ -1459,14 +1465,45 @@ mod texture_tests {
         )
         .expect("saved");
 
-        assert_eq!(saved.written.len(), 1, "{saved:?}");
-        assert_eq!(saved.missing, vec!["veil".to_string()], "{saved:?}");
+        assert!(saved.missing.is_empty(), "{saved:?}");
+        assert_eq!(saved.written.len(), 2, "{saved:?}");
+        let ini = fs::read_to_string(root.join("SaveMod.ini")).expect("read ini");
+        assert!(ini.contains("global persist $veil = 0 ; hide veil"), "{ini}");
+        assert!(!ini.contains("global $veil"), "{ini}");
+        assert!(root.join("SaveMod.ini.bak").is_file(), "INI edit keeps a backup");
         let content = fs::read_to_string(mods.join("d3dx_user.ini")).expect("read");
         assert!(
             content.contains("$\\mods\\savemod\\savemod.ini\\hat = 1"),
             "{content}"
         );
-        assert!(!content.contains("veil"), "{content}");
+        assert!(
+            content.contains("$\\mods\\savemod\\savemod.ini\\veil = 1"),
+            "{content}"
+        );
+
+        // Saving a second value from the same INI does not add `persist` twice.
+        write_preview_toggles(
+            &mods,
+            &mods.join("config"),
+            "SaveMod",
+            &[PreviewToggleValue {
+                name: "veil".to_string(),
+                value: "0".to_string(),
+            }],
+        )
+        .expect("saved again");
+        let ini = fs::read_to_string(root.join("SaveMod.ini")).expect("read ini");
+        assert_eq!(
+            ini.matches("persist").count(),
+            ini.matches("global persist").count(),
+            "{ini}"
+        );
+        assert!(ini.contains("global persist $veil = 0"), "{ini}");
+        let content = fs::read_to_string(mods.join("d3dx_user.ini")).expect("read");
+        assert!(
+            content.contains("$\\mods\\savemod\\savemod.ini\\veil = 0"),
+            "{content}"
+        );
 
         let _ = std::fs::remove_dir_all(&mods);
     }
@@ -1803,8 +1840,10 @@ mod texture_tests {
             &parsed,
             &source,
             &state,
+            &state,
             &overrides,
             &harvest,
+            None,
             None,
         );
 
@@ -3445,5 +3484,176 @@ mod resource_path_tests {
 
         let _ = std::fs::remove_dir_all(&mods);
     }
-}
 
+    #[test]
+    fn resolves_separate_this_diffuse_override_and_ignores_glowmap_data_slot() {
+        let mods = temp_mods("separate-this-diffuse");
+        let root = mods.join("SeparateDiffuseMod");
+        std::fs::create_dir_all(&root).expect("dir");
+
+        // Tiny valid 2x2 RGBA PNG encoded with the `png` crate.
+        let mut png_bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_bytes, 2, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            writer
+                .write_image_data(&[255, 80, 40, 255].repeat(4))
+                .expect("png data");
+        }
+        std::fs::write(root.join("HeroADiffuse.png"), &png_bytes).expect("png");
+        std::fs::write(root.join("HeroGlowMapp.png"), &png_bytes).expect("glow");
+
+        let mut vb = Vec::new();
+        for [x, y, z] in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for c in [x, y, z] {
+                vb.extend_from_slice(&c.to_le_bytes());
+            }
+            vb.extend_from_slice(&[0u8; 28]);
+        }
+        std::fs::write(root.join("HeroPosition.buf"), &vb).expect("vb");
+
+        let mut ib = Vec::new();
+        for idx in [0u32, 1, 2] {
+            ib.extend_from_slice(&idx.to_le_bytes());
+        }
+        std::fs::write(root.join("HeroA.ib"), &ib).expect("ib");
+
+        std::fs::write(
+            root.join("Hero.ini"),
+            "[ResourceHeroPosition]\n\
+             type = Buffer\n\
+             stride = 40\n\
+             filename = HeroPosition.buf\n\
+             [ResourceHeroAIB]\n\
+             type = Buffer\n\
+             format = DXGI_FORMAT_R32_UINT\n\
+             filename = HeroA.ib\n\
+             [ResourceHeroADiffuse]\n\
+             filename = HeroADiffuse.png\n\
+             [ResourceHero-GlowMapp]\n\
+             filename = HeroGlowMapp.png\n\
+             [TextureOverrideHeroPosition]\n\
+             hash = 11111111\n\
+             vb0 = ResourceHeroPosition\n\
+             [TextureOverrideHeroA]\n\
+             hash = 22222222\n\
+             ib = ResourceHeroAIB\n\
+             ps-t9 = ResourceHero-GlowMapp\n\
+             drawindexed = 3, 0, 0\n\
+             [TextureOverrideHeroADiffuse]\n\
+             hash = 33333333\n\
+             this = ResourceHeroADiffuse\n",
+        )
+        .expect("ini");
+
+        let preview = build_preview(&mods, "SeparateDiffuseMod", None, true).expect("preview");
+        assert_eq!(preview.parts.len(), 1, "{:?}", preview.parts);
+        let tex_key = preview.parts[0]
+            .texture
+            .as_deref()
+            .expect("PNG diffuse resolved despite ps-t9 GlowMapp");
+        assert!(
+            tex_key.to_ascii_lowercase().contains("heroadiffuse.png"),
+            "expected HeroADiffuse.png, got {tex_key}"
+        );
+
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+
+    #[test]
+    fn inherits_compute_output_stride_and_applies_morph_deltas() {
+        let mods = temp_mods("compute-morph-stride");
+        let root = mods.join("ComputeMorphMod");
+        std::fs::create_dir_all(&root).expect("dir");
+
+        // 3 vertices, true stride 40, declared R32_UINT stride = 4 (Lindverne pattern).
+        let mut vb = Vec::new();
+        for [x, y, z] in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for c in [x, y, z] {
+                vb.extend_from_slice(&c.to_le_bytes());
+            }
+            vb.extend_from_slice(&[0u8; 28]);
+        }
+        std::fs::write(root.join("b007.buf"), &vb).expect("vb");
+
+        // Morph delta buffer: 1 channel * 3 vertices * 4 f16 (R16G16B16A16_FLOAT).
+        // Shifts vertex 0 by (0, +2.0, 0) in f16 (0x4000 = 2.0).
+        let mut delta = Vec::new();
+        for (i, _) in (0..3).enumerate() {
+            let dy: u16 = if i == 0 { 0x4000 } else { 0x0000 };
+            for h in [0u16, dy, 0u16, 0u16] {
+                delta.extend_from_slice(&h.to_le_bytes());
+            }
+        }
+        std::fs::write(root.join("b009.buf"), &delta).expect("delta");
+
+        let mut ib = Vec::new();
+        for idx in [0u32, 1, 2] {
+            ib.extend_from_slice(&idx.to_le_bytes());
+        }
+        std::fs::write(root.join("b001.buf"), &ib).expect("ib");
+
+        std::fs::write(
+            root.join("q.ini"),
+            "[Constants]\n\
+             global persist $morph = 1\n\
+             [ResourceSrc]\n\
+             type = Buffer\n\
+             format = R32_UINT\n\
+             stride = 4\n\
+             filename = b007.buf\n\
+             [ResourceDelta]\n\
+             type = Buffer\n\
+             format = R16G16B16A16_FLOAT\n\
+             stride = 8\n\
+             filename = b009.buf\n\
+             [ResourceOut]\n\
+             type = RWBuffer\n\
+             stride = 40\n\
+             [ResourceIB]\n\
+             type = Buffer\n\
+             format = R32_UINT\n\
+             filename = b001.buf\n\
+             [CustomShaderMorph]\n\
+             cs = hlsl/morph.hlsl\n\
+             x162 = $morph\n\
+             cs-t0 = ref ResourceSrc\n\
+             cs-t1 = ref ResourceDelta\n\
+             cs-u0 = ref ResourceOut\n\
+             dispatch = 1,1,1\n\
+             [TextureOverrideVB]\n\
+             hash = 11111111\n\
+             run = CustomShaderMorph\n\
+             vb0 = ref ResourceOut\n\
+             [TextureOverrideIB]\n\
+             hash = 22222222\n\
+             ib = ref ResourceIB\n\
+             drawindexed = 3, 0, 0\n",
+        )
+        .expect("ini");
+
+        let preview = build_preview(&mods, "ComputeMorphMod", None, true).expect("preview");
+        assert_eq!(preview.parts.len(), 1);
+        // No bogus stride warning when output RWBuffer supplies stride = 40.
+        assert!(
+            !preview.warnings.iter().any(|w| w.contains("stride")),
+            "{:?}",
+            preview.warnings
+        );
+        // The morphed vertex 0 moved +2.0 on Y, so decoded max Y exceeds 1.5!
+        let decoded_positions = meshopt::decode_vertex_buffer::<[f32; 3]>(
+            &preview.parts[0].positions,
+            preview.parts[0].vertex_count as usize,
+        )
+        .expect("decoded positions");
+        let max_y = decoded_positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_y > 1.5, "positions={decoded_positions:?}");
+
+        let _ = std::fs::remove_dir_all(&mods);
+    }
+}

@@ -32,11 +32,9 @@ interface ModsStore {
   setResult: (result: ModScanResult | null) => void;
   setEnabled: (folderName: string, enabled: boolean) => Promise<void>;
   setFavorite: (folderName: string, favorite: boolean) => Promise<boolean>;
-  setTags: (folderName: string, tags: string[]) => Promise<boolean>;
   savePreviewBytes: (folderName: string, bytes: Uint8Array) => Promise<boolean>;
   bulkDelete: (folders: string[]) => Promise<boolean>;
   bulkSetCharacter: (folders: string[], character: string | null) => Promise<boolean>;
-  bulkAddTag: (folders: string[], tag: string) => Promise<boolean>;
   applyStates: (updates: ModStateUpdate[]) => Promise<boolean>;
   setCharacter: (folderName: string, character: string | null) => Promise<boolean>;
   remove: (folderName: string) => Promise<void>;
@@ -131,17 +129,6 @@ export const useModsStore = create<ModsStore>((set, get) => ({
     }
   },
 
-  setTags: async (folderName, tags) => {
-    try {
-      const result = await api.mods.setTags(folderName, tags);
-      set({ result });
-      return true;
-    } catch (error) {
-      toast.error("Could not update tags", toUserMessage(error));
-      return false;
-    }
-  },
-
   savePreviewBytes: async (folderName, bytes) => {
     try {
       const result = await api.mods.savePreviewBytes(folderName, bytes);
@@ -206,32 +193,6 @@ export const useModsStore = create<ModsStore>((set, get) => ({
     } catch (error) {
       set({ busyFolder: null, progress: null });
       toast.error("Could not update character", toUserMessage(error));
-      return false;
-    }
-  },
-
-  bulkAddTag: async (folders, tag) => {
-    const cleaned = tag.trim();
-    if (get().busyFolder || folders.length === 0 || !cleaned) return false;
-    set({ busyFolder: folders[0] ?? null });
-
-    try {
-      const result = await api.mods.bulkAddTag(folders, cleaned);
-      set({ result: result.scan, busyFolder: null, progress: null });
-
-      if (result.failed.length > 0) {
-        toast.error("Some mods could not be tagged", result.failed[0]?.message);
-      }
-      if (result.changed.length > 0) {
-        toast.success(
-          `Tagged ${result.changed.length} mod${result.changed.length === 1 ? "" : "s"}`,
-          `Added tag “${cleaned}”.`,
-        );
-      }
-      return result.failed.length === 0;
-    } catch (error) {
-      set({ busyFolder: null, progress: null });
-      toast.error("Could not add tag", toUserMessage(error));
       return false;
     }
   },

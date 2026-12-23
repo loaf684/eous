@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   CalendarDays,
   Check,
@@ -6,7 +5,6 @@ import {
   HardDrive,
   Loader2,
   Pencil,
-  Plus,
   RefreshCw,
   Tag,
   User,
@@ -38,8 +36,6 @@ interface ModInfoSectionProps {
   onResetCharacter: () => void;
   onCancelCharacter: () => void;
   gameBananaId: number | null;
-  availableTags: string[];
-  onSaveTags: (tags: string[]) => Promise<boolean>;
 }
 
 export function ModInfoSection({
@@ -60,35 +56,7 @@ export function ModInfoSection({
   onResetCharacter,
   onCancelCharacter,
   gameBananaId,
-  availableTags,
-  onSaveTags,
 }: ModInfoSectionProps) {
-  const [tagDraft, setTagDraft] = useState("");
-  const [savingTags, setSavingTags] = useState(false);
-
-  const handleAddTag = async (raw: string) => {
-    const cleaned = raw.trim();
-    if (!cleaned || savingTags) return;
-    if (mod.tags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
-      setTagDraft("");
-      return;
-    }
-    setSavingTags(true);
-    const ok = await onSaveTags([...mod.tags, cleaned]);
-    setSavingTags(false);
-    if (ok) setTagDraft("");
-  };
-
-  const handleRemoveTag = async (target: string) => {
-    if (savingTags) return;
-    setSavingTags(true);
-    await onSaveTags(mod.tags.filter((t) => t !== target));
-    setSavingTags(false);
-  };
-
-  const tagSuggestions = availableTags.filter(
-    (tag) => !mod.tags.some((existing) => existing.toLowerCase() === tag.toLowerCase()),
-  );
   return (
     <section aria-label="Information">
       <SectionHeading
@@ -187,7 +155,7 @@ export function ModInfoSection({
                 {mod.characterManual ? (
                   <span
                     title="Chosen by you; rescans keep this category"
-                    className="shrink-0 rounded border border-ink-600 bg-ink-800/70 px-1 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
+                    className="shrink-0 rounded-full border border-ink-600 bg-ink-800/70 px-1.5 py-0.5 font-display text-[8px] uppercase tracking-[0.12em] text-zinc-500"
                   >
                     manual
                   </span>
@@ -208,64 +176,13 @@ export function ModInfoSection({
           label="Folder size"
           value={details ? formatBytes(details.folderSize) : "…"}
         />
-        <InfoItem
-          icon={ExternalLink}
-          label="Source"
-          value={gameBananaId ? `GameBanana #${gameBananaId}` : "Local / unknown"}
-        />
-        <div className="col-span-2 min-w-0">
-          <dt className="flex items-center gap-1 text-[9px] uppercase tracking-[0.14em] text-zinc-600">
-            <Tag className="h-2.5 w-2.5" aria-hidden />
-            Tags
-          </dt>
-          <dd className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {mod.tags.map((tag) => (
-              <span
-                key={tag}
-                className="inline-flex items-center gap-1 rounded-full border border-acid-400/30 bg-acid-400/10 px-2 py-0.5 text-[10px] font-medium text-acid-300"
-              >
-                {tag}
-                <button
-                  type="button"
-                  disabled={savingTags}
-                  onClick={() => void handleRemoveTag(tag)}
-                  aria-label={`Remove tag ${tag}`}
-                  className="rounded-full text-acid-300/70 transition-colors hover:text-zinc-50 disabled:opacity-40"
-                >
-                  <X className="h-2.5 w-2.5" aria-hidden />
-                </button>
-              </span>
-            ))}
-            <form
-              className="inline-flex items-center gap-1"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void handleAddTag(tagDraft);
-              }}
-            >
-              <SuggestionInput
-                value={tagDraft}
-                onChange={setTagDraft}
-                suggestions={tagSuggestions}
-                maxLength={32}
-                placeholder={mod.tags.length === 0 ? "Add tag…" : "+ tag"}
-                ariaLabel="Add custom tag"
-                className="w-28"
-                inputClassName="h-6 rounded-full border-ink-700 bg-ink-950/70 px-2.5 text-[10px]"
-              />
-              {tagDraft.trim() ? (
-                <button
-                  type="submit"
-                  disabled={savingTags}
-                  aria-label="Add tag"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-acid-400/40 bg-acid-400/10 text-acid-300 transition-colors hover:bg-acid-400/20 disabled:opacity-40"
-                >
-                  <Plus className="h-3 w-3" aria-hidden />
-                </button>
-              ) : null}
-            </form>
-          </dd>
-        </div>
+        {gameBananaId ? (
+          <InfoItem
+            icon={ExternalLink}
+            label="Source"
+            value={`GameBanana #${gameBananaId}`}
+          />
+        ) : null}
         <div className="col-span-2 min-w-0">
           <dt className="text-[9px] uppercase tracking-[0.14em] text-zinc-600">Folder</dt>
           <dd
@@ -328,7 +245,7 @@ export function RenameModDialog({
           autoFocus
           disabled={renaming}
           aria-label="New mod folder name"
-          className="mt-4 h-9 w-full rounded-lg border border-ink-700 bg-ink-950/60 px-3 text-[12px] text-zinc-200 focus:border-acid-400/60 focus:outline-none"
+          className="mt-4 h-9 w-full rounded-xl border border-ink-700 bg-ink-950/60 px-3 text-[12px] text-zinc-200 focus:border-acid-400/60 focus:outline-none"
         />
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={renaming}>

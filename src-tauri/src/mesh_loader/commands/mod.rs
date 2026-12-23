@@ -73,10 +73,17 @@ pub async fn load_mod_preview(
     gpu_formats: Option<texture::GpuTextureSupport>,
 ) -> AppResult<tauri::ipc::Response> {
     let mods = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     let payload = tauri::async_runtime::spawn_blocking(move || {
-        let preview =
-            build_preview_with_gpu(&mods, &folder_name, toggles, false, gpu_formats.as_ref())?;
+        let preview = build_preview_with_gpu_and_config(
+            &mods,
+            Some(&config_dir),
+            &folder_name,
+            toggles,
+            false,
+            gpu_formats.as_ref(),
+        )?;
         preview.to_binary_payload()
     })
     .await
@@ -106,6 +113,10 @@ struct PreviewContext {
     parsed: Vec<ParsedIni>,
     source: variants::HarvestSource,
     known_resources: HashSet<String>,
+    foreign_hashes: HashSet<String>,
+    /// Pre-`[Present]` toggle state so `probe_state` always evaluates a clean
+    /// steady-state frame (never mid-animation).
+    base_state: ToggleState,
     state: ToggleState,
     harvest: Harvest,
 }
@@ -133,6 +144,7 @@ pub async fn load_mod_preview_controls(
     toggles: Option<Vec<PreviewToggleValue>>,
 ) -> AppResult<Vec<PreviewToggle>> {
     let mods = mods_dir(&state)?;
+    let config_dir = state.paths.config_dir.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let cached = {
@@ -154,16 +166,25 @@ pub async fn load_mod_preview_controls(
             return Ok(supported_toggles_with_source(
                 &context.parsed,
                 &context.source,
+                &context.base_state,
                 &context.state,
                 &context.overrides,
                 &context.harvest,
                 Some(&context.known_resources),
+                (!context.foreign_hashes.is_empty()).then_some(&context.foreign_hashes),
             ));
         }
 
         // The panel asked about a mod that is no longer the one on screen: build
         // its preview again rather than answering with another mod's switches.
-        let preview = build_preview(&mods, &folder_name, toggles, true)?;
+        let preview = build_preview_with_gpu_and_config(
+            &mods,
+            Some(&config_dir),
+            &folder_name,
+            toggles,
+            true,
+            None,
+        )?;
         Ok(preview.toggles)
     })
     .await
@@ -352,7 +373,7 @@ fn write_preview_toggles(
 
     // Only the INIs that declare a variable can name its namespace; a variable
     // from a stale panel is reported, never written.
-    let parsed = parse_mod_inis(&root);
+    let mut parsed = parse_mod_inis(&root);
     // A mod that ships `namespace = …` is keyed under it, not under its
     // deployed path: writing `$\mods\<folder>\…` there reaches nothing.
     let namespaces: HashMap<String, String> = parsed
@@ -364,11 +385,12 @@ fn write_preview_toggles(
 
     let mut entries: Vec<(String, String, String)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
-    // Declared without `persist`: the loader re-initializes these from
-    // `[Constants]` on every start, so a `d3dx_user.ini` entry changes the
-    // preview only, never the in-game model. They are reported (and shown
-    // as preview-only in the panel) instead of being written and claimed
-    // saved - Sunbringer Eldreda's five toggles are all declared this way.
+    // Declared without `persist` the loader re-initializes these from
+    // `[Constants]` on every start and ignores `d3dx_user.ini`, so saving one
+    // used to change the preview only (Sunbringer Eldreda declares all five
+    // toggles this way). On save the declaration is marked `persist` in the
+    // mod INI first, keeping a `.bak` copy, so the value reaches the game.
+    // If the declaration cannot be patched it is reported as preview-only.
     let mut preview_only: Vec<String> = Vec::new();
     let mut ambiguous: Vec<String> = Vec::new();
     for value in values {
@@ -396,13 +418,34 @@ fn write_preview_toggles(
                 continue;
             }
         };
-        let persist = parsed
+        let parsed_index = parsed
             .iter()
-            .find(|(relative_path, _)| relative_path == &relative)
+            .position(|(relative_path, _)| relative_path == &relative)
+            .unwrap_or(usize::MAX);
+        let persist = parsed
+            .get(parsed_index)
             .is_some_and(|(_, lines)| variants::is_persist_constant(lines, &value.name));
         if !persist {
-            preview_only.push(value.name.clone());
-            continue;
+            let ini_path = root.join(&relative);
+            let (ini_content, ini_encoding) = text::read(&ini_path)?;
+            let Some(patched) = variants::ensure_persist_constant(&ini_content, &value.name)
+            else {
+                preview_only.push(value.name.clone());
+                continue;
+            };
+            text::backup_once(&ini_path)?;
+            text::write_atomic(&ini_path, &text::encode(&patched, ini_encoding)).map_err(
+                |error| {
+                    AppError::Preview(format!(
+                        "Could not update {} so ${} persists for the game: {error}",
+                        ini_path.display(),
+                        value.name
+                    ))
+                },
+            )?;
+            if let Some(entry) = parsed.get_mut(parsed_index) {
+                entry.1 = parser::split_lines(&patched);
+            }
         }
         entries.push((relative, value.name.clone(), number));
     }
@@ -433,7 +476,7 @@ fn write_preview_toggles(
         }
         if !preview_only.is_empty() {
             reason.push_str(&format!(
-                "; {} is not declared persist, so the game ignores d3dx_user.ini for it and only the preview changes",
+                "; {} could not be marked persist in its [Constants] block, so the game would ignore d3dx_user.ini for it",
                 preview_only.join(", ")
             ));
         }
@@ -582,17 +625,19 @@ fn read_preview_toggles(
     })
 }
 
+#[cfg(test)]
 fn build_preview(
     mods: &Path,
     folder_name: &str,
     overrides: Option<Vec<PreviewToggleValue>>,
     want_toggles: bool,
 ) -> AppResult<MeshPreview> {
-    build_preview_with_gpu(mods, folder_name, overrides, want_toggles, None)
+    build_preview_with_gpu_and_config(mods, None, folder_name, overrides, want_toggles, None)
 }
 
-fn build_preview_with_gpu(
+fn build_preview_with_gpu_and_config(
     mods: &Path,
+    config_dir: Option<&Path>,
     folder_name: &str,
     overrides: Option<Vec<PreviewToggleValue>>,
     want_toggles: bool,
@@ -664,6 +709,24 @@ fn build_preview_with_gpu(
     toggle_dirs.sort();
     toggle_dirs.dedup();
 
+    // Overlay the app's own saved toggle store first (so disabled mods or a
+    // wiped `d3dx_user.ini` still restore the user's saved choices), then let
+    // `d3dx_user.ini` win on top when the game has live persisted values.
+    let mut from_stored_toggles = false;
+    if let Some(dir) = config_dir {
+        let store = toggles::load(&toggles::path_in(dir));
+        let declared_vars: HashSet<String> = parsed
+            .iter()
+            .flat_map(|(_, _, lines)| variants::declared_constants(lines))
+            .collect();
+        for entry in store.entries(&base_name) {
+            if declared_vars.contains(&entry.name) {
+                toggle_state.set(&entry.name, &entry.value);
+                from_stored_toggles = true;
+            }
+        }
+    }
+
     let namespaces: Vec<String> = parsed
         .iter()
         .filter_map(|(_, _, lines)| variants::namespace_of(lines))
@@ -671,17 +734,26 @@ fn build_preview_with_gpu(
     let saved = variants::read_toggle_state(&toggle_dirs, &base_name, &namespaces);
     toggle_state.absorb(&saved);
 
-    // System values 3DMigoto supplies at runtime. `DRAW_TYPE == 1` is the
-    // normal colour pass; `$active` and `$active0`/`$active1`/… mark the
-    // equipped mod; a value saved by the user still wins because it was
-    // absorbed above.
+    // System values 3DMigoto/XXMI supplies at runtime. `DRAW_TYPE == 1` and
+    // `is_color_shader == 1` / `is_outline_shader == 0` / `is_legacy == 0`
+    // represent the normal character colour pass; `$active` and `$active0`/…
+    // mark the equipped mod; a value saved by the user still wins because it
+    // was absorbed above.
     toggle_state.set_if_absent("draw_type", "1");
     toggle_state.set_if_absent("active", "1");
+    toggle_state.set_if_absent("is_color_shader", "1");
+    toggle_state.set_if_absent("is_outline_shader", "0");
+    toggle_state.set_if_absent("is_legacy", "0");
     for (_, _, lines) in &parsed {
         for flag in variants::collect_active_flags(lines) {
             toggle_state.set_if_absent(&flag, "1");
         }
     }
+
+    // Snapshot the pre-`[Present]` base state before replaying `[Present]` so
+    // `probe_state` evaluates every candidate toggle from a clean steady-state
+    // frame instead of entering mid-transition animation branches.
+    let base_toggle_state = toggle_state.clone();
 
     // The viewer's explicit toggle choices. Accept variables that gate bindings
     // OR are persisted constants (e.g. a persisted toggle that `[Present]`
@@ -700,10 +772,10 @@ fn build_preview_with_gpu(
     apply_overrides(&mut toggle_state, &overrides, &gate_variables);
 
     // `[Present]` derives the draw toggles from the user's menu selection each
-    // frame; replay it so the preview draws the outfit the game would.
-    for (_, _, lines) in &parsed {
-        variants::apply_present_assignments(lines, &mut toggle_state);
-    }
+    // frame; replay across all merged INIs so cross-INI helpers resolve.
+    let line_slices: Vec<&[parser::IniLine]> =
+        parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
+    variants::apply_present_assignments_many(&line_slices, &mut toggle_state);
 
     apply_overrides(&mut toggle_state, &overrides, &gate_variables);
 
@@ -728,7 +800,6 @@ fn build_preview_with_gpu(
     // Prepare every INI together once so cross-INI `run = CommandList…` calls
     // and cross-INI compute shaders resolve cleanly, and reuse this prepared
     // source during toggle probing without re-parsing.
-    let line_slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
     let prepared_source = variants::prepare_many(&line_slices);
     let mut harvest = variants::harvest_with(&prepared_source, &toggle_state);
     harvest.share_hash_colours();
@@ -808,6 +879,31 @@ fn build_preview_with_gpu(
     // no stride), propagate known `stride` and `format` across aliases so the
     // winning section never loses its layout metadata.
     propagate_file_layout_hints(&root, &mut buffers);
+
+    // When a file-backed compute-shader input declares a raw structured element
+    // stride (`R32_UINT stride = 4`, e.g. Lindverne's `b007.buf`) while the
+    // posed `RWBuffer` output it fills declares the true vertex stride (`40`),
+    // adopt the output's vertex stride if the file divides evenly by it.
+    for buffer in &mut buffers {
+        if buffer.stride.is_some_and(|s| s >= 12) {
+            continue;
+        }
+        let Some(&inferred_stride) = harvest
+            .compute_strides
+            .get(&buffer.section.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        let fits = resolve_file(&root, buffer)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .is_some_and(|meta| {
+                let len = meta.len() as usize;
+                len >= inferred_stride && len % inferred_stride == 0
+            });
+        if fits {
+            buffer.stride = Some(inferred_stride);
+        }
+    }
 
     // A buffer the INI binds as the vertex position counts even when its file
     // name does not spell "position": dumps and hand-edited mods ship
@@ -977,9 +1073,16 @@ fn build_preview_with_gpu(
     }
 
     let position_vertices = |resource: &IniResource| -> Option<usize> {
-        let stride = resource.stride.filter(|stride| *stride > 0)? as usize;
         let path = resolve_file(&root, resource)?;
         let bytes = std::fs::metadata(path).ok()?.len() as usize;
+        let stride = resource
+            .stride
+            .filter(|stride| *stride >= 12)
+            .or_else(|| {
+                resource
+                    .stride
+                    .filter(|stride| *stride > 0)
+            })?;
         Some(bytes / stride)
     };
 
@@ -999,6 +1102,8 @@ fn build_preview_with_gpu(
             tight_fit.insert(section.clone(), owner);
         }
     }
+
+    let mut all_foreign_hashes: HashSet<String> = HashSet::new();
 
     for position in positions.iter().take(MAX_PARTS) {
         let key = position.part_key();
@@ -1144,6 +1249,17 @@ fn build_preview_with_gpu(
             warnings.append(&mut layout_warnings);
         }
 
+        // Apply compute-shader vertex morph deltas (e.g. Lindverne Silver
+        // Tide's bra/bikini/body-size morphs) after finalizing the vertex stride.
+        apply_compute_morphs(
+            &root,
+            &buffers,
+            position,
+            &mut vertices,
+            &harvest,
+            &toggle_state,
+        );
+
         // UVs are only accepted when they line up with the position count.
         let mut uvs: Option<Vec<[f32; 2]>> = None;
 
@@ -1218,12 +1334,19 @@ fn build_preview_with_gpu(
                     index_resource,
                     texture: None,
                     normal: None,
+                    light_map: None,
+                    material_map: None,
                     recolor: None,
+                    opacity: None,
+                    texture_authoritative: false,
                 });
             }
         } else {
             let plan_count = plans.len();
-            for plan in plans {
+            // Decode every plan's index buffer once up front so its ranges can
+            // be validated against the vertex buffer they actually index.
+            let mut decoded_plans: Vec<Option<Vec<u32>>> = Vec::with_capacity(plans.len());
+            for plan in &plans {
                 // The mod comments out this buffer's `drawindexed`, its hash
                 // group sets `handling = skip`, and nothing replaces the draw:
                 // in game nothing is drawn here. S11's bag (BodyB) and
@@ -1232,6 +1355,7 @@ fn build_preview_with_gpu(
                 // `drawindexed = auto`, keeps the whole-buffer fallback because
                 // the game still draws it.
                 if plan.ranges.is_none() && harvest.omits_index_draw(&plan.resource.section) {
+                    decoded_plans.push(None);
                     continue;
                 }
                 let Some(index_path) = resolve_file(&root, &plan.resource) else {
@@ -1239,6 +1363,7 @@ fn build_preview_with_gpu(
                         "{label}: index buffer {} was not found on disk.",
                         plan.resource.filename.clone().unwrap_or_default()
                     ));
+                    decoded_plans.push(None);
                     continue;
                 };
                 let index_bytes = match index_bytes_cache.get(&index_path) {
@@ -1253,6 +1378,7 @@ fn build_preview_with_gpu(
                                 "{label}: could not read the index buffer {}.",
                                 plan.resource.filename.clone().unwrap_or_default()
                             ));
+                            decoded_plans.push(None);
                             continue;
                         }
                     },
@@ -1267,16 +1393,103 @@ fn build_preview_with_gpu(
                         "{label}: index buffer {} does not fit the mesh; skipped.",
                         plan.resource.filename.clone().unwrap_or_default()
                     ));
+                    decoded_plans.push(None);
                     continue;
                 };
+                decoded_plans.push(Some(indices));
+            }
 
+            // Index buffers sharing a position buffer can hold ranges for more
+            // than one game hash (for example, a body mod whose IB also holds
+            // untextured ranges for a separate game-VB hash such as face/wings).
+            // Aggregate vertex sets across *all* plans of this vertex buffer so
+            // an untextured foreign hash in one IB (`b002`) is detected even
+            // when the mod's main textured mesh lives in a sibling IB (`b001`).
+            let mut foreign_hashes: HashSet<String> = HashSet::new();
+            let mut group_vertices: HashMap<String, HashSet<u32>> = HashMap::new();
+            let mut group_untextured: HashMap<String, bool> = HashMap::new();
+            for (plan, decoded) in plans.iter().zip(decoded_plans.iter()) {
+                let (Some(ranges), Some(indices)) = (&plan.ranges, decoded) else {
+                    continue;
+                };
+                for range in ranges {
+                    let Some(hash) = range.source_hash.as_deref() else {
+                        continue;
+                    };
+                    let from = (range.start as usize).min(indices.len());
+                    let to = (from + range.count as usize).min(indices.len());
+                    let vertices = group_vertices.entry(hash.to_string()).or_default();
+                    for &vertex in &indices[from..to] {
+                        vertices.insert(vertex);
+                    }
+                    let untextured = group_untextured.entry(hash.to_string()).or_insert(true);
+                    if range.texture.is_some() {
+                        *untextured = false;
+                    }
+                }
+            }
+            for (hash, vertices) in &group_vertices {
+                if vertices.len() < 8
+                    || !group_untextured.get(hash).copied().unwrap_or(false)
+                {
+                    continue;
+                }
+                let contained = group_vertices.iter().any(|(other_hash, other)| {
+                    other_hash != hash
+                        && group_untextured.get(other_hash).copied() == Some(false)
+                        && other.len() > vertices.len()
+                        && vertices
+                            .iter()
+                            .filter(|vertex| other.contains(vertex))
+                            .count()
+                            * 100
+                            >= vertices.len() * 60
+                });
+                if contained {
+                    foreign_hashes.insert(hash.clone());
+                }
+            }
+            all_foreign_hashes.extend(foreign_hashes.iter().cloned());
+
+            for (plan_index, plan) in plans.into_iter().enumerate() {
+                let Some(indices) = decoded_plans[plan_index].take() else {
+                    continue;
+                };
                 let base_label = if plan_count > 1 {
                     part_label(&plan.resource)
                 } else {
                     label.clone()
                 };
 
-                if let Some(ranges) = &plan.ranges {
+                if let Some(raw_ranges) = &plan.ranges {
+                    let ranges: Vec<&variants::DrawRange> = raw_ranges
+                        .iter()
+                        .filter(|range| {
+                            range
+                                .source_hash
+                                .as_deref()
+                                .is_none_or(|hash| !foreign_hashes.contains(hash))
+                        })
+                        .collect();
+                    let dropped_indices: usize = raw_ranges
+                        .iter()
+                        .filter(|range| {
+                            range
+                                .source_hash
+                                .as_deref()
+                                .is_some_and(|hash| foreign_hashes.contains(hash))
+                        })
+                        .map(|range| range.count as usize)
+                        .sum();
+                    if dropped_indices > 0 {
+                        warnings.push(format!(
+                            "Skipped {} triangle(s) from {base_label}: its index range belongs to the game's original mesh, not this vertex buffer.",
+                            dropped_indices / 3
+                        ));
+                    }
+                    if ranges.is_empty() {
+                        continue;
+                    }
                     let total: usize = ranges.iter().map(|range| range.count as usize).sum();
                     if total == 0 {
                         continue;
@@ -1293,14 +1506,19 @@ fn build_preview_with_gpu(
                         ));
                     }
 
-                    // Group sub-draws by `(colour map, normal map, recolour spec)`
-                    // so ranges that share a material stay one draw call while
-                    // material swaps (e.g. Lindverne stockings NormalMap vs
-                    // NormalMap1) split cleanly.
+                    // Group sub-draws by `(colour, normal, light, material,
+                    // recolour, opacity)` so ranges sharing a material stay one
+                    // draw call while material swaps and translucent passes
+                    // split cleanly.
+                    #[allow(clippy::type_complexity)]
                     let mut groups: Vec<(
                         Option<String>,
                         Option<String>,
+                        Option<String>,
+                        Option<String>,
                         Option<RecolorSpec>,
+                        Option<f32>,
+                        bool,
                         Vec<u32>,
                     )> = Vec::new();
                     let mut kept = 0usize;
@@ -1334,26 +1552,57 @@ fn build_preview_with_gpu(
                             .recolor
                             .as_deref()
                             .and_then(|id| recolor_spec(&toggle_state, id));
-                        match groups.iter_mut().find(|(texture, normal, spec, _)| {
-                            texture == &range.texture
-                                && normal == &range.normal
-                                && spec == &recolor
-                        }) {
-                            Some((_, _, _, buffer)) => buffer.extend_from_slice(slice),
+                        let explicit_untex = range.texture.is_none() && range.explicit_untextured;
+                        match groups.iter_mut().find(
+                            |(
+                                texture,
+                                normal,
+                                light_map,
+                                material_map,
+                                spec,
+                                opacity,
+                                explicit_untextured,
+                                _,
+                            )| {
+                                texture == &range.texture
+                                    && normal == &range.normal
+                                    && light_map == &range.light_map
+                                    && material_map == &range.material_map
+                                    && spec == &recolor
+                                    && *opacity == range.opacity
+                                    && *explicit_untextured == explicit_untex
+                            },
+                        ) {
+                            Some((_, _, _, _, _, _, _, buffer)) => buffer.extend_from_slice(slice),
                             None => groups.push((
                                 range.texture.clone(),
                                 range.normal.clone(),
+                                range.light_map.clone(),
+                                range.material_map.clone(),
                                 recolor,
+                                range.opacity,
+                                explicit_untex,
                                 slice.to_vec(),
                             )),
                         }
                     }
-                    if kept < indices.len() {
-                        culled_tris += (indices.len() - kept) / 3;
+                    let own_indices = indices.len().saturating_sub(dropped_indices);
+                    if kept < own_indices {
+                        culled_tris += (own_indices - kept) / 3;
                     }
 
                     let multiple = groups.len() > 1;
-                    for (texture, normal, recolor, group_indices) in groups {
+                    for (
+                        texture,
+                        normal,
+                        light_map,
+                        material_map,
+                        recolor,
+                        opacity,
+                        explicit_untex,
+                        group_indices,
+                    ) in groups
+                    {
                         if group_indices.is_empty() {
                             continue;
                         }
@@ -1361,6 +1610,10 @@ fn build_preview_with_gpu(
                             let tag = match texture.as_deref() {
                                 Some(resource) => short_texture_tag(resource),
                                 None => "original".to_string(),
+                            };
+                            let tag = match opacity {
+                                Some(alpha) => format!("{tag} @{alpha:.2}"),
+                                None => tag,
                             };
                             format!("{base_label} [{tag}]")
                         } else {
@@ -1370,9 +1623,13 @@ fn build_preview_with_gpu(
                             label: piece_label,
                             indices: group_indices,
                             index_resource: Some(plan.resource.clone()),
+                            texture_authoritative: texture.is_some() || explicit_untex,
                             texture,
                             normal,
+                            light_map,
+                            material_map,
                             recolor,
+                            opacity,
                         });
                     }
                     continue;
@@ -1384,7 +1641,11 @@ fn build_preview_with_gpu(
                     index_resource: Some(plan.resource),
                     texture: None,
                     normal: None,
+                    light_map: None,
+                    material_map: None,
                     recolor: None,
+                    opacity: None,
+                    texture_authoritative: false,
                 });
             }
         }
@@ -1403,6 +1664,8 @@ fn build_preview_with_gpu(
             }
 
             let piece_started = std::time::Instant::now();
+            let untextured_authoritative =
+                piece.texture_authoritative && piece.texture.is_none();
             let indices = piece.indices;
             let indices_len = indices.len();
 
@@ -1473,7 +1736,12 @@ fn build_preview_with_gpu(
                 .as_ref()
                 .and_then(|resource| resource.scope_dir());
 
-            let mut texture_match = if let Some(name) = piece.texture.as_deref() {
+            let mut texture_match = if untextured_authoritative {
+                // The range was submitted without a mod-bound diffuse: in game
+                // it uses the original texture, which is not shipped, so keep
+                // the neutral material instead of borrowing a sibling atlas.
+                TextureMatch::default()
+            } else if let Some(name) = piece.texture.as_deref() {
                 // This sub-draw's own binding is authoritative: it says exactly
                 // which colour map the game paints this range with, even when a
                 // sibling range in the same IB uses a different one.
@@ -1507,7 +1775,10 @@ fn build_preview_with_gpu(
             // A part with no colour map in its own mod can still be painted when
             // another installed mod ships the same character's atlas (a skin mod
             // that leaves the body to the game, while a sibling mod provides it).
-            if texture_match.key.is_none() && texture_match.error.is_none() {
+            if texture_match.key.is_none()
+                && texture_match.error.is_none()
+                && !untextured_authoritative
+            {
                 let mut characters: Vec<String> = Vec::new();
                 for candidate in [&key, &mod_name] {
                     if let Some(character) = character_token(candidate) {
@@ -1553,15 +1824,8 @@ fn build_preview_with_gpu(
             part_scales.push((position.section.to_ascii_lowercase(), scale));
 
             let label = piece.label.clone();
-            // Resolve normal map: explicit INI binding first (`Resource\*\NormalMap`
-            // or ORFix `ps-t0 = Resource*NormalMap`), then filename prefix match.
-            let bound_normal_name = piece.normal.as_deref().or_else(|| {
-                piece
-                    .index_resource
-                    .as_ref()
-                    .and_then(|res| harvest.normal_for_index(&res.section))
-            });
-            let explicit_normal_path = bound_normal_name.and_then(|name| {
+            let resolve_explicit_map = |bound_name: Option<&str>| -> Option<PathBuf> {
+                let name = bound_name?;
                 let found = textures
                     .iter()
                     .find(|t| {
@@ -1570,23 +1834,56 @@ fn build_preview_with_gpu(
                     })
                     .or_else(|| textures.iter().find(|t| t.section.eq_ignore_ascii_case(name)));
                 found.and_then(|t| resolve_file(&root, t))
+            };
+            // Resolve normal, light, and material maps: explicit INI binding
+            // first (`Resource\*\NormalMap|LightMap|MaterialMap` or ORFix
+            // `ps-t0 = Resource*NormalMap`), then filename prefix match.
+            let bound_normal_name = piece.normal.as_deref().or_else(|| {
+                piece
+                    .index_resource
+                    .as_ref()
+                    .and_then(|res| harvest.normal_for_index(&res.section))
             });
+            let bound_lightmap_name = piece.light_map.as_deref().or_else(|| {
+                piece
+                    .index_resource
+                    .as_ref()
+                    .and_then(|res| harvest.lightmap_for_index(&res.section))
+            });
+            let bound_materialmap_name = piece.material_map.as_deref().or_else(|| {
+                piece
+                    .index_resource
+                    .as_ref()
+                    .and_then(|res| harvest.materialmap_for_index(&res.section))
+            });
+            let explicit_normal_path = resolve_explicit_map(bound_normal_name);
+            let explicit_lightmap_path = resolve_explicit_map(bound_lightmap_name);
+            let explicit_materialmap_path = resolve_explicit_map(bound_materialmap_name);
             let sibling_names = [
                 piece.texture.as_deref().unwrap_or_default(),
                 &piece.label,
                 &key,
             ];
-            let normal = explicit_normal_path
-                .map(|p| p.to_string_lossy().to_string())
-                .or_else(|| pick_normal_map(&normal_maps, &sibling_names))
-                .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
-                .map(|texture| texture.key.clone());
-            let light_map = pick_sibling_map(&light_maps, &sibling_names, false)
-                .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
-                .map(|texture| texture.key.clone());
-            let material_map = pick_sibling_map(&material_maps, &sibling_names, false)
-                .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
-                .map(|texture| texture.key.clone());
+            let (normal, light_map, material_map) = if untextured_authoritative {
+                (None, None, None)
+            } else {
+                let normal = explicit_normal_path
+                    .map(|p| p.to_string_lossy().to_string())
+                    .or_else(|| pick_normal_map(&normal_maps, &sibling_names))
+                    .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
+                    .map(|texture| texture.key.clone());
+                let light_map = explicit_lightmap_path
+                    .map(|p| p.to_string_lossy().to_string())
+                    .or_else(|| pick_sibling_map(&light_maps, &sibling_names, false))
+                    .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
+                    .map(|texture| texture.key.clone());
+                let material_map = explicit_materialmap_path
+                    .map(|p| p.to_string_lossy().to_string())
+                    .or_else(|| pick_sibling_map(&material_maps, &sibling_names, false))
+                    .and_then(|path| texture_cache.load(Path::new(&path), false).ok())
+                    .map(|texture| texture.key.clone());
+                (normal, light_map, material_map)
+            };
 
             // meshoptimizer's pass: unused and duplicate vertices go, what
             // remains is ordered for the GPU, and the streams travel encoded.
@@ -1612,6 +1909,7 @@ fn build_preview_with_gpu(
                 light_map,
                 material_map,
                 recolor: piece.recolor,
+                opacity: piece.opacity,
             });
 
             let piece_ms = piece_started.elapsed().as_millis();
@@ -1741,10 +2039,12 @@ fn build_preview_with_gpu(
         let controls = supported_toggles_with_source(
             &parsed,
             &prepared_source,
+            &base_toggle_state,
             &toggle_state,
             &overrides,
             &harvest,
             Some(&known_resources),
+            (!all_foreign_hashes.is_empty()).then_some(&all_foreign_hashes),
         );
         remember_context(PreviewContext {
             folder: folder_name.to_string(),
@@ -1752,6 +2052,8 @@ fn build_preview_with_gpu(
             parsed: parsed.clone(),
             source: prepared_source,
             known_resources,
+            foreign_hashes: all_foreign_hashes,
+            base_state: base_toggle_state,
             state: toggle_state.clone(),
             harvest: harvest.clone(),
         });
@@ -1763,6 +2065,8 @@ fn build_preview_with_gpu(
             parsed,
             source: prepared_source,
             known_resources,
+            foreign_hashes: all_foreign_hashes,
+            base_state: base_toggle_state,
             state: toggle_state,
             harvest,
         });
@@ -1775,7 +2079,10 @@ fn build_preview_with_gpu(
         parts,
         textures: texture_cache.used.clone(),
         warnings,
-        toggles_applied: hidden_parts > 0 || culled_tris > 0 || saved.from_user_config,
+        toggles_applied: hidden_parts > 0
+            || culled_tris > 0
+            || saved.from_user_config
+            || from_stored_toggles,
         toggles,
     };
     // What the geometry costs: the base64 the IPC bridge carries, the encoded

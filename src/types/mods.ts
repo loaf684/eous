@@ -6,6 +6,8 @@ export interface ModMetadata {
   source: string | null;
   gameBananaModId: number | null;
   gameBananaFileId: number | null;
+  gameBananaLatestFileId?: number | null;
+  gameBananaFileDate?: number | null;
   name: string | null;
   character: string | null;
   /**
@@ -19,7 +21,6 @@ export interface ModMetadata {
   thumbnailUrl: string | null;
   notes: string | null;
   favorite?: boolean;
-  tags?: string[];
 }
 
 export interface InstalledMod {
@@ -41,7 +42,6 @@ export interface InstalledMod {
   hotkeyCount: number;
   hasConflict: boolean;
   favorite: boolean;
-  tags: string[];
   metadata: ModMetadata | null;
 }
 

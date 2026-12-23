@@ -456,7 +456,7 @@ export function BrowsePage() {
           <div
             role="group"
             aria-label="Result layout"
-            className="flex items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-900/70 p-0.5"
+            className="flex items-center gap-0.5 rounded-xl border border-ink-800 bg-ink-900/80 p-0.5"
           >
             {(
               [
@@ -472,7 +472,7 @@ export function BrowsePage() {
                 aria-label={label}
                 title={label}
                 className={cn(
-                  "inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors",
+                  "inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors",
                   view === value
                     ? "bg-zinc-100 text-ink-950"
                     : "text-zinc-500 hover:text-zinc-200",
@@ -511,10 +511,10 @@ export function BrowsePage() {
                 navigate(`/browse/${pastedGbId}`);
               }
             }}
-            placeholder="Search mods, authors, tags, or paste a GameBanana URL..."
+            placeholder="Search mods, authors, or paste a GameBanana URL..."
             aria-label="Search GameBanana"
             className={cn(
-              "h-10 w-full rounded-lg border border-ink-700 bg-ink-900/70 pl-9 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-acid-400/60 focus:outline-none",
+              "h-10 w-full rounded-xl border border-ink-800 bg-ink-900/80 pl-9 text-xs text-zinc-200 placeholder:text-zinc-600 transition-colors focus:border-acid-400/60 focus:outline-none",
               pastedGbId !== null ? "pr-36" : "pr-9",
             )}
           />
@@ -525,7 +525,7 @@ export function BrowsePage() {
                 setSearchInput("");
                 navigate(`/browse/${pastedGbId}`);
               }}
-              className="absolute right-8 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-md border border-acid-400/40 bg-acid-400/15 px-2 py-1 text-[10px] font-medium text-acid-300 transition-colors hover:bg-acid-400/25"
+              className="absolute right-8 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 rounded-full border border-acid-400/40 bg-acid-400/15 px-2.5 py-1 text-[10px] font-medium text-acid-300 transition-colors hover:bg-acid-400/25"
             >
               Open #{pastedGbId}
               <ExternalLink className="h-3 w-3" aria-hidden />
@@ -536,7 +536,7 @@ export function BrowsePage() {
               type="button"
               onClick={() => setSearchInput("")}
               aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-600 transition-colors hover:text-zinc-300"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1 text-zinc-600 transition-colors hover:text-zinc-300"
             >
               <X className="h-3.5 w-3.5" aria-hidden />
             </button>
@@ -548,7 +548,7 @@ export function BrowsePage() {
             value={filters.sort}
             onChange={(event) => setSort(event.target.value as BrowseSort)}
             aria-label="Sort results"
-            className="h-10 w-[164px] appearance-none rounded-lg border border-ink-700 bg-ink-900/70 pl-3 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 focus:border-acid-400/60 focus:outline-none"
+            className="h-10 w-[164px] appearance-none rounded-xl border border-ink-800 bg-ink-900/80 pl-3.5 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 transition-colors focus:border-acid-400/60 focus:outline-none"
           >
             {SORT_GROUPS.map((group) => (
               <optgroup key={group.label} label={group.label} className="bg-ink-900 text-zinc-400">
@@ -573,7 +573,7 @@ export function BrowsePage() {
               setCategory(event.target.value ? Number(event.target.value) : null)
             }
             aria-label="Filter by category"
-            className="h-10 w-[164px] appearance-none rounded-lg border border-ink-700 bg-ink-900/70 pl-3 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 focus:border-acid-400/60 focus:outline-none"
+            className="h-10 w-[164px] appearance-none rounded-xl border border-ink-800 bg-ink-900/80 pl-3.5 pr-8 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-300 transition-colors focus:border-acid-400/60 focus:outline-none"
           >
             <option value="" className="bg-ink-900 text-zinc-200">All categories</option>
             {categories.map((category) => (
@@ -599,7 +599,7 @@ export function BrowsePage() {
           }
           ariaLabel="Filter by character"
           className="w-[176px]"
-          inputClassName="rounded-lg border-ink-700"
+          inputClassName="rounded-xl border-ink-800 bg-ink-900/80"
         />
 
         {activeFilters ? (

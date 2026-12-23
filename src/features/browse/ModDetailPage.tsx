@@ -112,7 +112,7 @@ export function ModDetailPage() {
             }
           />
         ) : (
-          <div className="mt-6 flex items-center gap-3 border border-ink-700 bg-ink-900/60 px-4 py-6 text-sm text-zinc-400">
+          <div className="mt-6 flex items-center gap-3 rounded-2xl border border-ink-800 bg-ink-900/80 px-5 py-6 text-sm text-zinc-400">
             <Loader2
               className={cn(
                 "h-4 w-4 text-acid-400",
@@ -159,19 +159,12 @@ export function ModDetailPage() {
             <ExternalLink className="h-3.5 w-3.5" aria-hidden />
             View on GameBanana
           </Button>
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-zinc-600">
-            <span>GameBanana ID {detail.id}</span>
-            {detail.cached ? <span>· cached</span> : null}
-            {detail.obsolete ? (
-              <span className="text-hot-400">· marked obsolete</span>
-            ) : null}
-          </div>
         </div>
       </div>
 
       <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,1fr)]">
         <div>
-          <div className="relative aspect-[16/9] overflow-hidden rounded-xl border border-ink-700 bg-ink-850">
+          <div className="relative aspect-[16/9] overflow-hidden rounded-2xl border border-ink-800 bg-ink-850">
             {hero ? (
               <img
                 src={hero}
@@ -229,7 +222,7 @@ export function ModDetailPage() {
                   aria-label={`Show image ${index + 1}`}
                   aria-pressed={index === activeImage}
                   className={cn(
-                    "h-14 w-24 shrink-0 overflow-hidden rounded-lg border transition-colors",
+                    "h-14 w-24 shrink-0 overflow-hidden rounded-xl border transition-colors",
                     index === activeImage
                       ? "border-acid-400"
                       : "border-ink-700 hover:border-ink-500",
@@ -283,7 +276,7 @@ export function ModDetailPage() {
                 </span>
               ) : null}
               {detail.nsfw === "nsfw" ? (
-                <span className="ml-2 rounded border border-hot-500/40 bg-hot-500/20 px-1.5 py-0.5 font-display text-[9px] uppercase tracking-[0.12em] text-hot-300">
+                <span className="ml-2 rounded-full border border-hot-500/40 bg-hot-500/20 px-2 py-0.5 font-display text-[9px] uppercase tracking-[0.12em] text-hot-300">
                   NSFW
                 </span>
               ) : null}
@@ -328,10 +321,10 @@ export function ModDetailPage() {
                       onClick={() => setSelectedFileId(file.id)}
                       aria-pressed={selected}
                       className={cn(
-                        "flex w-full flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors",
+                        "flex w-full flex-col gap-0.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors",
                         selected
                           ? "border-acid-400/70 bg-acid-400/[0.06]"
-                          : "border-ink-700 bg-ink-850/60 hover:border-ink-500",
+                          : "border-ink-800 bg-ink-850/60 hover:border-ink-600",
                       )}
                     >
                       <span className="flex items-center justify-between gap-2">
@@ -373,7 +366,7 @@ export function ModDetailPage() {
                 </Button>
 
                 {busyHere && progress ? (
-                  <div className="rounded-lg border border-ink-700 bg-ink-850/60 px-3 py-2">
+                  <div className="rounded-xl border border-ink-800 bg-ink-850/60 px-3.5 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-display text-[9px] uppercase tracking-[0.18em] text-acid-300">
                         {progress.stage === "installing" ? "Installing" : "Downloading"}
@@ -409,10 +402,10 @@ export function ModDetailPage() {
                 ) : null}
 
                 <p className="text-[10px] leading-relaxed text-zinc-600">
-                  The archive is extracted into your Mods folder and tagged with
-                  this mod and file ID so update checks can find it later. If a
-                  previous version is updated from the Installed page, the old
-                  folder is disabled rather than deleted.
+                  The archive is extracted into your Mods folder with its release
+                  ID recorded so update checks only trigger when a newer upload
+                  appears. Updating an existing mod disables the old folder
+                  rather than deleting it.
                 </p>
               </div>
             )}
@@ -435,7 +428,7 @@ function Stat({
   tone?: "hot" | "muted";
 }) {
   return (
-    <div className="rounded-xl border border-ink-700/80 bg-ink-900/60 px-3 py-2.5">
+    <div className="rounded-2xl border border-ink-800/90 bg-ink-900/75 px-3.5 py-3">
       <p className="flex items-center gap-1 font-display text-[9px] uppercase tracking-[0.18em] text-zinc-500">
         {Icon ? (
           <Icon

@@ -49,6 +49,7 @@ export interface MeshPartHeader {
   lightMap: string | null;
   materialMap: string | null;
   recolor: RecolorSpec | null;
+  opacity: number | null;
 }
 
 /** Wire JSON header carried at the front of a `ZZMP` binary preview envelope. */
@@ -100,6 +101,11 @@ export interface MeshPart {
    * the same transform, so the part shows the colour the mod means it to.
    */
   recolor: RecolorSpec | null;
+  /**
+   * Draw opacity below 1 when the mod draws this part through the TTLib
+   * transparency API (Dracaene's see-through dress), `null` for opaque.
+   */
+  opacity: number | null;
 }
 
 /** One Modding Studio recolour pass, as the mod's constants declare it. */

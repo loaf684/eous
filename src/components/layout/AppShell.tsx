@@ -425,7 +425,7 @@ export function AppShell() {
           <div className="mt-2 flex min-h-0 flex-1 flex-col border-t border-ink-700/60 px-2 pt-3">
             {isInstalled ? (
               <div className="space-y-2 px-0.5">
-                <label className="relative flex h-9 items-center gap-2 rounded-lg border border-ink-700 bg-ink-900 px-2.5 transition-colors focus-within:border-ink-500">
+                <label className="relative flex h-9 items-center gap-2 rounded-xl border border-ink-800 bg-ink-900/90 px-2.5 transition-colors focus-within:border-ink-600">
                   <Search
                     className="h-3.5 w-3.5 shrink-0 text-zinc-500"
                     aria-hidden
@@ -492,7 +492,7 @@ export function AppShell() {
                   </button>
                 ) : null}
 
-                <div className="flex items-center rounded-lg border border-ink-700 bg-ink-900 p-0.5">
+                <div className="flex items-center rounded-xl border border-ink-800 bg-ink-900/90 p-0.5">
                   {STATUS_OPTIONS.map((option) => (
                     <button
                       key={option.value}
@@ -504,7 +504,7 @@ export function AppShell() {
                       }
                       aria-pressed={status === option.value}
                       className={cn(
-                        "h-8 flex-1 rounded-md text-[11px] font-medium transition-colors duration-150",
+                        "h-7 flex-1 rounded-lg text-[11px] font-medium transition-colors duration-150",
                         status === option.value
                           ? "bg-ink-700 text-zinc-100"
                           : "text-zinc-500 hover:text-zinc-300",
@@ -526,7 +526,7 @@ export function AppShell() {
                   </span>
                 </div>
                 {characters.length > 6 ? (
-                  <label className="relative mx-0.5 mt-2 flex h-7 items-center gap-1.5 rounded-md border border-ink-800 bg-ink-900/70 px-2 transition-colors focus-within:border-ink-600">
+                  <label className="relative mx-0.5 mt-2 flex h-7 items-center gap-1.5 rounded-lg border border-ink-800 bg-ink-900/70 px-2 transition-colors focus-within:border-ink-600">
                     <Search
                       className="h-3 w-3 shrink-0 text-zinc-600"
                       aria-hidden
@@ -665,7 +665,7 @@ export function AppShell() {
         <DownloadQueue />
 
         {isInstalling ? (
-          <div className="pointer-events-auto w-[340px] max-w-[calc(100vw-19rem)] animate-toast-in rounded-xl border border-ink-700 bg-ink-900/95 p-3.5 shadow-pop backdrop-blur">
+          <div className="pointer-events-auto w-[340px] max-w-[calc(100vw-19rem)] animate-toast-in rounded-2xl border border-ink-700/90 bg-ink-900/95 p-3.5 shadow-pop backdrop-blur">
             <div className="flex items-center justify-between gap-3">
               <span className="flex items-center gap-2 text-[12px] font-medium text-zinc-100">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-acid-400" aria-hidden />

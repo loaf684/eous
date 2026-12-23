@@ -44,9 +44,10 @@ reqwest = { version = "0.12", features = ["json", "gzip"] }
 # Request spacing, 429 backoff, and the small politeness delay between checks.
 tokio = { version = "1", features = ["time", "sync"] }
 
-# 3D preview: pure-Rust BCn/DDS decoding, PNG encoding for texture previews and
-# base64 for shipping the encoded mesh streams over the JSON IPC bridge.
+# 3D preview: pure-Rust BCn/DDS and PNG decoding, and base64 for shipping the
+# encoded mesh streams over the JSON IPC bridge.
 texture2ddecoder = "0.1.2"
+png = "0.18.1"
 base64 = "0.22"
 # meshoptimizer: drops unused and duplicate vertices, orders what survives for
 # the GPU, and encodes the streams the viewer decodes with three's Wasm build of

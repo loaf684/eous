@@ -279,7 +279,7 @@ pub fn scan_lines(lines: &[IniLine], base_dir: Option<&Path>) -> ResourceScan {
         };
         let lower = filename.to_ascii_lowercase();
 
-        if lower.ends_with(".dds") {
+        if lower.ends_with(".dds") || lower.ends_with(".png") {
             scan.textures.push(resource);
         } else if lower.ends_with(".ib") {
             // Index buffers can ship bare (`.ib`) instead of inside a `.buf`.

@@ -8,14 +8,16 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::error::{AppError, AppResult};
-use crate::ini_parser::hotkeys::{can_fire_together, parse_binding, ParsedBinding};
+use crate::ini_parser::hotkeys::{
+    can_fire_together, parse_binding, requires_local_active_guard, ParsedBinding,
+};
 use crate::ini_parser::model::{
     CachedModHotkeys, HotkeyConflict, HotkeyConflictEntry, HotkeyConflictReport, HotkeyView,
     IniDocument, IniFileInfo, ModHotkey,
 };
 use crate::ini_parser::parser;
 use crate::ini_parser::text::{self, Encoding};
-use crate::mods::{actions, metadata, scanner};
+use crate::mods::{actions, characters, metadata, scanner};
 use crate::state::AppState;
 
 const MAX_DEPTH: usize = 4;
@@ -642,7 +644,7 @@ pub async fn scan_hotkey_conflicts(state: State<'_, AppState>) -> AppResult<Hotk
     let mods = mods_dir(&state)?;
 
     tauri::async_runtime::spawn_blocking(move || -> AppResult<HotkeyConflictReport> {
-        let mut candidates: Vec<(HotkeyConflictEntry, ParsedBinding)> = Vec::new();
+        let mut candidates: Vec<(HotkeyConflictEntry, ParsedBinding, Option<String>)> = Vec::new();
         let mut scanned_mods = 0u32;
         let mut scanned_files = 0u32;
 
@@ -673,7 +675,20 @@ pub async fn scan_hotkey_conflicts(state: State<'_, AppState>) -> AppResult<Hotk
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| base_name.clone());
 
-            for (relative, path, _size) in collect_ini_files(&mod_root) {
+            let ini_files = collect_ini_files(&mod_root);
+            let ini_hints: Vec<String> = ini_files
+                .iter()
+                .map(|(relative, _, _)| relative.clone())
+                .collect();
+            let guessed = characters::guess_with_context(
+                meta.as_ref(),
+                &base_name,
+                &display_name,
+                &ini_hints,
+            );
+            let character = (!guessed.eq_ignore_ascii_case("Uncategorized")).then_some(guessed);
+
+            for (relative, path, _size) in ini_files {
                 let file_name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().to_string())
@@ -723,6 +738,7 @@ pub async fn scan_hotkey_conflicts(state: State<'_, AppState>) -> AppResult<Hotk
                             condition,
                         },
                         binding,
+                        character.clone(),
                     ));
                 }
             }
@@ -733,25 +749,72 @@ pub async fn scan_hotkey_conflicts(state: State<'_, AppState>) -> AppResult<Hotk
             scanned_mods,
             scanned_files,
             hotkeys: total_hotkeys,
-            conflicts: build_conflicts(&candidates),
+            conflicts: build_conflicts_with_characters(&candidates),
         })
     })
     .await
     .map_err(|error| AppError::Task(error.to_string()))?
 }
 
+#[cfg(test)]
 fn build_conflicts(candidates: &[(HotkeyConflictEntry, ParsedBinding)]) -> Vec<HotkeyConflict> {
+    let tagged: Vec<(HotkeyConflictEntry, ParsedBinding, Option<String>)> = candidates
+        .iter()
+        .map(|(entry, binding)| (entry.clone(), binding.clone(), None))
+        .collect();
+    build_conflicts_with_characters(&tagged)
+}
+
+fn bindings_conflict(
+    a_mod: &str,
+    a_char: Option<&str>,
+    a_binding: &ParsedBinding,
+    b_mod: &str,
+    b_char: Option<&str>,
+    b_binding: &ParsedBinding,
+) -> bool {
+    if !can_fire_together(a_binding, b_binding) {
+        return false;
+    }
+    // Two mods targeting different characters whose hotkeys are both gated on
+    // their own mod-local `$active` presence flag cannot collide in practice.
+    if a_mod != b_mod {
+        if let (Some(ca), Some(cb)) = (a_char, b_char) {
+            if !ca.eq_ignore_ascii_case(cb)
+                && requires_local_active_guard(a_binding.condition.as_deref())
+                && requires_local_active_guard(b_binding.condition.as_deref())
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn build_conflicts_with_characters(
+    candidates: &[(HotkeyConflictEntry, ParsedBinding, Option<String>)],
+) -> Vec<HotkeyConflict> {
     let mut conflicts = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
-    for (index, (entry, binding)) in candidates.iter().enumerate() {
+    for (index, (entry, binding, character)) in candidates.iter().enumerate() {
         let Some(key) = binding.key.clone() else {
             continue;
         };
 
         // Collect every binding that can fire together with this one.
         let mut group: Vec<usize> = (0..candidates.len())
-            .filter(|other| *other != index && can_fire_together(binding, &candidates[*other].1))
+            .filter(|other| {
+                *other != index
+                    && bindings_conflict(
+                        &entry.folder_name,
+                        character.as_deref(),
+                        binding,
+                        &candidates[*other].0.folder_name,
+                        candidates[*other].2.as_deref(),
+                        &candidates[*other].1,
+                    )
+            })
             .collect();
 
         if group.is_empty() {
@@ -981,5 +1044,58 @@ mod tests {
         let candidates = vec![(entry1, binding1), (entry2, binding2)];
         let conflicts = build_conflicts(&candidates);
         assert_eq!(conflicts.len(), 1, "overlapping conditions should conflict");
+    }
+
+    #[test]
+    fn hotkey_conflicts_ignore_local_active_guards_across_different_characters() {
+        let entry1 = HotkeyConflictEntry {
+            folder_name: "BelleSummer".to_string(),
+            base_name: "BelleSummer".to_string(),
+            display_name: "Belle Summer".to_string(),
+            file: "belle.ini".to_string(),
+            section: "KeyHat".to_string(),
+            line: 1,
+            binding: "VK_DOWN".to_string(),
+            action_type: "cycle".to_string(),
+            condition: Some("$active == 1".to_string()),
+        };
+        let entry2 = HotkeyConflictEntry {
+            folder_name: "MiyabiUniform".to_string(),
+            base_name: "MiyabiUniform".to_string(),
+            display_name: "Miyabi Uniform".to_string(),
+            file: "miyabi.ini".to_string(),
+            section: "KeyCoat".to_string(),
+            line: 1,
+            binding: "VK_DOWN".to_string(),
+            action_type: "cycle".to_string(),
+            condition: Some("$active == 1".to_string()),
+        };
+        let b1 = parse_binding("VK_DOWN").with_condition(Some("$active == 1".to_string()));
+        let b2 = parse_binding("VK_DOWN").with_condition(Some("$active == 1".to_string()));
+
+        // Different characters gated by mod-local `$active == 1` do not collide.
+        let different_chars = vec![
+            (entry1.clone(), b1.clone(), Some("Belle".to_string())),
+            (entry2.clone(), b2.clone(), Some("Hoshimi Miyabi".to_string())),
+        ];
+        assert!(build_conflicts_with_characters(&different_chars).is_empty());
+
+        // Same character gated by `$active == 1` still conflicts.
+        let same_char = vec![
+            (entry1.clone(), b1.clone(), Some("Belle".to_string())),
+            (entry2.clone(), b2, Some("Belle".to_string())),
+        ];
+        assert_eq!(build_conflicts_with_characters(&same_char).len(), 1);
+
+        // An unconditional binding still conflicts with a guarded one.
+        let unconditional = vec![
+            (entry1, b1, Some("Belle".to_string())),
+            (
+                entry2,
+                parse_binding("VK_DOWN"),
+                Some("Hoshimi Miyabi".to_string()),
+            ),
+        ];
+        assert_eq!(build_conflicts_with_characters(&unconditional).len(), 1);
     }
 }

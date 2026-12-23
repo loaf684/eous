@@ -36,6 +36,7 @@ describe("parsePreviewBinary", () => {
           lightMap: "tex_light",
           materialMap: null,
           recolor: null,
+          opacity: 0.8,
         },
         {
           name: "NoUvPart",
@@ -51,6 +52,7 @@ describe("parsePreviewBinary", () => {
           lightMap: null,
           materialMap: null,
           recolor: null,
+          opacity: null,
         },
       ],
       textures: {
@@ -94,6 +96,8 @@ describe("parsePreviewBinary", () => {
     expect(body.positions.buffer).toBe(envelope);
     expect(body.lightMap).toBe("tex_light");
     expect(body.materialMap).toBeNull();
+    expect(body.opacity).toBe(0.8);
+    expect(parsed.parts[1].opacity).toBeNull();
 
     expect(parsed.parts[1].uvs.byteLength).toBe(0);
     expect(parsed.textures.tex_body.encoding).toBe("bc7");
@@ -126,6 +130,7 @@ describe("parsePreviewBinary", () => {
           lightMap: null,
           materialMap: null,
           recolor: null,
+          opacity: null,
         },
       ],
       textures: {},

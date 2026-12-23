@@ -40,7 +40,7 @@ export function partSignature(part: MeshPart): string {
 }
 
 export function partRenderKey(part: MeshPart, index: number): string {
-  return `${part.name}:${index}:${partSignature(part)}`;
+  return `${part.name}:${index}:${partSignature(part)}:${part.opacity ?? 1}`;
 }
 
 export function partPositions(part: MeshPart): Float32Array {
@@ -136,6 +136,8 @@ export interface MaterialOptions {
   compressedAlpha?: boolean;
   /** Base texel size `(1/width, 1/height)` of the diffuse map for halo bleed. */
   texelSize?: [number, number];
+  /** Draw opacity below 1 for translucent draw ranges (TTLib transparency). */
+  opacity?: number | null;
 }
 
 /**
@@ -164,8 +166,11 @@ export function buildMaterial(
     rebuildNormalZ,
     compressedAlpha,
     texelSize,
+    opacity,
   }: MaterialOptions,
 ): THREE.MeshStandardMaterial {
+  const alpha = Math.min(1, Math.max(0, opacity ?? 1));
+  const translucent = alpha < 0.999;
   const material = new THREE.MeshStandardMaterial({
     color: new THREE.Color(map ? "#ffffff" : "#c9b19a"),
     // Balanced satin roughness (0.72 vs chalky 0.90) lets the 3-point softbox
@@ -173,7 +178,13 @@ export function buildMaterial(
     roughness: map ? 0.72 : 0.78,
     metalness: 0.04,
     wireframe,
-    alphaTest: cutout ? 0.5 : 0,
+    // A translucent draw blends over the body like TTLib's layer does; an
+    // alpha cutout stays a cutout on opaque materials, while translucent cloth
+    // keeps its soft alpha (depth writes off so its own two sides do not fight).
+    alphaTest: cutout && !translucent ? 0.5 : 0,
+    transparent: translucent,
+    opacity: translucent ? alpha : 1,
+    depthWrite: !translucent,
     side: THREE.DoubleSide,
     ...(map ? { map } : {}),
     ...(normalMap

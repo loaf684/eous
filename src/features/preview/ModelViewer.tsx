@@ -512,6 +512,8 @@ function Part({
 
   const hasMap = texture !== null && hasUvs && part.texture !== null;
   const hasNormal = normal !== null && hasUvs && part.normal !== null;
+  const opacity = part.opacity ?? 1;
+  const translucent = opacity < 0.999;
   const cutout = hasMap && (texture?.hasAlpha ?? false);
   const compressedAlpha = cutout && texture !== null && texture.encoding !== "rgba";
   const texelSize: [number, number] | undefined =
@@ -537,9 +539,10 @@ function Part({
         rebuildNormalZ,
         compressedAlpha,
         texelSize,
+        opacity,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [part, hasMap, hasNormal, cutout, compressedAlpha, rebuildNormalZ, importer, texture?.width, texture?.height],
+    [part, hasMap, hasNormal, cutout, compressedAlpha, rebuildNormalZ, importer, opacity, texture?.width, texture?.height],
   );
   useEffect(() => () => material.dispose(), [material]);
 
@@ -566,8 +569,13 @@ function Part({
   ]);
 
   return (
-    <mesh geometry={geometry} material={material} visible={visible} renderOrder={0}>
-      {ink ? (
+    <mesh
+      geometry={geometry}
+      material={material}
+      visible={visible}
+      renderOrder={translucent ? 1 : 0}
+    >
+      {ink && !translucent ? (
         <Ink
           geometry={geometry}
           visible={visible}

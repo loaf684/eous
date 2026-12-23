@@ -4,7 +4,6 @@ import {
   CheckSquare,
   Power,
   PowerOff,
-  Tag,
   Trash2,
   User,
   X,
@@ -13,20 +12,18 @@ import {
 import { Button } from "@/components/ui/Button";
 import { SuggestionInput } from "@/components/ui/SuggestionInput";
 
-type ActivePopover = "character" | "tag" | "loadout" | null;
+type ActivePopover = "character" | "loadout" | null;
 
 interface BulkActionBarProps {
   selectedCount: number;
   visibleCount: number;
   busy: boolean;
   characterOptions: string[];
-  availableTags: string[];
   onSelectAllVisible: () => void;
   onClear: () => void;
   onEnable: () => void;
   onDisable: () => void;
   onAssignCharacter: (character: string | null) => Promise<void>;
-  onAddTag: (tag: string) => Promise<void>;
   onSaveLoadout: (name: string) => Promise<void>;
   onDelete: () => void;
 }
@@ -37,19 +34,16 @@ export function BulkActionBar({
   visibleCount,
   busy,
   characterOptions,
-  availableTags,
   onSelectAllVisible,
   onClear,
   onEnable,
   onDisable,
   onAssignCharacter,
-  onAddTag,
   onSaveLoadout,
   onDelete,
 }: BulkActionBarProps) {
   const [popover, setPopover] = useState<ActivePopover>(null);
   const [characterDraft, setCharacterDraft] = useState("");
-  const [tagDraft, setTagDraft] = useState("");
   const [loadoutDraft, setLoadoutDraft] = useState("");
 
   if (selectedCount === 0) return null;
@@ -97,40 +91,6 @@ export function BulkActionBar({
                 }
               >
                 Reset auto
-              </Button>
-            </form>
-          ) : null}
-
-          {popover === "tag" ? (
-            <form
-              className="flex flex-wrap items-center gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!tagDraft.trim()) return;
-                void onAddTag(tagDraft.trim()).then(() => {
-                  setTagDraft("");
-                  setPopover(null);
-                });
-              }}
-            >
-              <SuggestionInput
-                value={tagDraft}
-                onChange={setTagDraft}
-                suggestions={availableTags}
-                maxLength={32}
-                placeholder="Tag name (e.g. Favorite, Alt, NSFW)"
-                ariaLabel="Add tag to selected mods"
-                autoFocus
-                className="w-60"
-                inputClassName="h-8 rounded-lg border-ink-700 bg-ink-950 px-2.5 text-[11px]"
-              />
-              <Button
-                size="sm"
-                variant="primary"
-                type="submit"
-                disabled={busy || !tagDraft.trim()}
-              >
-                Add tag
               </Button>
             </form>
           ) : null}
@@ -203,15 +163,6 @@ export function BulkActionBar({
         >
           <User className="h-3.5 w-3.5" aria-hidden />
           Character
-        </Button>
-        <Button
-          size="sm"
-          variant={popover === "tag" ? "primary" : "ghost"}
-          disabled={busy}
-          onClick={() => togglePopover("tag")}
-        >
-          <Tag className="h-3.5 w-3.5" aria-hidden />
-          Tag
         </Button>
         <Button
           size="sm"

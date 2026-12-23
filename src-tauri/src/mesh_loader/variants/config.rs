@@ -52,14 +52,22 @@ pub fn read_toggle_state(
 
             // Only values whose namespace names this mod's folder are ours.
             // Matching by variable name alone would pick up another mod's
-            // state, so a renamed folder simply means "no saved state".
+            // state, so a renamed folder simply means "no saved state". The
+            // deployed path segment must equal the folder: a substring match
+            // would let `EllenMod` read `EllenMod_merge`'s saved values.
+            let deployed = normalized
+                .strip_prefix("$\\mods\\")
+                .and_then(|rest| rest.split('\\').next());
+            let folder_matches = !folder.is_empty()
+                && deployed.is_some_and(|segment| {
+                    segment == folder
+                        || segment == folder_underscored
+                        || segment == folder_hyphened
+                });
             if namespaces
                 .iter()
                 .any(|namespace| normalized.starts_with(&format!("$\\{namespace}\\")))
-                || (!folder.is_empty()
-                    && (normalized.contains(&folder)
-                        || normalized.contains(&folder_underscored)
-                        || normalized.contains(&folder_hyphened)))
+                || folder_matches
             {
                 state.insert(name, value);
                 state.from_user_config = true;
@@ -109,6 +117,21 @@ pub(super) fn parse_constant_declaration(line: &str) -> Option<(String, Option<S
     }
     if let Some((lhs, value)) = split_assignment(text) {
         if !lhs.contains('$') {
+            return None;
+        }
+        // A cross-namespace write (`$\OtherMod\flag = 42` in a roster link INI)
+        // targets another mod's namespace rather than declaring a constant of
+        // this INI; ignore it unless it carries an explicit declaration keyword.
+        let dollar_pos = lhs.find('$').unwrap_or(0);
+        let after_dollar = &lhs[dollar_pos + 1..];
+        let has_decl_kw = lhs[..dollar_pos]
+            .split_whitespace()
+            .any(|tok| {
+                tok.eq_ignore_ascii_case("global")
+                    || tok.eq_ignore_ascii_case("local")
+                    || tok.eq_ignore_ascii_case("persist")
+            });
+        if !has_decl_kw && (after_dollar.contains('\\') || after_dollar.contains('/')) {
             return None;
         }
         let name = normalize_var_name(lhs);
@@ -174,7 +197,8 @@ pub fn declared_constants(lines: &[IniLine]) -> BTreeSet<String> {
 /// does the loader restore the value from `d3dx_user.ini` on the next start.
 /// A plain `global $name = 0` is re-initialized from `[Constants]` every
 /// load, so a value written to `d3dx_user.ini` for it changes the preview
-/// only and never the in-game model (Sunbringer Eldreda's toggles).
+/// only and never the in-game model. Saving a toggle for such a mod adds
+/// `persist` via `ensure_persist_constant` before writing the value.
 pub fn is_persist_constant(lines: &[IniLine], name: &str) -> bool {
     let wanted = normalize_var_name(name);
     for section in parser::sections(lines) {
@@ -195,6 +219,83 @@ pub fn is_persist_constant(lines: &[IniLine], name: &str) -> bool {
         }
     }
     false
+}
+
+/// Add the `persist` keyword to the `[Constants]` declaration of `$name` so
+/// the loader saves and restores it through `d3dx_user.ini`. A plain
+/// `global $name = 0` is re-initialized on every start and ignores that file,
+/// so saving a toggle for a mod that forgot `persist` changed the preview
+/// only. Returns the updated file text when the declaration changed, or `None`
+/// when the variable already persists or no `[Constants]` line declares it.
+pub fn ensure_persist_constant(content: &str, name: &str) -> Option<String> {
+    let wanted = normalize_var_name(name);
+    let newline = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+    let mut in_constants = false;
+    let mut changed = false;
+
+    for line in &mut lines {
+        let trimmed_start = line.trim_start();
+        if trimmed_start.starts_with(';')
+            || trimmed_start.starts_with('#')
+            || trimmed_start.starts_with('；')
+        {
+            continue;
+        }
+        let cut = line.find([';', '；']).unwrap_or(line.len());
+        let stripped = line[..cut].trim();
+        if stripped.starts_with('[') {
+            in_constants = stripped
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .eq_ignore_ascii_case("constants");
+            continue;
+        }
+        if !in_constants {
+            continue;
+        }
+        let Some((variable, _)) = parse_constant_declaration(stripped) else {
+            continue;
+        };
+        if variable != wanted {
+            continue;
+        }
+        if stripped
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .any(|token| token == "persist")
+        {
+            break;
+        }
+        let dollar = line[..cut].find('$')?;
+        let has_global = line[..dollar]
+            .split_whitespace()
+            .any(|token| token.eq_ignore_ascii_case("global"));
+        let insertion = if !has_global {
+            "global persist "
+        } else if dollar > 0 && line.as_bytes()[dollar - 1].is_ascii_whitespace() {
+            "persist "
+        } else {
+            " persist "
+        };
+        let mut rebuilt = String::with_capacity(line.len() + insertion.len());
+        rebuilt.push_str(&line[..dollar]);
+        rebuilt.push_str(insertion);
+        rebuilt.push_str(&line[dollar..]);
+        *line = rebuilt;
+        changed = true;
+        break;
+    }
+
+    if !changed {
+        return None;
+    }
+    let mut out = lines.join(newline);
+    if content.ends_with('\n') {
+        out.push_str(newline);
+    }
+    Some(out)
 }
 
 /// The key 3DMigoto writes a persisted variable under: the loader's `\mods`
@@ -343,15 +444,24 @@ pub fn collect_active_flags(lines: &[IniLine]) -> BTreeSet<String> {
 /// copy of another variable, inside the branch that is active under the current
 /// state. Time-, cursor- and input-dependent expressions (and arithmetic) are
 /// skipped so the preview stays a deterministic snapshot.
+#[cfg(test)]
 pub fn apply_present_assignments(lines: &[IniLine], state: &mut ToggleState) {
+    apply_present_assignments_many(std::slice::from_ref(&lines), state);
+}
+
+/// Replay `[Present]` across all INIs of one mod merged into a single section
+/// table so cross-INI `run = CommandList…` helpers resolve cleanly.
+pub fn apply_present_assignments_many(files: &[&[IniLine]], state: &mut ToggleState) {
     let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for section in parser::sections(lines) {
-        let lower = section.name.to_ascii_lowercase();
-        let settings: Vec<String> = (section.header + 1..section.end)
-            .map(|index| strip_comment(&lines[index].text).to_string())
-            .filter(|text| !text.is_empty())
-            .collect();
-        sections.entry(lower).or_default().extend(settings);
+    for lines in files {
+        for section in parser::sections(lines) {
+            let lower = section.name.to_ascii_lowercase();
+            let settings: Vec<String> = (section.header + 1..section.end)
+                .map(|index| strip_comment(&lines[index].text).to_string())
+                .filter(|text| !text.is_empty())
+                .collect();
+            sections.entry(lower).or_default().extend(settings);
+        }
     }
     let Some(present_lines) = sections.get("present").cloned() else {
         return;
@@ -526,16 +636,22 @@ pub(super) fn normalize_var_name(raw: &str) -> String {
 }
 
 
-pub(super) fn simple_assignment_value_with(
+pub fn simple_assignment_value_with(
     value: &str,
     state: &ToggleState,
     locals: Option<&HashMap<String, String>>,
 ) -> Option<String> {
     let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
 
     if let Some(rest) = value.strip_prefix('$') {
-        let name = normalize_var_name(rest);
-        return lookup_var(&name, state, locals).map(str::to_string);
+        // Only treat as a direct copy when no operator follows the variable.
+        if !rest.chars().any(|c| c.is_whitespace() || "+-*/()!<>=&|".contains(c)) {
+            let name = normalize_var_name(rest);
+            return lookup_var(&name, state, locals).map(str::to_string);
+        }
     }
 
     if value.parse::<f64>().is_ok() {
@@ -548,6 +664,219 @@ pub(super) fn simple_assignment_value_with(
         return Some(value[1..value.len() - 1].to_string());
     }
 
-    None
+    // Deterministic numeric/boolean expressions (`($q550 < 2)`, `1 - $q511`,
+    // `$a + ($b - $a) * $t`). Refuses any expression containing runtime/unknown
+    // identifiers (`time`, `cursor_*`, `window_*`, undeclared words).
+    eval_numeric_expr(value, state, locals).map(format_number)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ArithTok {
+    Num(f64),
+    Op(String),
+}
+
+fn tokenize_arith(
+    expr: &str,
+    state: &ToggleState,
+    locals: Option<&HashMap<String, String>>,
+) -> Option<Vec<ArithTok>> {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch == '$' {
+            i += 1;
+            let start = i;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !"+-*/()!<>=&|,".contains(chars[i])
+            {
+                i += 1;
+            }
+            let raw: String = chars[start..i].iter().collect();
+            let name = normalize_var_name(&raw);
+            if name.is_empty() {
+                return None;
+            }
+            let val = lookup_var(&name, state, locals)?.trim().parse::<f64>().ok()?;
+            if !val.is_finite() {
+                return None;
+            }
+            out.push(ArithTok::Num(val));
+            continue;
+        }
+        if ch.is_ascii_digit() || (ch == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()) {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            let raw: String = chars[start..i].iter().collect();
+            let num = raw.parse::<f64>().ok()?;
+            if !num.is_finite() {
+                return None;
+            }
+            out.push(ArithTok::Num(num));
+            continue;
+        }
+        if i + 1 < chars.len() {
+            let pair: String = chars[i..i + 2].iter().collect();
+            if matches!(pair.as_str(), "==" | "!=" | "<=" | ">=" | "&&" | "||") {
+                out.push(ArithTok::Op(pair));
+                i += 2;
+                continue;
+            }
+        }
+        if "+-*/()!<>".contains(ch) {
+            out.push(ArithTok::Op(ch.to_string()));
+            i += 1;
+            continue;
+        }
+        // Any bare word (`time`, `cursor_x`, `o0->Width`, shader registers)
+        // makes the expression runtime-dependent: refuse to guess.
+        return None;
+    }
+
+    (!out.is_empty() && out.len() <= 128).then_some(out)
+}
+
+struct ArithParser {
+    tokens: Vec<ArithTok>,
+    pos: usize,
+}
+
+impl ArithParser {
+    fn take_op(&mut self, op: &str) -> bool {
+        match self.tokens.get(self.pos) {
+            Some(ArithTok::Op(s)) if s == op => {
+                self.pos += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_or(&mut self, depth: usize) -> Option<f64> {
+        let mut left = self.parse_and(depth)?;
+        while self.take_op("||") {
+            let right = self.parse_and(depth)?;
+            left = if left != 0.0 || right != 0.0 { 1.0 } else { 0.0 };
+        }
+        Some(left)
+    }
+
+    fn parse_and(&mut self, depth: usize) -> Option<f64> {
+        let mut left = self.parse_cmp(depth)?;
+        while self.take_op("&&") {
+            let right = self.parse_cmp(depth)?;
+            left = if left != 0.0 && right != 0.0 { 1.0 } else { 0.0 };
+        }
+        Some(left)
+    }
+
+    fn parse_cmp(&mut self, depth: usize) -> Option<f64> {
+        let left = self.parse_add(depth)?;
+        let op = match self.tokens.get(self.pos) {
+            Some(ArithTok::Op(s)) if matches!(s.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") => {
+                s.clone()
+            }
+            _ => return Some(left),
+        };
+        self.pos += 1;
+        let right = self.parse_add(depth)?;
+        let hit = match op.as_str() {
+            "==" => (left - right).abs() < 1e-9,
+            "!=" => (left - right).abs() >= 1e-9,
+            "<" => left < right,
+            "<=" => left <= right,
+            ">" => left > right,
+            ">=" => left >= right,
+            _ => false,
+        };
+        Some(if hit { 1.0 } else { 0.0 })
+    }
+
+    fn parse_add(&mut self, depth: usize) -> Option<f64> {
+        let mut left = self.parse_mul(depth)?;
+        loop {
+            if self.take_op("+") {
+                left += self.parse_mul(depth)?;
+            } else if self.take_op("-") {
+                left -= self.parse_mul(depth)?;
+            } else {
+                break;
+            }
+        }
+        left.is_finite().then_some(left)
+    }
+
+    fn parse_mul(&mut self, depth: usize) -> Option<f64> {
+        let mut left = self.parse_unary(depth)?;
+        loop {
+            if self.take_op("*") {
+                left *= self.parse_unary(depth)?;
+            } else if self.take_op("/") {
+                let right = self.parse_unary(depth)?;
+                if right == 0.0 {
+                    return None;
+                }
+                left /= right;
+            } else {
+                break;
+            }
+        }
+        left.is_finite().then_some(left)
+    }
+
+    fn parse_unary(&mut self, depth: usize) -> Option<f64> {
+        if depth >= 32 {
+            return None;
+        }
+        if self.take_op("-") {
+            return self.parse_unary(depth + 1).map(|v| -v);
+        }
+        if self.take_op("+") {
+            return self.parse_unary(depth + 1);
+        }
+        if self.take_op("!") {
+            return self
+                .parse_unary(depth + 1)
+                .map(|v| if v == 0.0 { 1.0 } else { 0.0 });
+        }
+        if self.take_op("(") {
+            let val = self.parse_or(depth + 1)?;
+            if !self.take_op(")") {
+                return None;
+            }
+            return Some(val);
+        }
+        match self.tokens.get(self.pos) {
+            Some(ArithTok::Num(n)) => {
+                self.pos += 1;
+                Some(*n)
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn eval_numeric_expr(
+    expr: &str,
+    state: &ToggleState,
+    locals: Option<&HashMap<String, String>>,
+) -> Option<f64> {
+    let tokens = tokenize_arith(expr, state, locals)?;
+    let mut parser = ArithParser { tokens, pos: 0 };
+    let result = parser.parse_or(0)?;
+    if parser.pos != parser.tokens.len() || !result.is_finite() {
+        return None;
+    }
+    Some(result)
 }
 

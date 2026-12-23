@@ -49,9 +49,6 @@ interface ModDetailPanelProps {
   position?: { index: number; total: number };
 }
 
-const TEXTURE_WARNING_PREFIX = "texture could not be decoded";
-const MESH_WARNING_PREFIX = "mesh pairing";
-
 export function ModDetailPanel({
   mod,
   busy,
@@ -85,7 +82,6 @@ export function ModDetailPanel({
   const changePreview = useModsStore((state) => state.changePreview);
   const savePreviewBytes = useModsStore((state) => state.savePreviewBytes);
   const setFavorite = useModsStore((state) => state.setFavorite);
-  const setTags = useModsStore((state) => state.setTags);
   const setCharacter = useModsStore((state) => state.setCharacter);
   const openUrl = useModsStore((state) => state.openUrl);
   const allMods = useModsStore((state) => state.result?.mods);
@@ -114,6 +110,7 @@ export function ModDetailPanel({
   const cameraPreset = usePreviewStore((state) => state.cameraPreset);
   const toggleValues = usePreviewStore((state) => state.toggleValues);
   const savedValues = usePreviewStore((state) => state.savedValues);
+  const initialValues = usePreviewStore((state) => state.initialValues);
   const toggleSave = usePreviewStore((state) => state.toggleSave);
   const toggleSync = usePreviewStore((state) => state.toggleSync);
   const togglePart = usePreviewStore((state) => state.togglePart);
@@ -175,17 +172,6 @@ export function ModDetailPanel({
 
     return names.sort(compareModCategories);
   }, [allMods, catalog]);
-
-  const availableTags = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const item of allMods ?? []) {
-      for (const tag of item.tags ?? []) {
-        const key = tag.toLowerCase();
-        if (!seen.has(key)) seen.set(key, tag);
-      }
-    }
-    return [...seen.values()].sort((a, b) => a.localeCompare(b));
-  }, [allMods]);
 
   const gameBananaId = mod.metadata?.gameBananaModId ?? null;
   const sourceUrl = gameBananaId
@@ -357,34 +343,20 @@ export function ModDetailPanel({
   const previewBusy = previewLoading && previewFolder === mod.folderName;
   const previewFailure =
     previewError && previewFolder === mod.folderName ? previewError : null;
-  const partsWithoutDiffuse =
-    previewForMod?.parts.filter((part) => !part.texture).length ?? 0;
-
-  const undecodedTextures = useMemo(
-    () =>
-      (previewForMod?.warnings ?? []).filter((warning) =>
-        warning.startsWith(TEXTURE_WARNING_PREFIX),
-      ),
-    [previewForMod],
-  );
-  const mispairedParts = useMemo(
-    () =>
-      (previewForMod?.warnings ?? []).filter((warning) =>
-        warning.startsWith(MESH_WARNING_PREFIX),
-      ),
-    [previewForMod],
-  );
 
   const togglesOverridden = Object.keys(toggleValues).length > 0;
   const hasSavedToggles = Object.keys(savedValues).length > 0;
   const togglesDirty = useMemo(() => {
-    const offered = new Set((previewForMod?.toggles ?? []).map((toggle) => toggle.name));
+    const offered = new Map(
+      (previewForMod?.toggles ?? []).map((toggle) => [toggle.name, toggle.value]),
+    );
     for (const [name, value] of Object.entries(toggleValues)) {
       if (!offered.has(name)) continue;
-      if (value !== (savedValues[name] ?? "")) return true;
+      const baseline = savedValues[name] ?? initialValues[name] ?? offered.get(name) ?? "";
+      if (value !== baseline) return true;
     }
     return false;
-  }, [toggleValues, savedValues, previewForMod]);
+  }, [toggleValues, savedValues, initialValues, previewForMod]);
   const showToggleActions =
     togglesOverridden || Boolean(toggleSave) || hasSavedToggles;
 
@@ -627,7 +599,6 @@ export function ModDetailPanel({
               <Badge tone={mod.enabled ? "acid" : "muted"}>
                 {mod.enabled ? "Enabled" : "Disabled"}
               </Badge>
-              {!mod.linked ? <Badge tone="cyan">Unlinked</Badge> : null}
               {mod.hasConflict ? <Badge tone="hot">Hash conflict</Badge> : null}
               {mod.hotkeyCount > 0 ? (
                 <Badge tone="acid">
@@ -702,9 +673,6 @@ export function ModDetailPanel({
             previewBusy={previewBusy}
             previewFailure={previewFailure}
             hasPreviewParts={hasPreviewParts}
-            partsWithoutDiffuse={partsWithoutDiffuse}
-            mispairedParts={mispairedParts}
-            undecodedTextures={undecodedTextures}
             hiddenParts={hiddenParts}
             wireframe={wireframe}
             outline={outline}
@@ -722,6 +690,7 @@ export function ModDetailPanel({
             togglesOverridden={togglesOverridden}
             toggleValues={toggleValues}
             savedValues={savedValues}
+            initialValues={initialValues}
             toggleSearch={toggleSearch}
             onToggleSearchChange={setToggleSearch}
             filteredToggles={filteredToggles}
@@ -842,8 +811,6 @@ export function ModDetailPanel({
               onResetCharacter={() => void resetCharacter()}
               onCancelCharacter={() => setEditingCharacter(false)}
               gameBananaId={gameBananaId}
-              availableTags={availableTags}
-              onSaveTags={(tags) => setTags(mod.folderName, tags)}
             />
 
             <HotkeysSection

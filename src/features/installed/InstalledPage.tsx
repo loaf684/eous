@@ -25,7 +25,6 @@ import {
   RefreshCw,
   Rows3,
   Star,
-  Tag,
   Users,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -333,7 +332,6 @@ export function InstalledPage() {
   const applyStates = useModsStore((state) => state.applyStates);
   const bulkDelete = useModsStore((state) => state.bulkDelete);
   const bulkSetCharacter = useModsStore((state) => state.bulkSetCharacter);
-  const bulkAddTag = useModsStore((state) => state.bulkAddTag);
   const removeMod = useModsStore((state) => state.remove);
   const openModFolder = useModsStore((state) => state.openFolder);
   const loadLoadouts = useLoadoutsStore((state) => state.load);
@@ -353,7 +351,6 @@ export function InstalledPage() {
     searchParams.get("character") ?? "all",
   );
   const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [tagFilter, setTagFilter] = useState<string>("all");
   const [hotkeysOnly, setHotkeysOnly] = useState(false);
   const [conflictsOnly, setConflictsOnly] = useState(false);
   const [uncategorizedOnly, setUncategorizedOnly] = useState(false);
@@ -454,12 +451,6 @@ export function InstalledPage() {
         return false;
       }
       if (favoritesOnly && !mod.favorite) return false;
-      if (
-        tagFilter !== "all" &&
-        !mod.tags.some((t) => t.toLowerCase() === tagFilter.toLowerCase())
-      ) {
-        return false;
-      }
       if (hotkeysOnly && mod.hotkeyCount === 0) return false;
       if (conflictsOnly && !mod.hasConflict) return false;
       if (
@@ -472,8 +463,7 @@ export function InstalledPage() {
       return (
         mod.displayName.toLowerCase().includes(needle) ||
         mod.folderName.toLowerCase().includes(needle) ||
-        mod.character.toLowerCase().includes(needle) ||
-        mod.tags.some((tag) => tag.toLowerCase().includes(needle))
+        mod.character.toLowerCase().includes(needle)
       );
     });
   }, [
@@ -484,7 +474,6 @@ export function InstalledPage() {
     filter,
     hotkeysOnly,
     query,
-    tagFilter,
     uncategorizedOnly,
   ]);
 
@@ -501,16 +490,6 @@ export function InstalledPage() {
     () => allMods.filter((mod) => mod.favorite).length,
     [allMods],
   );
-  const availableTags = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const mod of allMods) {
-      for (const tag of mod.tags) {
-        const key = tag.toLowerCase();
-        if (!seen.has(key)) seen.set(key, tag);
-      }
-    }
-    return [...seen.values()].sort((a, b) => a.localeCompare(b));
-  }, [allMods]);
   const characterOptions = useMemo(() => {
     const seen = new Set<string>();
     const names: string[] = [];
@@ -667,7 +646,6 @@ export function InstalledPage() {
     filter !== "all" ||
     characterFilter !== "all" ||
     favoritesOnly ||
-    tagFilter !== "all" ||
     hotkeysOnly ||
     conflictsOnly ||
     uncategorizedOnly;
@@ -679,7 +657,6 @@ export function InstalledPage() {
     next.delete("character");
     setSearchParams(next, { replace: true });
     setFavoritesOnly(false);
-    setTagFilter("all");
     setHotkeysOnly(false);
     setConflictsOnly(false);
     setUncategorizedOnly(false);
@@ -745,7 +722,6 @@ export function InstalledPage() {
                     : "disabled only",
                 characterFilter !== "all" ? characterFilter : null,
                 favoritesOnly ? "favorites" : null,
-                tagFilter !== "all" ? `tag:${tagFilter}` : null,
                 hotkeysOnly ? "with hotkeys" : null,
                 conflictsOnly ? "with conflicts" : null,
                 uncategorizedOnly ? "uncategorized" : null,
@@ -872,25 +848,6 @@ export function InstalledPage() {
                 </FilterChip>
               ) : null}
 
-              {availableTags.length > 0 ? (
-                <label className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2.5 text-[11px] text-zinc-400">
-                  <Tag className="h-3.5 w-3.5 text-zinc-500" aria-hidden />
-                  <select
-                    aria-label="Filter by tag"
-                    value={tagFilter}
-                    onChange={(event) => setTagFilter(event.target.value)}
-                    className="cursor-pointer bg-ink-900 text-[11px] text-zinc-300 focus:outline-none"
-                  >
-                    <option value="all">All tags</option>
-                    {availableTags.map((tag) => (
-                      <option key={tag} value={tag}>
-                        {tag}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-
               <FilterChip
                 active={hotkeysOnly}
                 label="Hotkeys"
@@ -988,7 +945,7 @@ export function InstalledPage() {
 
               <div className="ml-auto flex items-center gap-1.5 pl-2">
                 {!groupByCharacter ? (
-                  <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-900 px-2 text-[11px] text-zinc-400">
+                  <label className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-ink-800 bg-ink-900/80 px-2.5 text-[11px] text-zinc-400">
                     <ArrowUpDown className="h-3 w-3 text-zinc-500" aria-hidden />
                     <select
                       aria-label="Sort mods"
@@ -1013,10 +970,10 @@ export function InstalledPage() {
                   aria-pressed={groupByCharacter}
                   title="Group by character"
                   className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors duration-150",
+                    "inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-medium transition-colors duration-150",
                     groupByCharacter
                       ? "border-acid-400/50 bg-acid-400/10 text-acid-300"
-                      : "border-ink-700 bg-ink-900 text-zinc-500 hover:border-ink-500 hover:text-zinc-300",
+                      : "border-ink-800 bg-ink-900/80 text-zinc-500 hover:border-ink-600 hover:text-zinc-300",
                   )}
                 >
                   <Users className="h-3.5 w-3.5" aria-hidden />
@@ -1058,7 +1015,7 @@ export function InstalledPage() {
                   />
                 </label>
 
-                <div className="flex items-center rounded-lg border border-ink-700 bg-ink-900 p-0.5">
+                <div className="flex items-center gap-0.5 rounded-xl border border-ink-800 bg-ink-900/80 p-0.5">
                   <ViewButton
                     active={viewMode === "grid"}
                     label="Grid view"
@@ -1304,7 +1261,6 @@ export function InstalledPage() {
         visibleCount={orderedVisibleMods.length}
         busy={Boolean(busyFolder)}
         characterOptions={characterOptions}
-        availableTags={availableTags}
         onSelectAllVisible={() =>
           setCheckedFolders(new Set(orderedVisibleMods.map((mod) => mod.folderName)))
         }
@@ -1328,10 +1284,6 @@ export function InstalledPage() {
         }}
         onAssignCharacter={async (character) => {
           const ok = await bulkSetCharacter([...checkedFolders], character);
-          if (ok) setCheckedFolders(new Set());
-        }}
-        onAddTag={async (tag) => {
-          const ok = await bulkAddTag([...checkedFolders], tag);
           if (ok) setCheckedFolders(new Set());
         }}
         onSaveLoadout={async (name) => {
@@ -1451,7 +1403,7 @@ function ToolTabButton({
       onClick={onClick}
       aria-expanded={active}
       className={cn(
-        "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors duration-150",
+        "inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-medium transition-colors duration-150",
         active
           ? tone === "hot"
             ? "border-hot-500/50 bg-hot-500/10 text-hot-400"
@@ -1483,7 +1435,7 @@ function ViewButton({
       aria-label={label}
       aria-pressed={active}
       className={cn(
-        "flex h-8 w-8 items-center justify-center rounded-md transition-colors duration-150",
+        "flex h-7 w-7 items-center justify-center rounded-lg transition-colors duration-150",
         active
           ? "bg-ink-700 text-zinc-100"
           : "text-zinc-500 hover:text-zinc-300",

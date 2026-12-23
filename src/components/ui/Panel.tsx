@@ -26,10 +26,13 @@ export function Panel({
 
   return (
     <section
-      className={cn("rounded-xl border border-ink-700/70 bg-ink-900", className)}
+      className={cn(
+        "rounded-2xl border border-ink-800/90 bg-ink-900/85 shadow-[0_14px_34px_-28px_rgba(0,0,0,0.9)]",
+        className,
+      )}
     >
       {hasHeader ? (
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-ink-700/60 px-5 py-4">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-ink-800/80 px-5 py-4">
           <div className="min-w-0">
             {eyebrow ? <p className="eyebrow mb-1.5">{eyebrow}</p> : null}
             {title ? (

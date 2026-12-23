@@ -342,6 +342,63 @@ fn pick_dds_mip<'a>(
     None
 }
 
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+fn decode_png_rgba(bytes: &[u8]) -> AppResult<DecodedTexture> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| AppError::Texture(format!("Invalid PNG texture: {error}")))?;
+    let buffer_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| AppError::Texture("PNG texture dimensions overflow.".to_string()))?;
+    if buffer_size > 256 * 1024 * 1024 {
+        return Err(AppError::Texture("PNG texture is too large to decode.".to_string()));
+    }
+    let mut raw = vec![0u8; buffer_size];
+    let info = reader
+        .next_frame(&mut raw)
+        .map_err(|error| AppError::Texture(format!("PNG decode failed: {error}")))?;
+    let width = info.width as usize;
+    let height = info.height as usize;
+    let data = &raw[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(width * height * 4);
+            for pixel in data.chunks_exact(3) {
+                out.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity(width * height * 4);
+            for pixel in data.chunks_exact(2) {
+                out.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity(width * height * 4);
+            for &g in data {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        other => {
+            return Err(AppError::Texture(format!(
+                "Unsupported PNG color type: {other:?}"
+            )));
+        }
+    };
+    Ok(DecodedTexture {
+        width,
+        height,
+        rgba,
+    })
+}
+
 pub fn decode_dds_capped(bytes: &[u8], max_side: usize) -> AppResult<DecodedDds> {
     let header = dds::parse(bytes).map_err(AppError::Texture)?;
     let DdsHeader {
@@ -1477,37 +1534,39 @@ pub fn load_preview_texture_with_gpu(
         let bytes = fs::read(path)
             .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?;
         let read_done = started.elapsed();
-        if let Some(compressed) = try_prepare_compressed(&key, &bytes, srgb, support)? {
-            let texture = Arc::new(compressed);
-            CACHE
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(texture.clone());
-            SOURCE_INDEX
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(
-                    key,
-                    TextureSource {
-                        path: path.to_path_buf(),
-                        srgb,
-                        gpu: Some(support.clone()),
-                    },
+        if !bytes.starts_with(PNG_SIGNATURE) {
+            if let Some(compressed) = try_prepare_compressed(&key, &bytes, srgb, support)? {
+                let texture = Arc::new(compressed);
+                CACHE
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(texture.clone());
+                SOURCE_INDEX
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(
+                        key,
+                        TextureSource {
+                            path: path.to_path_buf(),
+                            srgb,
+                            gpu: Some(support.clone()),
+                        },
+                    );
+                log::info!(
+                    "{}: gpu-native {:?} {}x{} ({} mip{}) in {}ms (read {}ms, {:.2} MB, rebuildZ={})",
+                    path.display(),
+                    texture.encoding,
+                    texture.width,
+                    texture.height,
+                    texture.mip_levels.len(),
+                    if texture.mip_levels.len() == 1 { "" } else { "s" },
+                    started.elapsed().as_millis(),
+                    read_done.as_millis(),
+                    (texture.bytes.len() as f64) / (1024.0 * 1024.0),
+                    texture.rebuild_normal_z,
                 );
-            log::info!(
-                "{}: gpu-native {:?} {}x{} ({} mip{}) in {}ms (read {}ms, {:.2} MB, rebuildZ={})",
-                path.display(),
-                texture.encoding,
-                texture.width,
-                texture.height,
-                texture.mip_levels.len(),
-                if texture.mip_levels.len() == 1 { "" } else { "s" },
-                started.elapsed().as_millis(),
-                read_done.as_millis(),
-                (texture.bytes.len() as f64) / (1024.0 * 1024.0),
-                texture.rebuild_normal_z,
-            );
-            return Ok(texture);
+                return Ok(texture);
+            }
         }
         prefetched_bytes = Some(bytes);
     }
@@ -1544,7 +1603,14 @@ pub fn load_preview_texture_with_gpu(
             .map_err(|error| AppError::Texture(format!("{}: {error}", path.display())))?,
     };
     let read_done = started.elapsed();
-    let decoded = decode_dds_capped(&bytes, max_side)?;
+    let decoded = if bytes.starts_with(PNG_SIGNATURE) {
+        DecodedDds {
+            texture: decode_png_rgba(&bytes)?,
+            stride: 1,
+        }
+    } else {
+        decode_dds_capped(&bytes, max_side)?
+    };
     let decode_done = started.elapsed();
     // The file bytes are read only to decode; releasing them before the box
     // filter keeps the peak of a 4K atlas to the decoded pixels alone.

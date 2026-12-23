@@ -102,7 +102,14 @@ struct ScannedHash {
     /// False for `DISABLED*.ini` / `desktop.ini` files that ZZMI skips; those
     /// still inform character guesses but never cause runtime hash conflicts.
     active: bool,
+    /// False for no-op fixer boilerplate sections that only invoke
+    /// `run = CommandListSkinTexture` without overriding any buffer or texture.
+    overrides_resource: bool,
 }
+
+/// Engine-shared blank/flat placeholder texture hashes (e.g. ZZZ's default flat
+/// normal map `ebac056e`) that dozens of unrelated characters reference at once.
+const SHARED_ENGINE_HASHES: &[&str] = &["ebac056e"];
 
 struct ScannedMod {
     installed: InstalledMod,
@@ -302,10 +309,6 @@ fn inspect_mod(
     hashes.dedup();
 
     let favorite = metadata.as_ref().is_some_and(|meta| meta.favorite);
-    let tags = metadata
-        .as_ref()
-        .map(|meta| metadata::normalize_tags(&meta.tags))
-        .unwrap_or_default();
 
     Some(ScannedMod {
         installed: InstalledMod {
@@ -322,7 +325,6 @@ fn inspect_mod(
             hotkey_count: info.hotkey_count,
             has_conflict: false,
             favorite,
-            tags,
             metadata,
         },
         hash_refs: info.hashes,
@@ -728,6 +730,32 @@ fn decode_ini(bytes: &[u8]) -> String {
 
 fn parse_ini_hashes(text: &str, file: &str, active: bool, out: &mut Vec<ScannedHash>) {
     let mut section = String::new();
+    let mut section_hashes: Vec<(String, u32)> = Vec::new();
+    let mut has_skin_texture_run = false;
+    let mut has_real_override = false;
+
+    let flush = |section: &str,
+                 section_hashes: &mut Vec<(String, u32)>,
+                 has_skin_texture_run: bool,
+                 has_real_override: bool,
+                 out: &mut Vec<ScannedHash>| {
+        // Legacy auto-fixer scripts appended empty `[TextureOverride*]` stubs
+        // containing only `hash = ...`, `run = CommandListSkinTexture`, and
+        // `match_priority = 0` to unrelated mods. Those stubs do not replace
+        // any buffer or texture, so they must not report cross-character hash
+        // conflicts.
+        let overrides_resource = !has_skin_texture_run || has_real_override;
+        for (hash, line) in section_hashes.drain(..) {
+            out.push(ScannedHash {
+                hash,
+                file: file.to_string(),
+                section: section.to_string(),
+                line,
+                active,
+                overrides_resource,
+            });
+        }
+    };
 
     for (index, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
@@ -736,6 +764,16 @@ fn parse_ini_hashes(text: &str, file: &str, active: bool, out: &mut Vec<ScannedH
         }
 
         if line.starts_with('[') {
+            flush(
+                &section,
+                &mut section_hashes,
+                has_skin_texture_run,
+                has_real_override,
+                out,
+            );
+            section.clear();
+            has_skin_texture_run = false;
+            has_real_override = false;
             if let Some(end) = line.find(']') {
                 section = line[1..end].trim().to_string();
             }
@@ -749,33 +787,37 @@ fn parse_ini_hashes(text: &str, file: &str, active: bool, out: &mut Vec<ScannedH
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if !key.trim().eq_ignore_ascii_case("hash") {
+        let key_lower = key.trim().to_ascii_lowercase();
+        let val_clean = value.split(';').next().unwrap_or("").trim();
+
+        if key_lower == "hash" {
+            let token = val_clean.split_whitespace().next().unwrap_or("");
+            let token = token.trim_start_matches("0x").trim_start_matches("0X");
+            let hash = token.to_ascii_lowercase();
+
+            if !hash.is_empty() && hash.chars().all(|character| character.is_ascii_hexdigit()) {
+                section_hashes.push((hash, (index + 1) as u32));
+            }
             continue;
         }
 
-        let token = value
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .split_whitespace()
-            .next()
-            .unwrap_or("");
-        let token = token.trim_start_matches("0x").trim_start_matches("0X");
-        let hash = token.to_ascii_lowercase();
-
-        if hash.is_empty() || !hash.chars().all(|character| character.is_ascii_hexdigit()) {
+        if key_lower == "run" && val_clean.eq_ignore_ascii_case("commandlistskintexture") {
+            has_skin_texture_run = true;
             continue;
         }
 
-        out.push(ScannedHash {
-            hash,
-            file: file.to_string(),
-            section: section.clone(),
-            line: (index + 1) as u32,
-            active,
-        });
+        if !key_lower.starts_with("match_") && key_lower != "filter_index" {
+            has_real_override = true;
+        }
     }
+
+    flush(
+        &section,
+        &mut section_hashes,
+        has_skin_texture_run,
+        has_real_override,
+        out,
+    );
 }
 
 fn build_conflicts(scanned: &[ScannedMod]) -> Vec<HashConflict> {
@@ -783,7 +825,11 @@ fn build_conflicts(scanned: &[ScannedMod]) -> Vec<HashConflict> {
 
     // Only enabled mods and INIs that ZZMI actually loads affect load order.
     for scanned_mod in scanned.iter().filter(|item| item.installed.enabled) {
-        for hash_ref in scanned_mod.hash_refs.iter().filter(|hash_ref| hash_ref.active) {
+        for hash_ref in scanned_mod.hash_refs.iter().filter(|hash_ref| {
+            hash_ref.active
+                && hash_ref.overrides_resource
+                && !SHARED_ENGINE_HASHES.contains(&hash_ref.hash.as_str())
+        }) {
             by_hash
                 .entry(hash_ref.hash.as_str())
                 .or_default()

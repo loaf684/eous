@@ -45,6 +45,9 @@ pub struct MeshPart {
     /// The Modding Studio recolour pass this part's colour map goes through in
     /// game, when it runs one. `None` means the mod shows the texel it ships.
     pub recolor: Option<RecolorSpec>,
+    /// Draw opacity below 1 when the mod draws this part through the TTLib
+    /// transparency API (`Dracaene`'s see-through dress), `None` for opaque.
+    pub opacity: Option<f32>,
 }
 
 /// Byte offset and length of one binary stream inside the tail of a `ZZMP`
@@ -76,6 +79,7 @@ pub struct MeshPartHeader {
     pub light_map: Option<String>,
     pub material_map: Option<String>,
     pub recolor: Option<RecolorSpec>,
+    pub opacity: Option<f32>,
 }
 
 /// JSON header carried at the front of a `ZZMP` binary preview envelope.
@@ -237,6 +241,7 @@ impl MeshPreview {
                 light_map: part.light_map.clone(),
                 material_map: part.material_map.clone(),
                 recolor: part.recolor.clone(),
+                opacity: part.opacity,
             });
         }
 
@@ -287,6 +292,7 @@ mod tests {
                 light_map: None,
                 material_map: None,
                 recolor: None,
+                opacity: None,
             }],
             textures: BTreeMap::from([(
                 "tex_a".to_string(),

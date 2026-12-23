@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { cameraPoseFor, frameModel, orientationFor } from "@/features/preview/framing";
-import { partRenderKey, partSignature } from "@/features/preview/part";
+import { buildMaterial, partRenderKey, partSignature } from "@/features/preview/part";
 import type { MeshPart } from "@/types/preview";
 
 function makePart(overrides: Partial<MeshPart> = {}): MeshPart {
@@ -19,6 +19,7 @@ function makePart(overrides: Partial<MeshPart> = {}): MeshPart {
     lightMap: null,
     materialMap: null,
     recolor: null,
+    opacity: null,
     ...overrides,
   };
 }
@@ -38,6 +39,35 @@ describe("preview part signatures & framing", () => {
     const b = makePart({ name: "b002 [602]", vertexCount: 6560, triangleCount: 9253 });
 
     expect(partRenderKey(a, 4)).not.toBe(partRenderKey(b, 4));
+  });
+
+  it("changes partRenderKey when only the draw opacity changes", () => {
+    const opaque = makePart({ name: "Dress", opacity: null });
+    const translucent = makePart({ name: "Dress", opacity: 0.8 });
+
+    expect(partRenderKey(opaque, 0)).not.toBe(partRenderKey(translucent, 0));
+    expect(partSignature(opaque)).toBe(partSignature(translucent));
+  });
+
+  it("renders a translucent draw range as a blended material and keeps opaque parts cut out", () => {
+    const options = {
+      map: null,
+      normalMap: null,
+      cutout: true,
+      wireframe: false,
+      shadingMode: "studio" as const,
+    };
+
+    const opaque = buildMaterial(makePart({ opacity: null }), options);
+    expect(opaque.transparent).toBe(false);
+    expect(opaque.alphaTest).toBe(0.5);
+    expect(opaque.depthWrite).toBe(true);
+
+    const cloth = buildMaterial(makePart({ opacity: 0.8 }), { ...options, opacity: 0.8 });
+    expect(cloth.transparent).toBe(true);
+    expect(cloth.opacity).toBeCloseTo(0.8);
+    expect(cloth.depthWrite).toBe(false);
+    expect(cloth.alphaTest).toBe(0);
   });
 
   it("frames upright models onto the studio floor and computes distinct camera presets", () => {

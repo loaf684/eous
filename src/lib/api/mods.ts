@@ -23,10 +23,6 @@ export const modsApi = {
     return call<ModScanResult>("set_mod_favorite", { folderName, favorite });
   },
 
-  setTags(folderName: string, tags: string[]): Promise<ModScanResult> {
-    return call<ModScanResult>("set_mod_tags", { folderName, tags });
-  },
-
   savePreviewBytes(folderName: string, bytes: Uint8Array): Promise<ModScanResult> {
     return call<ModScanResult>("save_mod_preview_bytes", {
       folderName,
@@ -43,10 +39,6 @@ export const modsApi = {
     character: string | null,
   ): Promise<BulkActionResult> {
     return call<BulkActionResult>("bulk_set_mod_character", { folders, character });
-  },
-
-  bulkAddTag(folders: string[], tag: string): Promise<BulkActionResult> {
-    return call<BulkActionResult>("bulk_add_mod_tag", { folders, tag });
   },
 
   remove(folderName: string): Promise<ModScanResult> {

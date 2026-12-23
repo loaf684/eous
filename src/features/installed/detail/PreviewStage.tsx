@@ -73,9 +73,6 @@ interface PreviewStageProps {
   previewBusy: boolean;
   previewFailure: string | null;
   hasPreviewParts: boolean;
-  partsWithoutDiffuse: number;
-  mispairedParts: string[];
-  undecodedTextures: string[];
   hiddenParts: string[];
   wireframe: boolean;
   outline: boolean;
@@ -93,6 +90,7 @@ interface PreviewStageProps {
   togglesOverridden: boolean;
   toggleValues: Record<string, string>;
   savedValues: Record<string, string>;
+  initialValues: Record<string, string>;
   toggleSearch: string;
   onToggleSearchChange: (search: string) => void;
   filteredToggles: PreviewToggle[];
@@ -131,9 +129,6 @@ export function PreviewStage({
   previewBusy,
   previewFailure,
   hasPreviewParts,
-  partsWithoutDiffuse,
-  mispairedParts,
-  undecodedTextures,
   hiddenParts,
   wireframe,
   outline,
@@ -151,6 +146,7 @@ export function PreviewStage({
   togglesOverridden,
   toggleValues,
   savedValues,
+  initialValues,
   toggleSearch,
   onToggleSearchChange,
   filteredToggles,
@@ -415,30 +411,6 @@ export function PreviewStage({
           </div>
         ) : null}
 
-        {viewerMode === "3d" && mispairedParts.length > 0 ? (
-          <p
-            className="absolute bottom-14 right-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
-            title={mispairedParts.join("\n")}
-          >
-            {`${mispairedParts.length} part${
-              mispairedParts.length === 1 ? "" : "s"
-            } does not match its index buffer.`}
-          </p>
-        ) : null}
-
-        {viewerMode === "3d" && undecodedTextures.length > 0 ? (
-          <p
-            className="absolute bottom-14 left-3 z-10 max-w-[calc(100%-1.5rem)] rounded-md border border-amber-400/25 bg-ink-950/80 px-2 py-1 text-[10px] leading-relaxed text-amber-200/90 backdrop-blur"
-            title={undecodedTextures.join("\n")}
-          >
-            {`${undecodedTextures.length} texture${
-              undecodedTextures.length === 1 ? "" : "s"
-            } could not be decoded and ${
-              undecodedTextures.length === 1 ? "is" : "are"
-            } shown untextured.`}
-          </p>
-        ) : null}
-
         {stageExpanded ? null : (
           <div className="absolute left-3 top-3 z-10 inline-flex rounded-full border border-white/10 bg-ink-950/75 p-0.5 backdrop-blur">
             <ViewerTab
@@ -479,19 +451,7 @@ export function PreviewStage({
                 {togglesDirty ? "unsaved" : togglesOverridden ? "custom" : "in-game"}
               </span>
             ) : null}
-            {partsWithoutDiffuse > 0 ? (
-              <span
-                className="rounded-full bg-amber-400/15 px-2 py-1 font-mono text-[8px] uppercase tracking-[0.12em] text-amber-200"
-                title={`${partsWithoutDiffuse} of ${previewForMod.parts.length} part${
-                  previewForMod.parts.length === 1 ? "" : "s"
-                } ship no colour map in this mod. The game's own textures are not readable, so ${
-                  partsWithoutDiffuse === 1 ? "it is" : "they are"
-                } drawn in the neutral material.`}
-              >
-                {partsWithoutDiffuse} no diffuse
-              </span>
-            ) : null}
-            {previewForMod.togglesApplied || partsWithoutDiffuse > 0 ? (
+            {previewForMod.togglesApplied ? (
               <span aria-hidden className="mx-0.5 h-3.5 w-px bg-white/10" />
             ) : null}
             <StageToggle
@@ -629,6 +589,7 @@ export function PreviewStage({
           filteredToggles={filteredToggles}
           toggleValues={toggleValues}
           savedValues={savedValues}
+          initialValues={initialValues}
           hiddenParts={hiddenParts}
           previewBusy={previewBusy}
           toggleActions={toggleActions}

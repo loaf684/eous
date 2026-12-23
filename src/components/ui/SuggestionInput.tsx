@@ -126,7 +126,7 @@ export function SuggestionInput({
         disabled={disabled}
         autoComplete="off"
         className={cn(
-          "h-10 w-full border border-ink-600 bg-ink-900/70 pl-3 pr-8 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-acid-400/60 focus:outline-none disabled:opacity-50",
+          "h-10 w-full rounded-xl border border-ink-700 bg-ink-900/80 pl-3 pr-8 text-xs text-zinc-200 placeholder:text-zinc-600 transition-colors focus:border-acid-400/60 focus:outline-none disabled:opacity-50",
           inputClassName,
         )}
       />
@@ -149,7 +149,7 @@ export function SuggestionInput({
         <ul
           id={listId}
           role="listbox"
-          className="absolute left-0 top-[calc(100%+4px)] z-30 max-h-56 w-full min-w-[200px] overflow-y-auto rounded-lg border border-ink-600 bg-ink-900 py-1 shadow-pop"
+          className="absolute left-0 top-[calc(100%+6px)] z-30 max-h-56 w-full min-w-[200px] overflow-y-auto rounded-xl border border-ink-700 bg-ink-900/95 p-1 shadow-pop backdrop-blur"
         >
           {matches.map((item, index) => (
             <li key={item}>
@@ -161,7 +161,7 @@ export function SuggestionInput({
                 onClick={() => choose(item)}
                 onMouseEnter={() => setHighlight(index)}
                 className={cn(
-                  "block w-full truncate px-3 py-1.5 text-left text-[11px] transition-colors",
+                  "block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] transition-colors",
                   index === highlight
                     ? "bg-acid-400/15 text-acid-200"
                     : "text-zinc-300 hover:bg-ink-800",

@@ -445,6 +445,8 @@ async fn install_download(
         source: Some("gamebanana".to_string()),
         game_banana_mod_id: Some(detail.id),
         game_banana_file_id: Some(file.id),
+        game_banana_latest_file_id: detail.files.iter().map(|entry| entry.id).max(),
+        game_banana_file_date: (file.date > 0).then_some(file.date),
         name: Some(detail.name.clone()),
         character: character.clone(),
         character_manual: false,
@@ -454,7 +456,6 @@ async fn install_download(
         thumbnail_url: detail.thumbnail_url.clone(),
         notes: None,
         favorite: false,
-        tags: Vec::new(),
     };
 
     let app_handle = app.clone();

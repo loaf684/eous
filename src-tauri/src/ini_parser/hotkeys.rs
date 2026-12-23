@@ -142,6 +142,127 @@ pub fn can_fire_together(a: &ParsedBinding, b: &ParsedBinding) -> bool {
     conditions_can_overlap(a.condition.as_deref(), b.condition.as_deref())
 }
 
+/// True when `condition` requires at least one mod-local `$active*` presence
+/// variable (e.g. `$active == 1`, `$active`, `$dracaene_active == 1 && $outfit == 0`)
+/// to be non-zero in order to hold.
+///
+/// In 3DMigoto, unqualified `$active*` variables are scoped to each mod's own
+/// INI and are set to `1` only while that character is being drawn. Two
+/// different characters' `$active == 1` bindings therefore cannot fire on the
+/// same character, whereas an unconditional binding or two mods for the same
+/// character still can.
+pub fn requires_local_active_guard(condition: Option<&str>) -> bool {
+    let Some(raw) = condition else {
+        return false;
+    };
+    let trimmed = strip_outer_quotes(raw.trim());
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(expr) = parse_condition(trimmed) else {
+        return false;
+    };
+
+    let mut vars = BTreeSet::new();
+    let mut nums = BTreeMap::new();
+    let mut strs = BTreeMap::new();
+    collect_domains(&expr, &mut vars, &mut nums, &mut strs);
+
+    let active_vars: Vec<String> = vars
+        .iter()
+        .filter(|name| is_local_active_var(name))
+        .cloned()
+        .collect();
+    if active_vars.is_empty() {
+        return false;
+    }
+
+    // Build domains with every local `$active*` variable pinned to `0`; if no
+    // assignment to the remaining variables can satisfy `expr`, the condition
+    // strictly requires the mod to be active.
+    let other_vars: Vec<String> = vars
+        .into_iter()
+        .filter(|name| !is_local_active_var(name))
+        .collect();
+    if other_vars.len() > 4 {
+        return false;
+    }
+
+    let mut domains = Vec::new();
+    for v in other_vars {
+        let mut domain = Vec::new();
+        if let Some(mut raw_nums) = nums.remove(&v) {
+            raw_nums.push(0.0);
+            raw_nums.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+            raw_nums.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+            if let Some(&first) = raw_nums.first() {
+                domain.push(Val::Number(first - 1.0));
+            }
+            for i in 0..raw_nums.len() {
+                domain.push(Val::Number(raw_nums[i]));
+                if i + 1 < raw_nums.len() {
+                    domain.push(Val::Number((raw_nums[i] + raw_nums[i + 1]) / 2.0));
+                }
+            }
+            if let Some(&last) = raw_nums.last() {
+                domain.push(Val::Number(last + 1.0));
+            }
+        }
+        if let Some(raw_strs) = strs.remove(&v) {
+            for s in raw_strs {
+                domain.push(Val::Str(s));
+            }
+            domain.push(Val::Str("__other__".to_string()));
+        }
+        if domain.is_empty() {
+            domain.push(Val::Number(0.0));
+            domain.push(Val::Number(1.0));
+        }
+        domains.push((v, domain));
+    }
+
+    let total: usize = domains.iter().map(|(_, d)| d.len()).product();
+    if total > 512 {
+        return false;
+    }
+
+    let mut env = BTreeMap::new();
+    for name in active_vars {
+        env.insert(name, Val::Number(0.0));
+    }
+    !can_satisfy_one(&domains, 0, &mut env, &expr)
+}
+
+fn is_local_active_var(name: &str) -> bool {
+    if name.contains('\\') || name.contains('/') {
+        return false;
+    }
+    name == "active"
+        || name.starts_with("active")
+        || name.ends_with("active")
+        || name.contains("_active")
+}
+
+fn can_satisfy_one(
+    domains: &[(String, Vec<Val>)],
+    index: usize,
+    env: &mut BTreeMap<String, Val>,
+    expr: &Expr,
+) -> bool {
+    if index == domains.len() {
+        return expr.eval(env);
+    }
+    let (var_name, values) = &domains[index];
+    for val in values {
+        env.insert(var_name.clone(), val.clone());
+        if can_satisfy_one(domains, index + 1, env, expr) {
+            return true;
+        }
+    }
+    env.remove(var_name);
+    false
+}
+
 /// True when condition `a` and condition `b` can both be satisfied at the same time.
 ///
 /// Unconditional bindings (missing or empty condition) can always fire, so they

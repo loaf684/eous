@@ -81,11 +81,46 @@ pub struct DrawRange {
     /// Resolved normal map resource bound at this draw (e.g. `Resource\*\NormalMap`
     /// or GIMI/SRMI ORFix `ps-t0 = Resource*NormalMap`), if any.
     pub normal: Option<String>,
+    /// Resolved light map resource bound at this draw (`Resource\*\LightMap`), if any.
+    pub light_map: Option<String>,
+    /// Resolved material/PBR map resource bound at this draw (`Resource\*\MaterialMap`), if any.
+    pub material_map: Option<String>,
     /// Modding Studio recolour pass the draw runs over that colour map, as the
     /// 32-hex id of its `CommandListMSColor_<id>`. The mod applies the transform
     /// to the texture before the game shades it, so a part that carries one is
     /// painted with the recoloured texel, not the file's own colours.
     pub recolor: Option<String>,
+    /// Draw transparency (`0 < opacity < 1`) for draws submitted through the
+    /// TTLib transparency API (`$\TTL\alpha` + `CommandList\TTL\Draw`), or
+    /// `None` for an ordinary opaque draw. The viewer renders a part with an
+    /// opacity below 1 as a blended, depth-writing-off material so the body
+    /// stays visible through the cloth as it does in game.
+    pub opacity: Option<f32>,
+    /// `hash =` of the section that submitted this draw, when it has one. The
+    /// same index buffer can feed draws from several `hash =` groups, some of
+    /// which index the game's original vertex buffer rather than the mod's.
+    pub source_hash: Option<String>,
+    /// Top-level section whose walk submitted this draw (a nested command list
+    /// keeps its caller's section), so hash-group colour sharing can tell a
+    /// split-INI sibling from a section that bound its own materials.
+    pub source_section: Option<String>,
+    /// True when the draw was submitted after an importer `SetTextures` call
+    /// with no mod colour bound: it deliberately draws the game's original
+    /// texture and must not inherit a hash group's shared colour.
+    pub explicit_untextured: bool,
+}
+
+/// Compute-shader vertex morph specification extracted from a `[CustomShader*]`
+/// that deforms a rest-pose position buffer (`cs-t0`) using a packed half-float
+/// delta buffer (`cs-t1`) weighted by `xN`/`yN`/`zN`/`wN` shader constants into
+/// an output vertex buffer (`cs-u0`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComputeMorphSpec {
+    pub output_buffer: String,
+    pub rest_buffer: String,
+    pub delta_buffer: String,
+    /// Expressions bound to `xN`, `yN`, `zN`, `wN` before `dispatch`.
+    pub weight_exprs: [Option<String>; 4],
 }
 
 /// Resource references classified by whether the binding line is active under
@@ -122,6 +157,10 @@ pub struct Harvest {
     pub index_texture: HashMap<String, String>,
     /// Index-buffer resource → the normal map resolved while that IB was bound.
     pub index_normal: HashMap<String, String>,
+    /// Index-buffer resource → the light map resolved while that IB was bound.
+    pub index_lightmap: HashMap<String, String>,
+    /// Index-buffer resource → the material map resolved while that IB was bound.
+    pub index_materialmap: HashMap<String, String>,
     /// Index-buffer resource → the section that supplied `index_texture`.
     /// A section that also draws another mesh can otherwise leak its diffuse
     /// onto the sibling IB (shader dumps draw several components per section).
@@ -156,20 +195,30 @@ pub struct Harvest {
     /// it from. The draw binds the filled buffer, but only the source can be
     /// decoded, so both name the same geometry.
     pub compute_sources: BTreeMap<String, Vec<String>>,
+    /// Real vertex stride (>= 12) inherited by a file-backed compute input from
+    /// the posed `RWBuffer` output it fills.
+    pub compute_strides: BTreeMap<String, usize>,
+    /// Compute-shader morph passes (`rest + delta * weights -> output`) found in
+    /// the mod's `[CustomShader*]` sections.
+    pub morph_specs: Vec<ComputeMorphSpec>,
     /// Section → the colour a branch the preview cannot evaluate would bind
     /// (`if !$\SlotFix\is_outline_shader && vs != 8940.22`). A dump colours the
     /// game's own mesh that way, and the guess beats a sibling's atlas when a
     /// draw has no deterministic colour.
-    pub weak_diffuse: HashMap<String, Vec<String>>,
+    pub weak_diffuse: BTreeMap<String, Vec<String>>,
     /// Section → the colour maps its own lines bound. A `hash =` group spreads
     /// its slots over several sections (a dump binds the diffuse in one INI and
     /// the index buffer in another), so this is what [`Harvest::share_hash_colours`]
     /// hands to the sections that draw without one.
-    pub section_diffuse: HashMap<String, Vec<String>>,
+    pub section_diffuse: BTreeMap<String, Vec<String>>,
     /// Section → the normal maps its own lines bound.
-    pub section_normal: HashMap<String, Vec<String>>,
+    pub section_normal: BTreeMap<String, Vec<String>>,
+    /// Section → the light maps its own lines bound.
+    pub section_lightmap: BTreeMap<String, Vec<String>>,
+    /// Section → the material maps its own lines bound.
+    pub section_materialmap: BTreeMap<String, Vec<String>>,
     /// Section → the index buffers it bound.
-    pub section_indices: HashMap<String, Vec<String>>,
+    pub section_indices: BTreeMap<String, Vec<String>>,
     /// Position resource → `(slot, resource)` of the vertex buffers a draw
     /// submitted with it. Dumps name their buffers `b004`/`b005`, so this is the
     /// only link between a position and the texcoord it must be read with.
@@ -180,8 +229,9 @@ pub struct Harvest {
     pub cleared: HashSet<String>,
     /// Section → its `hash =` value. 3DMigoto merges every override that
     /// shares a hash, so the hash is how a `handling = skip` in one section
-    /// suppresses the draw another section binds.
-    pub section_hashes: HashMap<String, String>,
+    /// suppresses the draw another section binds. `BTreeMap` keeps
+    /// `share_hash_colours` deterministic across runs and toggle probes.
+    pub section_hashes: BTreeMap<String, String>,
     /// Hash values whose original draw is suppressed (`handling = skip`) for
     /// the current saved toggle state. A conditional skip in a branch the
     /// state does not take is not recorded, so the preview keeps the part.
@@ -254,6 +304,18 @@ impl Harvest {
 
     pub fn normal_for_index(&self, index_resource: &str) -> Option<&str> {
         self.index_normal
+            .get(&index_resource.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn lightmap_for_index(&self, index_resource: &str) -> Option<&str> {
+        self.index_lightmap
+            .get(&index_resource.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn materialmap_for_index(&self, index_resource: &str) -> Option<&str> {
+        self.index_materialmap
             .get(&index_resource.to_ascii_lowercase())
             .map(String::as_str)
     }
@@ -372,6 +434,8 @@ impl Harvest {
         self.index_position.extend(other.index_position);
         self.index_texture.extend(other.index_texture);
         self.index_normal.extend(other.index_normal);
+        self.index_lightmap.extend(other.index_lightmap);
+        self.index_materialmap.extend(other.index_materialmap);
         self.index_texture_section
             .extend(other.index_texture_section);
         self.index_first.extend(other.index_first);
@@ -386,6 +450,12 @@ impl Harvest {
                 .or_default()
                 .extend(sources);
         }
+        self.compute_strides.extend(other.compute_strides);
+        for spec in other.morph_specs {
+            if !self.morph_specs.contains(&spec) {
+                self.morph_specs.push(spec);
+            }
+        }
         for (section, list) in other.weak_diffuse {
             self.weak_diffuse.entry(section).or_default().extend(list);
         }
@@ -394,6 +464,15 @@ impl Harvest {
         }
         for (section, list) in other.section_normal {
             self.section_normal.entry(section).or_default().extend(list);
+        }
+        for (section, list) in other.section_lightmap {
+            self.section_lightmap.entry(section).or_default().extend(list);
+        }
+        for (section, list) in other.section_materialmap {
+            self.section_materialmap
+                .entry(section)
+                .or_default()
+                .extend(list);
         }
         for (section, list) in other.section_indices {
             self.section_indices.entry(section).or_default().extend(list);
@@ -438,6 +517,12 @@ impl Harvest {
                 }
                 if existing.normal.is_none() && range.normal.is_some() {
                     existing.normal = range.normal;
+                }
+                if existing.light_map.is_none() && range.light_map.is_some() {
+                    existing.light_map = range.light_map;
+                }
+                if existing.material_map.is_none() && range.material_map.is_some() {
+                    existing.material_map = range.material_map;
                 }
             }
         }

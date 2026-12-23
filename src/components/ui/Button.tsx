@@ -44,7 +44,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         type={type}
         disabled={disabled || loading}
         className={cn(
-          "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-[12px] font-medium transition-colors duration-150 ease-smooth disabled:pointer-events-none disabled:opacity-40",
+          "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl text-[12px] font-medium transition-colors duration-150 ease-smooth disabled:pointer-events-none disabled:opacity-40",
           size === "sm" ? "h-8 px-3 text-[11px]" : "h-9 px-3.5",
           VARIANTS[variant],
           className,

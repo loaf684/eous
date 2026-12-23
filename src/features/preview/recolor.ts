@@ -113,7 +113,12 @@ const PREVIEW_SHADER_COMMON = /* glsl */ `
 const MAP_FRAGMENT_EXT = /* glsl */ `
   #include <map_fragment>
   #ifdef USE_MAP
-    if (previewCompressedAlpha > 0.5 && diffuseColor.a < 0.95) {
+    // material.opacity is already folded into diffuseColor.a by map_fragment;
+    // divide it back out so the cutout hardening below tests the texture's own
+    // alpha and a translucent draw keeps its blend.
+    float previewOpacityScale = clamp(opacity, 0.0001, 1.0);
+    float previewTexAlpha = diffuseColor.a / previewOpacityScale;
+    if (previewCompressedAlpha > 0.5 && previewTexAlpha < 0.95) {
       // GPU-side border hardening + 1.5-texel island colour bleed for native
       // compressed DDS cutouts, eliminating dotted UV seams and dark fringes
       // without decompressing 4K/8K BC7 atlases on the CPU.
@@ -132,15 +137,19 @@ const MAP_FRAGMENT_EXT = /* glsl */ `
       s = texture2D(map, vMapUv + vec2(-diag.x, -diag.y)); if (s.a >= 0.5) { sumRgb += s.rgb; hits += 1.0; }
       if (hits > 0.0) {
         vec3 bleed = sumRgb / hits;
-        if (diffuseColor.a < 0.5) {
+        if (previewTexAlpha < 0.5) {
           diffuseColor.rgb = bleed;
         } else {
-          diffuseColor.rgb = mix(bleed, diffuseColor.rgb, smoothstep(0.5, 0.95, diffuseColor.a));
+          diffuseColor.rgb = mix(bleed, diffuseColor.rgb, smoothstep(0.5, 0.95, previewTexAlpha));
         }
-        diffuseColor.a = 1.0;
+        diffuseColor.a = previewOpacityScale;
       } else {
-        diffuseColor.a = diffuseColor.a >= 0.5 ? 1.0 : 0.0;
+        diffuseColor.a = previewTexAlpha >= 0.5 ? previewOpacityScale : 0.0;
       }
+    } else if (previewCompressedAlpha > 0.5) {
+      // Opaque texel: restore the material opacity so a translucent draw is
+      // never hardened back to fully opaque.
+      diffuseColor.a = previewOpacityScale;
     }
   #endif
   if (previewUseRecolor > 0.5) diffuseColor.rgb = previewRecoloredLinear(diffuseColor.rgb);
@@ -371,7 +380,7 @@ export function applyPreviewShader(
   };
 
   // One shared compiled program across all parts and shading modes.
-  material.customProgramCacheKey = () => "preview-material-v5";
+  material.customProgramCacheKey = () => "preview-material-v6";
 }
 
 /** Update the shading mode uniform in place without recompiling or rebuilding materials. */

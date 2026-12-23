@@ -47,27 +47,26 @@ pub(super) fn toggle_candidates(
 ) -> BTreeMap<String, BTreeSet<String>> {
     let slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
     let mut declared: BTreeSet<String> = variants::key_run_variables_many(&slices);
+    let persisted_toggled = variants::persist_toggled_variables_many(&slices);
+    declared.extend(persisted_toggled.iter().cloned());
     for (_, _, lines) in parsed {
         declared.extend(variants::key_toggle_variables(lines));
         declared.extend(variants::self_toggled_variables(lines));
-        declared.extend(variants::persist_toggled_variables(lines));
     }
 
     // Any declared toggle that either directly gates a condition OR is a
     // persisted constant (whose value `[Present]`/command-list transition
     // helpers mirror into draw-time variables) is a candidate; `supported_toggles`
-    // probes each one through `probe_state` (`apply_present_assignments`) and
+    // probes each one through `probe_state` (`apply_present_assignments_many`) and
     // keeps only those that visibly alter the rendered 3D model.
     let mut candidate_names: BTreeSet<String> = parsed
         .iter()
         .flat_map(|(_, _, lines)| variants::condition_variables(lines))
         .filter(|name| declared.contains(name))
         .collect();
-    for (_, _, lines) in parsed {
-        for name in variants::persist_toggled_variables(lines) {
-            if declared.contains(&name) {
-                candidate_names.insert(name);
-            }
+    for name in persisted_toggled {
+        if declared.contains(&name) {
+            candidate_names.insert(name);
         }
     }
 
@@ -113,46 +112,30 @@ pub(super) fn harvest_source_merged(source: &variants::HarvestSource, state: &To
     harvest
 }
 
-/// A copy of the state as `build_preview` leaves it after applying one toggle
-/// override: the override goes on before `[Present]` replay (so a selector
-/// propagates to its derived guards) and again after it (so a direct override
-/// of a derived guard wins). Probing without this replay would miss every
-/// selector whose visible effect is mediated by `[Present]` and hide its
-/// control.
+/// Build the steady-state `ToggleState` for probing one candidate toggle value.
+///
+/// Cloning `base_state` (the state *before* `[Present]` ran) rather than the
+/// post-`[Present]` state ensures transition/animation helpers guarded by an
+/// init flag (`if !$q579`) snap cleanly to steady state instead of entering a
+/// mid-dissolve animation frame.
 pub(super) fn probe_state(
-    state: &ToggleState,
+    base_state: &ToggleState,
     parsed: &[ParsedIni],
     overrides: &[PreviewToggleValue],
     gate_variables: &BTreeSet<String>,
     name: &str,
     value: &str,
 ) -> ToggleState {
-    let mut probe = state.clone();
+    let mut probe = base_state.clone();
+    apply_overrides(&mut probe, overrides, gate_variables);
     probe.set(name, value);
-    for (_, _, lines) in parsed {
-        variants::apply_present_assignments(lines, &mut probe);
-    }
+    let slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
+    variants::apply_present_assignments_many(&slices, &mut probe);
     apply_overrides(&mut probe, overrides, gate_variables);
     probe.set(name, value);
     probe
 }
 
-/// Variables whose value actually changes what the preview draws.
-///
-/// A candidate is a `$variable` used in an `if` / `elif` / `else if` condition
-/// with at least two known numeric values *and* changeable from the mod's own
-/// controls: a `$name = ...` assignment inside a `[Key*]` section, or an
-/// assignment that reads the variable it writes (the slot menu's item toggles).
-/// Internal/derived flags (a `[Constants]` default, `[Present]` guards,
-/// condition-only knobs) change the mesh too but are not in-game controls, so
-/// they are never offered. Beyond that gate, a candidate is exposed only when at
-/// least one alternative value produces a different harvest fingerprint than the
-/// state the model is rendered with, so a control appears exactly when it changes
-/// the mesh, its parts, the colour map resolved for a part/index buffer, or the
-/// draw ranges the game submits. Data maps (normal/light/glow/...) and null
-/// placeholders are not part of the fingerprint, so a toggle that only rebinds
-/// one of those earns no control. Variables that gate nothing on screen are
-/// never returned.
 #[cfg(test)]
 pub(super) fn supported_toggles(
     parsed: &[ParsedIni],
@@ -161,18 +144,22 @@ pub(super) fn supported_toggles(
 ) -> Vec<PreviewToggle> {
     let slices: Vec<&[parser::IniLine]> = parsed.iter().map(|(_, _, l)| l.as_slice()).collect();
     let source = variants::prepare_many(&slices);
-    supported_toggles_with_source(parsed, &source, state, &[], harvest, None)
+    supported_toggles_with_source(parsed, &source, state, state, &[], harvest, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn supported_toggles_with_source(
     parsed: &[ParsedIni],
     source: &variants::HarvestSource,
+    base_state: &ToggleState,
     state: &ToggleState,
     overrides: &[PreviewToggleValue],
     harvest: &Harvest,
     known_resources: Option<&HashSet<String>>,
+    excluded_hashes: Option<&HashSet<String>>,
 ) -> Vec<PreviewToggle> {
-    let baseline = variants::harvest_signature_for_resources(harvest, known_resources);
+    let baseline =
+        variants::harvest_signature_filtered(harvest, known_resources, excluded_hashes);
     let mut gate_variables: BTreeSet<String> = parsed
         .iter()
         .flat_map(|(_, _, lines)| variants::condition_variables(lines))
@@ -225,16 +212,17 @@ pub(super) fn supported_toggles_with_source(
                                 return false;
                             }
                             let probe = probe_state(
-                                state,
+                                base_state,
                                 parsed,
                                 overrides,
                                 gate_variables_ref,
                                 name,
                                 opt,
                             );
-                            let sig = variants::harvest_signature_for_resources(
+                            let sig = variants::harvest_signature_filtered(
                                 &harvest_source_merged(source, &probe),
                                 known_resources,
+                                excluded_hashes,
                             );
                             sig != *baseline_ref
                         });

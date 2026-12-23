@@ -72,13 +72,14 @@ pub fn key_toggle_variables(lines: &[IniLine]) -> BTreeSet<String> {
 /// `CommandListClickedSlot`).
 pub fn self_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
+    let mut timers = BTreeSet::new();
     for section in parser::sections(lines) {
         if section.name.eq_ignore_ascii_case("present") {
             continue;
         }
         for index in section.header + 1..section.end {
             let text = strip_comment(&lines[index].text);
-            let Some((lhs, rhs)) = split_assignment(&text) else {
+            let Some((lhs, rhs)) = split_assignment(text) else {
                 continue;
             };
             // `[Constants]` writes `global persist $var = ...` under any number
@@ -91,10 +92,18 @@ pub fn self_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
                 continue;
             }
             if reads_variable(rhs, &variable) {
-                names.insert(variable);
+                // Continuous animation/dissolve timers integrate frame time
+                // (`$t = $t + $dt * 2.15`, `$t = $t + $dt / 0.34`), even if
+                // another branch flips them with `$t = 1 - $t` on reversal.
+                if rhs.contains('*') || rhs.contains('/') {
+                    timers.insert(variable);
+                } else {
+                    names.insert(variable);
+                }
             }
         }
     }
+    names.retain(|var| !timers.contains(var));
     names
 }
 
@@ -171,27 +180,29 @@ pub fn key_run_variables_many(files: &[&[IniLine]]) -> BTreeSet<String> {
     names
 }
 
-/// Persisted variables whose value is toggled via arithmetic/step expression in
-/// a non-`[Present]` command list (`$q546 = $q546 + $q564` in a mouse-click
-/// handler, where `reads_variable` sees `$q546` on the RHS or a `global persist`
-/// variable mirrors into a render-guard variable via `[Present]`).
-pub fn persist_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
+/// Cross-INI persisted variables whose value is toggled via arithmetic/step
+/// expression in a non-`[Present]` command list (`$q546 = $q546 + $q564` in a
+/// mouse-click handler), where `q.ini` can declare `global persist $q546` and
+/// `n.ini` can toggle it inside `[CommandList603]`.
+pub fn persist_toggled_variables_many(files: &[&[IniLine]]) -> BTreeSet<String> {
     let mut persisted = BTreeSet::new();
-    for section in parser::sections(lines) {
-        if !section.name.eq_ignore_ascii_case("constants") {
-            continue;
-        }
-        for index in section.header + 1..section.end {
-            let text = strip_comment(&lines[index].text);
-            let Some((variable, _)) = parse_constant_declaration(text) else {
+    for lines in files {
+        for section in parser::sections(lines) {
+            if !section.name.eq_ignore_ascii_case("constants") {
                 continue;
-            };
-            if text
-                .to_ascii_lowercase()
-                .split_whitespace()
-                .any(|tok| tok == "persist")
-            {
-                persisted.insert(variable);
+            }
+            for index in section.header + 1..section.end {
+                let text = strip_comment(&lines[index].text);
+                let Some((variable, _)) = parse_constant_declaration(text) else {
+                    continue;
+                };
+                if text
+                    .to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|tok| tok == "persist")
+                {
+                    persisted.insert(variable);
+                }
             }
         }
     }
@@ -200,22 +211,24 @@ pub fn persist_toggled_variables(lines: &[IniLine]) -> BTreeSet<String> {
     }
 
     let mut assigned = BTreeSet::new();
-    for section in parser::sections(lines) {
-        let lower = section.name.to_ascii_lowercase();
-        if lower == "constants" || lower == "present" {
-            continue;
-        }
-        for index in section.header + 1..section.end {
-            let text = strip_comment(&lines[index].text);
-            let Some((lhs, rhs)) = split_assignment(text) else {
-                continue;
-            };
-            if rhs.trim().is_empty() || !lhs.contains('$') {
+    for lines in files {
+        for section in parser::sections(lines) {
+            let lower = section.name.to_ascii_lowercase();
+            if lower == "constants" || lower == "present" {
                 continue;
             }
-            let variable = normalize_var_name(lhs);
-            if persisted.contains(&variable) && reads_variable(rhs, &variable) {
-                assigned.insert(variable);
+            for index in section.header + 1..section.end {
+                let text = strip_comment(&lines[index].text);
+                let Some((lhs, rhs)) = split_assignment(text) else {
+                    continue;
+                };
+                if rhs.trim().is_empty() || !lhs.contains('$') {
+                    continue;
+                }
+                let variable = normalize_var_name(lhs);
+                if persisted.contains(&variable) && reads_variable(rhs, &variable) {
+                    assigned.insert(variable);
+                }
             }
         }
     }
@@ -483,9 +496,21 @@ pub fn harvest_signature(harvest: &Harvest) -> Vec<String> {
 /// Like [`harvest_signature`], optionally restricting position/index/texture
 /// names to resources that actually exist as file-backed (or compute-sourced)
 /// mesh/texture resources in the mod.
+#[cfg(test)]
 pub fn harvest_signature_for_resources(
     harvest: &Harvest,
     known_resources: Option<&HashSet<String>>,
+) -> Vec<String> {
+    harvest_signature_filtered(harvest, known_resources, None)
+}
+
+/// Like [`harvest_signature_for_resources`], additionally ignoring draws whose
+/// `source_hash` belongs to a dropped foreign game-VB hash group so controls
+/// that only affect unrenderable foreign-VB geometry are not offered.
+pub fn harvest_signature_filtered(
+    harvest: &Harvest,
+    known_resources: Option<&HashSet<String>>,
+    excluded_hashes: Option<&HashSet<String>>,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(
         harvest.active_positions.len()
@@ -569,13 +594,25 @@ pub fn harvest_signature_for_resources(
             continue;
         }
         for range in ranges {
+            if excluded_hashes.is_some_and(|excluded| {
+                range
+                    .source_hash
+                    .as_deref()
+                    .is_some_and(|hash| excluded.contains(hash))
+            }) {
+                continue;
+            }
             let texture = range
                 .texture
                 .as_deref()
                 .filter(|texture| !hidden(texture) && is_known(texture))
                 .unwrap_or("");
+            let opacity = range
+                .opacity
+                .map(|value| format!("{value:.3}"))
+                .unwrap_or_default();
             out.push(format!(
-                "d:{index}:{}:{}:{}:{texture}:{}",
+                "d:{index}:{}:{}:{}:{texture}:{}:{opacity}",
                 range.count,
                 range.start,
                 range.base_vertex,

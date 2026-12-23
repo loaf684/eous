@@ -15,6 +15,14 @@ pub struct ModMetadata {
     pub game_banana_mod_id: Option<u64>,
     #[serde(default)]
     pub game_banana_file_id: Option<u64>,
+    /// Highest GameBanana file ID present on the mod page when this mod was
+    /// installed. Lets update checks distinguish deliberately picking an older
+    /// variant file from a genuine new upload published after install.
+    #[serde(default)]
+    pub game_banana_latest_file_id: Option<u64>,
+    /// Upload timestamp (Unix seconds) of the installed GameBanana file.
+    #[serde(default)]
+    pub game_banana_file_date: Option<i64>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -39,41 +47,6 @@ pub struct ModMetadata {
     /// User-pinned favorite marker.
     #[serde(default)]
     pub favorite: bool,
-    /// User-defined tags (e.g. `NSFW`, `Alt`, `WIP`), stored normalized.
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-const MAX_TAG_LENGTH: usize = 32;
-const MAX_TAGS_PER_MOD: usize = 20;
-
-/// Trim, strip control characters, cap length/count, and deduplicate tags
-/// case-insensitively while preserving the first-seen casing.
-pub fn normalize_tags(raw: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for tag in raw {
-        let cleaned: String = tag
-            .trim()
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .take(MAX_TAG_LENGTH)
-            .collect();
-        let cleaned = cleaned.trim().to_string();
-        if cleaned.is_empty() {
-            continue;
-        }
-        let lower = cleaned.to_ascii_lowercase();
-        if seen.insert(lower) {
-            out.push(cleaned);
-            if out.len() >= MAX_TAGS_PER_MOD {
-                break;
-            }
-        }
-    }
-
-    out
 }
 
 /// Write the sidecar file atomically so an interrupted install cannot leave a

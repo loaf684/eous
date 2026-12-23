@@ -90,24 +90,6 @@ pub async fn set_mod_favorite(
 }
 
 #[tauri::command]
-pub async fn set_mod_tags(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    folder_name: String,
-    tags: Vec<String>,
-) -> AppResult<ModScanResult> {
-    let dir = mods_dir(&state)?;
-    let config_dir = state.paths.config_dir.clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        actions::set_tags(&dir, &folder_name, &tags)?;
-        scan_with_progress(&app, &dir, &config_dir)
-    })
-    .await
-    .map_err(|error| AppError::Task(error.to_string()))?
-}
-
-#[tauri::command]
 pub async fn save_mod_preview_bytes(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -159,29 +141,6 @@ pub async fn bulk_set_mod_character(
 
     tauri::async_runtime::spawn_blocking(move || {
         let (changed, failed) = actions::bulk_set_character(&dir, &folders, character.as_deref());
-        let scan = scan_with_progress(&app, &dir, &config_dir)?;
-        Ok(BulkActionResult {
-            scan,
-            changed,
-            failed,
-        })
-    })
-    .await
-    .map_err(|error| AppError::Task(error.to_string()))?
-}
-
-#[tauri::command]
-pub async fn bulk_add_mod_tag(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    folders: Vec<String>,
-    tag: String,
-) -> AppResult<BulkActionResult> {
-    let dir = mods_dir(&state)?;
-    let config_dir = state.paths.config_dir.clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let (changed, failed) = actions::bulk_add_tag(&dir, &folders, &tag);
         let scan = scan_with_progress(&app, &dir, &config_dir)?;
         Ok(BulkActionResult {
             scan,

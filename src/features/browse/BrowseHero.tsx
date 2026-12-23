@@ -67,17 +67,19 @@ function StatTile({
   tone?: "neutral" | "hot";
 }) {
   return (
-    <div className="flex items-center gap-2.5 px-0 sm:px-5 sm:first:pl-0 sm:last:pr-0">
-      <Icon
-        className={
+    <div className="flex items-center gap-3 px-0 sm:px-5 sm:first:pl-0 sm:last:pr-0">
+      <span
+        className={cn(
+          "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border",
           tone === "hot"
-            ? "h-4 w-4 shrink-0 text-hot-400"
-            : "h-4 w-4 shrink-0 text-zinc-500"
-        }
-        aria-hidden
-      />
+            ? "border-hot-500/30 bg-hot-500/10 text-hot-400"
+            : "border-ink-800 bg-ink-900/90 text-zinc-400",
+        )}
+      >
+        <Icon className="h-4 w-4" aria-hidden />
+      </span>
       <div className="min-w-0">
-        <dt className="font-mono text-[9px] uppercase tracking-[0.18em] text-zinc-400">
+        <dt className="font-mono text-[9px] uppercase tracking-[0.16em] text-zinc-500">
           {label}
         </dt>
         <dd
@@ -117,7 +119,7 @@ export function BrowseHero({
   const description = teaserText(detail?.descriptionSegments);
 
   return (
-    <div className="relative mt-7 overflow-hidden rounded-xl border border-ink-700 bg-ink-900">
+    <div className="relative mt-6 overflow-hidden rounded-2xl border border-ink-700/80 bg-ink-900 shadow-[0_24px_60px_-32px_rgba(0,0,0,0.95)] ring-1 ring-inset ring-white/[0.04]">
       {/* The section paints its own opaque background and keeps every artwork
           layer in one non-negative stacking layer. The card sits at a
           fractional x (`524.71px` at this width), so a promoted, clipped
@@ -127,7 +129,7 @@ export function BrowseHero({
           the artwork, so there is no layer to promote and no seam to show. */}
       <section
         aria-labelledby={`featured-${mod.id}`}
-        className="relative isolate flex min-h-[360px] flex-col justify-end overflow-hidden bg-ink-900 sm:min-h-[440px] lg:min-h-[480px]"
+        className="relative isolate flex min-h-[340px] flex-col justify-end overflow-hidden bg-ink-900 sm:min-h-[410px] lg:min-h-[440px]"
       >
         <div aria-hidden className="pointer-events-none absolute inset-0 z-0">
           {showBackdrop ? (
@@ -159,54 +161,53 @@ export function BrowseHero({
               )}
             </>
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-ink-950 via-ink-950/70 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-r from-ink-950/90 via-ink-950/30 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-ink-950 via-ink-950/70 to-ink-950/15" />
+          <div className="absolute inset-0 bg-gradient-to-r from-ink-950/90 via-ink-950/35 to-transparent" />
         </div>
 
         <div className="relative z-10 w-full p-6 sm:p-8 lg:p-10">
-          <p className="flex items-center gap-2 font-display text-[10px] font-medium uppercase tracking-[0.24em] text-acid-300">
-            <Sparkles className="h-3.5 w-3.5" aria-hidden />
-            Featured
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-acid-400/35 bg-acid-400/15 px-3 py-1 font-display text-[10px] font-semibold uppercase tracking-[0.2em] text-acid-300 backdrop-blur">
+              <Sparkles className="h-3 w-3" aria-hidden />
+              Featured
+            </span>
+            {label ? (
+              <span className="inline-flex items-center rounded-full border border-white/15 bg-ink-950/65 px-3 py-1 font-display text-[10px] uppercase tracking-[0.16em] text-zinc-200 backdrop-blur">
+                {label}
+              </span>
+            ) : null}
             {mod.nsfw === "nsfw" ? (
-              <span className="rounded border border-hot-500/40 bg-hot-500/20 px-1.5 py-0.5 text-[9px] tracking-[0.16em] text-hot-300">
+              <span className="inline-flex items-center rounded-full border border-hot-500/40 bg-hot-500/20 px-2.5 py-1 font-display text-[9px] font-medium uppercase tracking-[0.16em] text-hot-300 backdrop-blur">
                 NSFW
               </span>
             ) : null}
-          </p>
+          </div>
 
           <h2
             id={`featured-${mod.id}`}
-            className="mt-3 max-w-[22ch] font-display text-[34px] font-bold leading-[1.02] tracking-tight text-zinc-50 sm:text-[46px] lg:text-[54px]"
+            className="mt-3.5 max-w-[22ch] font-display text-[32px] font-bold leading-[1.04] tracking-tight text-zinc-50 sm:text-[42px] lg:text-[48px]"
           >
             {mod.name}
           </h2>
 
-          <p className="mt-3 text-[13px] text-zinc-300">
-            By <span className="text-zinc-100">{mod.author ?? "unknown"}</span>
+          <p className="mt-2.5 text-[13px] text-zinc-300">
+            By <span className="font-medium text-zinc-100">{mod.author ?? "unknown"}</span>
           </p>
 
-          <p className="mt-2.5 min-h-[2.5rem] max-w-[64ch] text-[13px] leading-relaxed text-zinc-300/90 line-clamp-2">
+          <p className="mt-2 min-h-[2.5rem] max-w-[62ch] text-[13px] leading-relaxed text-zinc-300/90 line-clamp-2">
             {description}
           </p>
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              {label ? (
-                <span className="inline-flex items-center gap-3">
-                  <span aria-hidden className="h-3.5 w-px bg-zinc-100/40" />
-                  <span className="font-display text-[10px] uppercase tracking-[0.2em] text-zinc-100">
-                    {label}
-                  </span>
-                </span>
-              ) : null}
+            <div className="flex flex-wrap items-center gap-2">
               {detail && detail.downloads > 0 ? (
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-300">
-                  <Download className="h-3.5 w-3.5 text-zinc-400" aria-hidden />
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-ink-950/65 px-2.5 py-1 font-mono text-[11px] text-zinc-200 backdrop-blur">
+                  <Download className="h-3 w-3 text-zinc-400" aria-hidden />
                   {formatCount(detail.downloads)}
                 </span>
               ) : null}
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-300">
-                <Heart className="h-3.5 w-3.5 text-hot-400" aria-hidden />
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-ink-950/65 px-2.5 py-1 font-mono text-[11px] text-zinc-200 backdrop-blur">
+                <Heart className="h-3 w-3 text-hot-400" aria-hidden />
                 {formatCount(mod.likes)}
               </span>
             </div>
@@ -214,7 +215,7 @@ export function BrowseHero({
             <button
               type="button"
               onClick={onOpen}
-              className="inline-flex h-9 items-center gap-2 rounded-md border border-zinc-100/30 bg-ink-950/60 px-3.5 font-display text-[10px] font-semibold uppercase tracking-[0.18em] text-zinc-100 backdrop-blur transition-colors hover:border-acid-400/60 hover:text-acid-300 focus-visible:border-acid-400/60 focus-visible:text-acid-300 focus-visible:outline-none"
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-acid-400/50 bg-acid-400 px-4 font-display text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-950 shadow-[0_10px_28px_-14px_rgba(202,255,66,0.75)] transition-colors hover:bg-acid-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-acid-400/60"
             >
               View Mod
               <ArrowRight className="h-3.5 w-3.5" aria-hidden />
@@ -223,8 +224,8 @@ export function BrowseHero({
         </div>
       </section>
 
-      <div className="flex flex-col gap-4 border-t border-ink-700 bg-ink-950 px-6 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-10">
-        <dl className="flex flex-wrap items-center gap-y-3 sm:divide-x sm:divide-ink-700">
+      <div className="flex flex-col gap-4 border-t border-white/[0.06] bg-ink-950/90 px-6 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-10">
+        <dl className="flex flex-wrap items-center gap-y-3 sm:divide-x sm:divide-ink-800">
           <StatTile icon={Layers} label="Installed" value={stats.installed} />
           <StatTile
             icon={RefreshCw}
@@ -238,7 +239,7 @@ export function BrowseHero({
         <button
           type="button"
           onClick={onBrowseStore}
-          className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md bg-zinc-100 px-4 font-display text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-950 transition-colors hover:bg-white"
+          className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-xl border border-ink-700 bg-ink-900 px-4 font-display text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-200 transition-colors hover:border-ink-500 hover:bg-ink-800 hover:text-zinc-50"
         >
           Browse Store
           <ArrowRight className="h-3.5 w-3.5" aria-hidden />
@@ -252,16 +253,16 @@ export function BrowseHeroSkeleton() {
   return (
     <div
       aria-hidden
-      className="mt-7 animate-pulse overflow-hidden rounded-xl border border-ink-800 bg-ink-900/50"
+      className="mt-6 animate-pulse overflow-hidden rounded-2xl border border-ink-800 bg-ink-900/60"
     >
-      <div className="min-h-[360px] bg-ink-850 sm:min-h-[440px] lg:min-h-[480px]" />
-      <div className="flex flex-col gap-4 border-t border-ink-800 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <div className="flex gap-8">
-          <div className="h-8 w-24 bg-ink-800" />
-          <div className="h-8 w-24 bg-ink-800" />
-          <div className="h-8 w-24 bg-ink-800" />
+      <div className="min-h-[340px] bg-ink-850 sm:min-h-[410px] lg:min-h-[440px]" />
+      <div className="flex flex-col gap-4 border-t border-ink-800/80 px-6 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+        <div className="flex gap-6">
+          <div className="h-9 w-28 rounded-xl bg-ink-800" />
+          <div className="h-9 w-28 rounded-xl bg-ink-800" />
+          <div className="h-9 w-28 rounded-xl bg-ink-800" />
         </div>
-        <div className="h-9 w-32 bg-ink-800" />
+        <div className="h-9 w-32 rounded-xl bg-ink-800" />
       </div>
     </div>
   );

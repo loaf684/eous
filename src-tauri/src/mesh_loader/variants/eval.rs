@@ -106,7 +106,8 @@ pub(super) fn tokenize(expr: &str) -> Vec<Token> {
         let start = index;
         while index < chars.len()
             && !chars[index].is_whitespace()
-            && !"()!<>=&|,".contains(chars[index])
+            && ((chars[index] == '>' && index > start && chars[index - 1] == '-')
+                || !"()!<>=&|,".contains(chars[index]))
         {
             index += 1;
         }
@@ -140,6 +141,7 @@ pub enum ConditionError {
 /// expression could not be evaluated, and callers fail open (treat the branch
 /// as taken) so a preview never loses parts because of an expression this
 /// parser does not understand.
+#[cfg(test)]
 pub fn evaluate(expr: &str, state: &ToggleState) -> Result<bool, ConditionError> {
     evaluate_with(expr, state, None)
 }
@@ -338,20 +340,62 @@ impl ExprParser<'_> {
             Some(Token::Word(name)) => {
                 // `DRAW_TYPE == 1` / `active == 1`: 3DMigoto exposes the system
                 // values in the same store the `$` variables live in, and the
-                // preview seeds the ones it knows (`draw_type`, `active`). A
-                // name nothing defines stays undecided, so the caller fails
-                // open rather than inventing a value.
-                match lookup_var(&name.to_ascii_lowercase(), self.state, self.locals) {
-                    Some(raw) => match raw.parse::<f64>() {
+                // preview seeds the ones it knows (`draw_type`, `active`).
+                let lower = name.to_ascii_lowercase();
+                if let Some(raw) = lookup_var(&lower, self.state, self.locals) {
+                    return match raw.parse::<f64>() {
                         Ok(number) => Ok(Some(Value::Number(number))),
                         Err(_) => Ok(Some(Value::Text(raw.to_string()))),
-                    },
-                    None => Ok(None),
+                    };
                 }
+                // In preview mode (`draw_type` seeded), D3D resource-property
+                // queries evaluate against a live 1920x1080 character pass so
+                // anti-dummy/anti-icon guards like `!(ps-t3->Width == 4 && ...)`
+                // and live render-target checks like `o0->Width > 0` evaluate
+                // accurately instead of failing closed.
+                if self.state.value("draw_type").is_some() {
+                    if let Some(val) = preview_resource_property(&lower) {
+                        return Ok(Some(val));
+                    }
+                }
+                Ok(None)
             }
             // Operators and a missing operand are undecided.
             Some(Token::Op(_)) | None => Ok(None),
         }
     }
+}
+
+/// Preview-mode stand-in values for D3D11 resource/viewport queries such as
+/// `o0->Width`, `rt_width`, `ps-t3->Width`, and `ps-t2->Format`.
+fn preview_resource_property(lower: &str) -> Option<Value> {
+    if lower.starts_with("dxgi_format_") {
+        return Some(Value::Text(lower.to_string()));
+    }
+    if matches!(lower, "rt_width" | "res_width" | "window_width") {
+        return Some(Value::Number(1920.0));
+    }
+    if matches!(lower, "rt_height" | "res_height" | "window_height") {
+        return Some(Value::Number(1080.0));
+    }
+    if let Some((slot, prop)) = lower.split_once("->") {
+        let is_rt = slot.starts_with('o') && slot[1..].chars().all(|c| c.is_ascii_digit());
+        let is_tex = slot.starts_with("ps-t") || slot.starts_with("vs-t") || slot.starts_with("cs-t");
+        if is_rt {
+            return match prop {
+                "width" => Some(Value::Number(1920.0)),
+                "height" => Some(Value::Number(1080.0)),
+                _ => None,
+            };
+        }
+        if is_tex {
+            return match prop {
+                "width" | "height" => Some(Value::Number(2048.0)),
+                "format" => Some(Value::Text("dxgi_format_unknown".to_string())),
+                _ => None,
+            };
+        }
+    }
+    None
 }
 
